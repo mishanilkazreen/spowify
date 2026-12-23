@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { CardGrid } from "../components/Cards";
-import { Icon } from "../components/icons";
 import { ScrollPage } from "../components/Page";
 import { Empty, Resource } from "../components/States";
 import { TrackTable } from "../components/TrackTable";
@@ -11,9 +10,6 @@ import { useUi } from "../stores/ui";
 
 const SHELF = 20;
 const DEBOUNCE_MS = 300;
-
-// Remembered across mounts so that only a new request moves focus to the box.
-let handledFocus = 0;
 
 function useDebounced(value: string): string {
   const [debounced, setDebounced] = useState(value);
@@ -57,7 +53,7 @@ function Results({ query }: { query: string }) {
                 cards.length > 0 && (
                   <section key={title}>
                     <h2>{title}</h2>
-                    <CardGrid cards={cards.slice(0, SHELF)} row />
+                    <CardGrid cards={cards.slice(0, SHELF)} />
                   </section>
                 ),
             )}
@@ -70,36 +66,16 @@ function Results({ query }: { query: string }) {
 
 export default function Search() {
   const query = useUi((s) => s.searchQuery);
-  const focus = useUi((s) => s.searchFocus);
-  const input = useRef<HTMLInputElement>(null);
   const settled = useDebounced(query.trim());
-
-  useEffect(() => {
-    if (focus === handledFocus) return;
-    handledFocus = focus;
-    input.current?.select();
-  }, [focus]);
 
   return (
     <ScrollPage memoryKey="search">
       <h1 className="visually-hidden">Search</h1>
-      <label className="search-box">
-        <Icon name="search" />
-        <input
-          ref={input}
-          type="search"
-          aria-label="Search Spotify"
-          placeholder="Track, album, artist or playlist"
-          value={query}
-          onChange={(event) => useUi.getState().setSearchQuery(event.target.value)}
-          onKeyDown={(event) => event.key === "Escape" && event.currentTarget.blur()}
-        />
-      </label>
       {settled ? (
         <Results query={settled} />
       ) : (
         <Empty title="Find something to play">
-          <p>Ctrl+K brings you back here from anywhere.</p>
+          <p>Type in the search field above. Ctrl+K takes you there.</p>
         </Empty>
       )}
     </ScrollPage>

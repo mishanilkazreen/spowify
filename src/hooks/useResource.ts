@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useEffectEvent } from "react";
-import { load, useCache, type Entry } from "../stores/cache";
+import { load, peek, useCache, type Entry } from "../stores/cache";
 
 export function useResource<T>(key: string, fetcher: () => Promise<T>, maxAgeMs?: number) {
   const entry = useCache((s) => s.entries[key]) as Entry<T> | undefined;
   const missing = entry === undefined;
-  const fetchMissing = useEffectEvent(() => load(key, fetcher));
+  const fetchMissing = useEffectEvent(() => {
+    // Another component may have asked for this key in the same commit.
+    if (!peek(key)) load(key, fetcher);
+  });
 
   useEffect(() => {
     if (missing) fetchMissing();

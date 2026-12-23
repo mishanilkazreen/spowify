@@ -12,6 +12,7 @@ export const playlistPages = whole<Card>((offset) => call("get_playlists", { off
 export const albumPages = whole<Card>((offset) => call("get_saved_albums", { offset }));
 export const likedPages = whole<TrackRow>((offset) => call("get_saved_tracks", { offset }));
 
+export const fetchArtists = () => call("get_followed_artists");
 export const fetchPlaylists = () => playlistPages.fetch(0);
 export const fetchAlbums = () => albumPages.fetch(0);
 export const fetchLiked = () => likedPages.fetch(0);

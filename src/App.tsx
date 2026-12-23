@@ -1,17 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Dialogs } from "./components/Dialogs";
-import { Dock } from "./components/Dock";
-import { Drawer } from "./components/Drawer";
-import { MenuHost } from "./components/MenuHost";
-import { Rail } from "./components/Rail";
-import { SidePanel } from "./components/SidePanel";
+import { Shell } from "./components/Shell";
 import { ErrorState, Loading } from "./components/States";
-import { TabStrip } from "./components/TabStrip";
 import { Toasts } from "./components/Toasts";
-import { ViewHost } from "./components/ViewHost";
-import { useShortcuts } from "./hooks/useShortcuts";
 import type { SetupStatus } from "./lib/contract";
-import { watchPlayer } from "./stores/player";
 import { refreshSetup, useSetup, watchSetup } from "./stores/setup";
 import { useUi } from "./stores/ui";
 
@@ -21,27 +12,6 @@ function needsSetup({ hasClientId, signedIn, soloist }: SetupStatus, skipped: bo
   if (!hasClientId || !signedIn) return true;
   const waiting = ["notInstalled", "installing", "needsKey", "needsPairing"];
   return !skipped && waiting.includes(soloist.state);
-}
-
-function Shell() {
-  useShortcuts();
-  const panelOpen = useUi((s) => s.panel !== null);
-  useEffect(watchPlayer, []);
-
-  return (
-    <div className={panelOpen ? "shell panel-open" : "shell"}>
-      <Rail />
-      <div className="workspace">
-        <TabStrip />
-        <ViewHost />
-        <Drawer />
-        <SidePanel />
-        <Dock />
-      </div>
-      <MenuHost />
-      <Dialogs />
-    </div>
-  );
 }
 
 function Gate() {
@@ -71,7 +41,12 @@ function Gate() {
 
 export function App() {
   const reduceMotion = useUi((s) => s.reduceMotion);
+  const theme = useUi((s) => s.theme);
   useEffect(watchSetup, []);
+  useEffect(() => {
+    if (theme === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+  }, [theme]);
   useEffect(() => {
     document.documentElement.toggleAttribute("data-still", reduceMotion);
   }, [reduceMotion]);

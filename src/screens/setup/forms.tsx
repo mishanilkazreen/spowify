@@ -19,6 +19,7 @@ export function ClientIdForm({ onSaved }: { onSaved?: () => void }) {
       <label>
         Client ID
         <input
+          className="field"
           value={clientId}
           onChange={(event) => setClientId(event.target.value)}
           autoComplete="off"
@@ -55,7 +56,14 @@ export function SoloistKeyForm({ onSaved }: { onSaved?: () => void }) {
     <form className="inline-form" onSubmit={submit}>
       <label>
         Soloist key
-        <input ref={input} type="password" autoComplete="off" spellCheck={false} required />
+        <input
+          ref={input}
+          className="field"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          required
+        />
       </label>
       <button type="submit" className="button primary" disabled={busy}>
         Save key

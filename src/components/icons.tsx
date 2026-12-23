@@ -24,15 +24,17 @@ const paths = {
   edit: "M4 16l.800-3.500L13 4.300l2.700 2.700-8.200 8.200z",
   back: "M12 5l-5 5 5 5",
   forward: "M8 5l5 5-5 5",
+  pin: "M7 3h6l-1 5 3 3H5l3-3zM10 11v6",
+  collapse: "M4 4v12M15 5l-5 5 5 5",
+  expand: "M4 4v12M10 5l5 5-5 5",
 };
 
 export type IconName = keyof typeof paths;
 
-export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
+export function Icon({ name }: { name: IconName }) {
   return (
     <svg
-      width={size}
-      height={size}
+      className="icon"
       viewBox="0 0 20 20"
       fill="none"
       stroke="currentColor"

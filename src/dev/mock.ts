@@ -210,7 +210,9 @@ export function installMock() {
   const switches = { fail: listed("fail"), limit: listed("limit"), slow: listed("slow") };
   const calls: [string, unknown][] = [];
   const limitedUntil = new Map<string, number>();
-  Object.assign(window, { mockSwitches: switches, mockCalls: calls });
+  const playTrack = (i: number) =>
+    setPlayer({ status: "playing", positionMs: 0, track: track(i) });
+  Object.assign(window, { mockSwitches: switches, mockCalls: calls, mockPlay: playTrack });
 
   mockIPC(
     async (command, args) => {

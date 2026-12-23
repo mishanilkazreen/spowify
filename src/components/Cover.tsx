@@ -3,7 +3,7 @@ import { Icon, type IconName } from "./icons";
 
 interface Props {
   url: string | null;
-  size?: "row" | "dock" | "card" | "header";
+  size?: "row" | "list" | "dock" | "card" | "header" | "panel";
   fallback?: IconName;
 }
 

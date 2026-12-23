@@ -12,13 +12,12 @@ import {
 import { play } from "../lib/actions";
 import type { Track, TrackRow } from "../lib/contract";
 import { errorText } from "../lib/errors";
+import { pixels } from "../lib/tokens";
 import { playRequest, type PlaySource } from "../lib/play";
 import { usePlayer } from "../stores/player";
 import { openTrackMenu } from "./trackMenu";
 import { TrackRowView, type Columns } from "./TrackRowView";
 import { useScrollMemory } from "../hooks/useScrollMemory";
-
-const ROW_HEIGHT = 48;
 
 export interface Editing {
   move: (from: number, insertBefore: number) => void;
@@ -38,6 +37,7 @@ interface Props {
 
 export function TrackTable({ label, tracks, source, columns, virtual, moreError, editing }: Props) {
   const id = useId();
+  const [rowHeight] = useState(() => pixels("--row-height"));
   const scroller = useRef<HTMLDivElement>(null);
   const dropLine = useRef<HTMLDivElement>(null);
   const [chosen, setSelected] = useState(0);
@@ -51,7 +51,7 @@ export function TrackTable({ label, tracks, source, columns, virtual, moreError,
   const rows = useVirtualizer({
     count: tracks.length,
     getScrollElement: () => scroller.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 8,
     enabled: virtual !== undefined,
   });
@@ -108,9 +108,10 @@ export function TrackTable({ label, tracks, source, columns, virtual, moreError,
       if (clientY < box.top + 24) area.scrollTop -= 16;
       if (clientY > box.bottom - 24) area.scrollTop += 16;
       const offset = clientY - box.top + area.scrollTop;
-      target = Math.max(0, Math.min(Math.round(offset / ROW_HEIGHT), latest.current.tracks.length));
+      const nearest = Math.round(offset / rowHeight);
+      target = Math.max(0, Math.min(nearest, latest.current.tracks.length));
       line.style.opacity = "1";
-      line.style.transform = `translateY(${target * ROW_HEIGHT}px)`;
+      line.style.transform = `translateY(${target * rowHeight}px)`;
     };
     const done = () => {
       window.removeEventListener("pointermove", moved);
@@ -122,7 +123,7 @@ export function TrackTable({ label, tracks, source, columns, virtual, moreError,
     window.addEventListener("pointermove", moved);
     window.addEventListener("pointerup", done);
     window.addEventListener("pointercancel", done);
-  }, []);
+  }, [rowHeight]);
 
   const select = useCallback((index: number) => {
     setSelected(index);

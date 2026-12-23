@@ -4,6 +4,7 @@ import { isPinned, routeKey, routeTitle, type Route } from "../lib/routes";
 import { useTabs } from "../stores/tabs";
 import { Icon, type IconName } from "./icons";
 import { IconButton } from "./IconButton";
+import { TopSearch } from "./TopSearch";
 
 const icons: Record<Route["kind"], IconName> = {
   home: "home",
@@ -84,8 +85,8 @@ export function TabStrip() {
       const active = strip.querySelector<HTMLElement>(".tab.active");
       if (!active) return;
       gsap.to(indicator.current, {
-        x: active.offsetLeft + 12,
-        scaleX: active.offsetWidth - 24,
+        x: active.offsetLeft,
+        scaleX: active.offsetWidth,
         duration: seconds(duration.slow),
         ease: "power3.out",
         overwrite: true,
@@ -99,7 +100,7 @@ export function TabStrip() {
     const observer = new ResizeObserver(() => {
       const active = list.current!.querySelector<HTMLElement>(".tab.active");
       if (active) {
-        gsap.set(indicator.current, { x: active.offsetLeft + 12, scaleX: active.offsetWidth - 24 });
+        gsap.set(indicator.current, { x: active.offsetLeft, scaleX: active.offsetWidth });
       }
     });
     observer.observe(list.current!);
@@ -188,13 +189,12 @@ export function TabStrip() {
                 onClick={() => !dragged.current && useTabs.getState().open(route)}
                 onKeyDown={(event) => onKeyDown(route, index, event)}
               >
-                <Icon name={icons[route.kind]} size={15} />
+                <Icon name={icons[route.kind]} />
                 <span className="truncate">{title}</span>
               </button>
               {!isPinned(route) && (
                 <IconButton
                   icon="close"
-                  size={13}
                   label={`Close ${title}`}
                   tabIndex={-1}
                   onClick={() => useTabs.getState().close(key)}
@@ -205,6 +205,7 @@ export function TabStrip() {
         })}
         <span ref={indicator} className="tab-indicator" />
       </div>
+      <TopSearch />
     </header>
   );
 }

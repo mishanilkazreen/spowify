@@ -2,10 +2,8 @@ import { CardGrid } from "../components/Cards";
 import { ScrollPage } from "../components/Page";
 import { Empty, Resource } from "../components/States";
 import { useResource } from "../hooks/useResource";
-import { call } from "../lib/api";
+import { fetchArtists } from "../lib/pages";
 import type { Card } from "../lib/contract";
-
-const fetchArtists = () => call("get_followed_artists");
 
 export default function Artists() {
   const artists = useResource<Card[]>("artists", fetchArtists);

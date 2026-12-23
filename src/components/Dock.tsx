@@ -36,21 +36,26 @@ function NowPlaying() {
 
   if (!track) return <div className="now muted">Nothing playing</div>;
   const artist = track.artists[0];
-  const album = track.album;
   const artists = track.artists.map((a) => a.name).join(", ");
+  const showDetails = () => useUi.getState().togglePanel("now");
 
   return (
     <div className="now">
-      <Cover url={track.imageUrl} size="dock" />
+      <button
+        type="button"
+        className="cover-button"
+        tabIndex={-1}
+        aria-hidden="true"
+        onClick={showDetails}
+      >
+        <Cover url={track.imageUrl} size="dock" />
+      </button>
       <div className="names">
         <button
           type="button"
           className="link name truncate"
-          title={track.name}
-          disabled={!album?.id}
-          onClick={() =>
-            album?.id && openRoute({ kind: "album", id: album.id, title: album.name })
-          }
+          title={`${track.name}. Show now playing`}
+          onClick={showDetails}
         >
           {track.name}
         </button>

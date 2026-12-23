@@ -25,7 +25,7 @@ export function usePresence(open: boolean, hidden: gsap.TweenVars) {
       // The panel may hold cover art, so it slides without fading.
       if (!element.style.transform) gsap.set(element, hidden);
       gsap.to(element, {
-        ...(open ? { x: 0, y: 0 } : hidden),
+        ...(open ? { x: 0, xPercent: 0 } : hidden),
         duration: seconds(open ? duration.slow : duration.base),
         ease: open ? "power3.out" : "power2.in",
         overwrite: true,

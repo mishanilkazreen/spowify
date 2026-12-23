@@ -4,10 +4,9 @@ import { Icon, type IconName } from "./icons";
 interface Props extends ButtonHTMLAttributes<HTMLButtonElement> {
   icon: IconName;
   label: string;
-  size?: number;
 }
 
-export function IconButton({ icon, label, size, className = "", ...rest }: Props) {
+export function IconButton({ icon, label, className = "", ...rest }: Props) {
   return (
     <button
       type="button"
@@ -16,7 +15,7 @@ export function IconButton({ icon, label, size, className = "", ...rest }: Props
       title={label}
       {...rest}
     >
-      <Icon name={icon} size={size} />
+      <Icon name={icon} />
     </button>
   );
 }

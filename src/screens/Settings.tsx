@@ -6,10 +6,16 @@ import { call } from "../lib/api";
 import type { Profile } from "../lib/contract";
 import { resetSession, signOut } from "../stores/setup";
 import { openRoute } from "../stores/tabs";
-import { useUi } from "../stores/ui";
+import { useUi, type Theme } from "../stores/ui";
 import { ClientIdForm, SoloistKeyForm } from "./setup/forms";
 
 const fetchProfile = () => call("get_profile");
+
+const themes: [Theme, string][] = [
+  ["system", "Match the system"],
+  ["light", "Light"],
+  ["dark", "Dark"],
+];
 
 function install() {
   openRoute({ kind: "setup" });
@@ -19,6 +25,7 @@ function install() {
 export default function Settings() {
   const profile = useResource<Profile>("settings", fetchProfile);
   const reduceMotion = useUi((s) => s.reduceMotion);
+  const theme = useUi((s) => s.theme);
   const [editing, setEditing] = useState<"clientId" | "key" | null>(null);
 
   const toggle = (name: "clientId" | "key") => setEditing(editing === name ? null : name);
@@ -71,12 +78,30 @@ export default function Settings() {
       </section>
 
       <section className="setting">
+        <h2>Theme</h2>
+        <fieldset className="choices">
+          <legend className="visually-hidden">Theme</legend>
+          {themes.map(([value, label]) => (
+            <label key={value} className="check">
+              <input
+                type="radio"
+                name="theme"
+                checked={theme === value}
+                onChange={() => useUi.getState().prefer({ theme: value })}
+              />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+      </section>
+
+      <section className="setting">
         <h2>Motion</h2>
         <label className="check">
           <input
             type="checkbox"
             checked={reduceMotion}
-            onChange={(event) => useUi.getState().setReduceMotion(event.target.checked)}
+            onChange={(event) => useUi.getState().prefer({ reduceMotion: event.target.checked })}
           />
           Reduce motion
         </label>

@@ -1,0 +1,107 @@
+/* Every value that shapes the look lives here. light-dark() takes the light value first.
+   The one breakpoint for a wide window is in hooks/useWide.ts, since media queries can't read variables. */
+:root {
+  color-scheme: light dark;
+
+  --color-bg: light-dark(#ffffff, #141414);
+  --color-surface: light-dark(#f5f5f5, #1c1c1c);
+  --color-raised: light-dark(#ebebeb, #262626);
+  --color-border: light-dark(#d8d8d8, #333333);
+  --color-border-strong: light-dark(#7d7d7d, #777777);
+  --color-text: light-dark(#1a1a1a, #ececec);
+  --color-muted: light-dark(#555555, #a8a8a8);
+  --color-accent: #f2a65a;
+  --color-on-accent: #141414;
+  /* Amber that stays readable as text and thin lines on either background. */
+  --color-accent-ink: light-dark(#8a4700, #f2a65a);
+  --color-danger: light-dark(#a51c1c, #ff9d9d);
+  --color-scrim: rgb(0 0 0 / 0.6);
+
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 24px;
+  --space-7: 32px;
+
+  --radius-small: 4px;
+  --radius-large: 8px;
+  --border-width: 1px;
+  --marker-width: 3px;
+  --focus-width: 2px;
+
+  --font-family: system-ui, sans-serif;
+  --font-tiny: 10px;
+  --font-small: 12px;
+  --font-body: 13px;
+  --font-heading: 15px;
+  --font-title-small: 20px;
+  --font-title: 24px;
+  --line-height: 1.45;
+  --line-height-title: 1.25;
+  --underline-offset: 3px;
+  --weight-medium: 500;
+  --weight-strong: 600;
+  --disabled-opacity: 0.5;
+
+  --rail-width: 56px;
+  --tabbar-height: 42px;
+  --dock-height: 80px;
+  --library-width: 264px;
+  --library-width-min: 220px;
+  --library-width-max: 380px;
+  --library-width-collapsed: 72px;
+  --panel-width: 312px;
+  --search-width: clamp(150px, 22vw, 280px);
+  --tab-width: 172px;
+  --tab-width-min: 104px;
+  --row-height: 48px;
+  --card-width: 148px;
+  --tile-width: 240px;
+  --menu-width-min: 216px;
+  --menu-width-max: 320px;
+  --dialog-width: 420px;
+  --dialog-height: 520px;
+  --form-width: 560px;
+  --setup-width: 640px;
+  --shelf-column-min: 440px;
+  --volume-width: 128px;
+  --volume-width-narrow: 96px;
+  --dock-transport-min: 280px;
+  --dock-transport-min-narrow: 260px;
+  --column-time: 52px;
+  --column-added: 96px;
+  --card-text-height: 48px;
+  --panel-cover-max: 40vh;
+  --reading-width: 68ch;
+  --scrollbar-width: 10px;
+  --scrollbar-height: 6px;
+
+  --control-small: 22px;
+  --control: 30px;
+  --control-large: 36px;
+  --icon-size: 18px;
+  --icon-small: 14px;
+  --cover-row: 34px;
+  --cover-list: 40px;
+  --cover-dock: 56px;
+  --cover-header: 144px;
+  --cover-header-short: 96px;
+  --slider-height: 16px;
+  --slider-track: 4px;
+  --mark-size: 28px;
+
+  --duration-fast: 160ms;
+  --duration-base: 220ms;
+  --duration-slow: 300ms;
+  --motion-shift: 24px;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}

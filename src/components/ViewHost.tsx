@@ -1,6 +1,7 @@
-import { lazy, Suspense, useRef } from "react";
+import { lazy, Suspense, useRef, type Ref } from "react";
 import { duration, gsap, seconds, useGSAP } from "../lib/motion";
 import { routeKey, routeTitle, type Route } from "../lib/routes";
+import { pixels } from "../lib/tokens";
 import { useTabs } from "../stores/tabs";
 import Home from "../screens/Home";
 import { Loading } from "./States";
@@ -41,7 +42,7 @@ function View({ route }: { route: Route }) {
   useGSAP(() => {
     // A slide only, because the view holds cover art. Its headings fade in from CSS.
     gsap.from(ref.current, {
-      x: 24 * useTabs.getState().direction,
+      x: pixels("--motion-shift") * useTabs.getState().direction,
       duration: seconds(duration.base),
       ease: "power2.out",
       clearProps: "transform",
@@ -57,10 +58,10 @@ function View({ route }: { route: Route }) {
   );
 }
 
-export function ViewHost() {
+export function ViewHost({ ref }: { ref: Ref<HTMLElement> }) {
   const route = useTabs((s) => s.tabs.find((tab) => routeKey(tab) === s.activeKey)!);
   return (
-    <main className="views">
+    <main ref={ref} className="views">
       <View key={routeKey(route)} route={route} />
     </main>
   );

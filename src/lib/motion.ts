@@ -2,10 +2,18 @@ import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { Flip } from "gsap/Flip";
 import { useUi } from "../stores/ui";
+import { time } from "./tokens";
 
 gsap.registerPlugin(useGSAP, Flip);
 
-export const duration = { fast: 0.16, base: 0.22, slow: 0.3 };
+export const duration = {
+  get base() {
+    return time("--duration-base");
+  },
+  get slow() {
+    return time("--duration-slow");
+  },
+};
 
 const systemReduced = window.matchMedia("(prefers-reduced-motion: reduce)");
 

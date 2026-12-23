@@ -72,7 +72,8 @@ export const useTabs = create<TabsState>()((set, get) => ({
     set({ tabs: rest });
     if (key === activeKey) get().open(rest[Math.min(index, rest.length - 1)]);
     set((s) => forget(s.history, s.cursor, key));
-    release(key);
+    // The library and Home also show the whole lists, so only a tab's own data goes.
+    if (key.includes(":") || key === "settings") release(key);
     forgetScroll(key);
   },
 
