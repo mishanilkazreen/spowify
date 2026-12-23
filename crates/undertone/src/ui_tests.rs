@@ -1,5 +1,6 @@
-//! The real window driven without a screen: what the user does, and what gets asked for.
+//! Tests the real window without showing it. They check which requests user actions send.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,21 +13,25 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 use undertone_core::SetupStatus;
 use undertone_core::error::{AppError, ErrorKind};
 use undertone_core::model::{PlaybackStatus, PlayerState, SoloistStatus};
-use undertone_core::spotify::{Page, PlayRequest};
+use undertone_core::model::{Queue, QueueEntry, QueueSource};
+use undertone_core::spotify::{Card, Page, PlayRequest, PlaylistDetail, TrackRow};
 
 use crate::backend::Command;
-use crate::controller::{Event, Request};
+use crate::controller::{Event, Placed, Request, Shelf};
 use crate::covers::Loader;
-use crate::mock::{self, track_row};
+use crate::mock::{self, playlist, track_row};
 use crate::ui::Ui;
-use crate::{AppWindow, Nav, Notice, Playback, Playlists, Side, Songs};
+use crate::{
+    AppWindow, DialogKind, Dialogs, Home, Kind, Library, Nav, Notice, Order, Playback, Playlists,
+    Saved, Saving, Side, Songs,
+};
 
 struct Harness {
     window: AppWindow,
     ui: Rc<Ui>,
-    requests: UnboundedReceiver<Request>,
+    requests: RefCell<UnboundedReceiver<Request>>,
     loader: Loader,
-    /// Never driven, so requested covers stay in the loader's queue.
+    /// This runtime never runs, so requested covers stay in the queue.
     _runtime: Runtime,
 }
 
@@ -43,14 +48,14 @@ fn harness() -> Harness {
     Harness {
         window,
         ui,
-        requests,
+        requests: RefCell::new(requests),
         loader,
         _runtime: runtime,
     }
 }
 
 impl Harness {
-    fn sign_in(&mut self) {
+    fn sign_in(&self) {
         self.ui.setup(&SetupStatus {
             has_client_id: true,
             signed_in: true,
@@ -60,24 +65,71 @@ impl Harness {
         });
     }
 
-    fn load_songs(&mut self) {
+    /// Signs in and loads the first page of playlists.
+    fn load_library(&self) {
         self.sign_in();
-        self.ui.event(Event::Songs {
+        self.ui.event(Event::Library {
+            shelf: Shelf::Playlists,
             epoch: 0,
             page: Ok(Page {
-                items: (0..50).map(track_row).collect(),
-                total: 230,
-                next_offset: Some(50),
+                items: (0..6).map(playlist).collect(),
+                total: 6,
+                next_offset: None,
             }),
         });
         self.sent();
     }
 
-    fn sent(&mut self) -> Vec<Request> {
-        std::iter::from_fn(|| self.requests.try_recv().ok()).collect()
+    /// Opens Liked songs and loads its first page.
+    fn load_songs(&self) {
+        self.sign_in();
+        self.window.global::<Library>().invoke_activate(0);
+        self.songs_arrive(liked_page(0..50, Some(50)));
+        self.sent();
     }
 
-    fn commands(&mut self) -> Vec<Command> {
+    /// Opens a playlist with `count` songs.
+    fn load_playlist(&self, count: u32) {
+        self.load_library();
+        self.window.global::<Playlists>().invoke_open(0);
+        let epoch = self.epoch();
+        self.ui.event(Event::Playlist {
+            epoch,
+            detail: Ok(Box::new(detail(playlist(0), count))),
+        });
+        self.sent();
+    }
+
+    fn songs_arrive(&self, page: Page<TrackRow>) {
+        let epoch = self.epoch();
+        self.ui.event(Event::Songs {
+            epoch,
+            page: Ok(page),
+        });
+    }
+
+    /// Returns the epoch of the last request for songs.
+    fn epoch(&self) -> u32 {
+        self.sent()
+            .iter()
+            .rev()
+            .find_map(|request| match request {
+                Request::Songs { epoch, .. } | Request::Playlist { epoch, .. } => Some(*epoch),
+                _ => None,
+            })
+            .expect("songs were asked for")
+    }
+
+    fn titles(&self) -> Vec<SharedString> {
+        let rows = self.window.global::<Songs>().get_rows();
+        rows.iter().map(|row| row.title).collect()
+    }
+
+    fn sent(&self) -> Vec<Request> {
+        std::iter::from_fn(|| self.requests.borrow_mut().try_recv().ok()).collect()
+    }
+
+    fn commands(&self) -> Vec<Command> {
         self.sent()
             .into_iter()
             .filter_map(|request| match request {
@@ -122,6 +174,30 @@ impl Harness {
     }
 }
 
+fn liked_page(songs: std::ops::Range<u32>, next_offset: Option<u32>) -> Page<TrackRow> {
+    Page {
+        items: songs.map(track_row).collect(),
+        total: 230,
+        next_offset,
+    }
+}
+
+fn detail(card: Card, songs: u32) -> PlaylistDetail {
+    PlaylistDetail {
+        card,
+        description: "Soup &amp; bread".into(),
+        owner_name: "Robin".into(),
+        editable: true,
+        public: true,
+        snapshot_id: String::new(),
+        tracks: Some(Page {
+            items: (0..songs).map(track_row).collect(),
+            total: songs,
+            next_offset: None,
+        }),
+    }
+}
+
 fn first_uri(commands: &[Command]) -> &str {
     match commands {
         [Command::Play(PlayRequest::Tracks { uris, .. })] => &uris[0],
@@ -140,7 +216,7 @@ fn playing(status: PlaybackStatus) -> PlayerState {
 
 #[test]
 fn the_keyboard_selects_and_plays_a_song() {
-    let mut app = harness();
+    let app = harness();
     app.load_songs();
 
     app.click(&app.song(0));
@@ -154,7 +230,7 @@ fn the_keyboard_selects_and_plays_a_song() {
 
 #[test]
 fn jumping_to_the_end_scrolls_there_and_loads_the_next_page() {
-    let mut app = harness();
+    let app = harness();
     app.load_songs();
     app.click(&app.song(0));
 
@@ -171,7 +247,7 @@ fn jumping_to_the_end_scrolls_there_and_loads_the_next_page() {
 
 #[test]
 fn a_screen_reader_can_play_a_song() {
-    let mut app = harness();
+    let app = harness();
     app.load_songs();
 
     app.song(3).invoke_accessible_default_action();
@@ -181,7 +257,7 @@ fn a_screen_reader_can_play_a_song() {
 
 #[test]
 fn the_transport_follows_the_player() {
-    let mut app = harness();
+    let app = harness();
     app.load_songs();
 
     app.ui.player(playing(PlaybackStatus::Playing));
@@ -205,38 +281,288 @@ fn the_transport_follows_the_player() {
 
 #[test]
 fn a_new_song_is_marked_and_checked_for_being_saved() {
-    let mut app = harness();
+    let app = harness();
     app.load_songs();
 
     app.ui.player(playing(PlaybackStatus::Playing));
 
-    let uri = track_row(2).track.uri;
-    assert!(matches!(&app.sent()[..], [Request::CheckSaved(asked)] if *asked == uri));
     let rows = app.window.global::<Songs>().get_rows();
     assert!(rows.row_data(2).expect("row").current);
     assert!(!rows.row_data(1).expect("row").current);
+    // Songs in Liked songs are known to be saved, so only other songs are checked.
+    assert!(app.sent().is_empty());
+    let other = PlayerState {
+        track: Some(track_row(200).track),
+        ..playing(PlaybackStatus::Playing)
+    };
+    app.ui.player(other.clone());
+    app.ui.player(other);
+    let uri = track_row(200).track.uri;
+    assert!(matches!(&app.sent()[..], [Request::CheckSaved(asked)] if *asked == [uri.clone()]));
 
-    // An answer about some other song is ignored.
-    app.ui.event(Event::Saved {
-        uri: "spotify:track:other".into(),
-        saved: true,
+    app.ui.event(Event::CheckedSaved {
+        uris: vec![uri],
+        saved: Ok(vec![false]),
     });
-    assert!(!app.window.global::<Playback>().get_saved());
-    app.ui.event(Event::Saved {
-        uri: uri.clone(),
-        saved: true,
+    assert_eq!(app.window.global::<Playback>().get_saved(), Saved::No);
+}
+
+#[test]
+fn a_plus_saves_a_song_and_only_then_turns_into_a_tick() {
+    let app = harness();
+    app.load_playlist(3);
+    let uri = track_row(1).track.uri;
+    let title = track_row(1).track.name;
+    app.ui.event(Event::CheckedSaved {
+        uris: vec![uri.clone()],
+        saved: Ok(vec![false]),
     });
-    app.element("Remove from saved songs")
+
+    let saved = |app: &Harness| {
+        let rows = app.window.global::<Songs>().get_rows();
+        rows.row_data(1).expect("row").saved
+    };
+    app.element(&format!("Add {title} to Liked songs"))
         .invoke_accessible_default_action();
     assert!(matches!(
         &app.commands()[..],
-        [Command::SetSaved { saved: false, .. }]
+        [Command::SetSaved { saved: true, .. }]
+    ));
+    assert_eq!(saved(&app), Saved::No);
+
+    app.ui.event(Event::Saved { uri, saved: true });
+    assert_eq!(saved(&app), Saved::Yes);
+    app.element(&format!("Change where {title} is saved"));
+}
+
+#[test]
+fn the_save_menu_adds_to_and_removes_from_playlists() {
+    let app = harness();
+    app.load_playlist(3);
+    let uri = track_row(1).track.uri;
+    let menu = app.window.global::<Saving>();
+    menu.invoke_open((&uri).into(), "Song".into());
+
+    // The menu leaves out playlists the user can't edit.
+    let rows = menu.get_rows();
+    let names: Vec<_> = rows.iter().map(|row| row.name.to_string()).collect();
+    let mine = [0, 1, 3, 4].map(|n| playlist(n).name);
+    assert_eq!(names[0], "Liked songs");
+    assert_eq!(names[1..], mine);
+    // The open playlist contains the song.
+    assert!(rows.row_data(1).expect("row").inside);
+    assert!(!rows.row_data(2).expect("row").inside);
+
+    app.sent();
+    menu.invoke_pick(2);
+    menu.invoke_pick(2);
+    assert!(matches!(
+        &app.sent()[..],
+        [Request::Place { playlist, inside: true, .. }] if playlist == "p1"
+    ));
+    app.ui.event(Event::Placed {
+        playlist: "p1".into(),
+        uri: uri.clone(),
+        outcome: Ok(Placed::AlreadyThere),
+    });
+    assert!(rows.row_data(2).expect("row").inside);
+    assert!(menu.get_note().contains("already"));
+
+    menu.invoke_pick(1);
+    assert!(matches!(
+        &app.sent()[..],
+        [Request::Place { inside: false, .. }]
+    ));
+    app.ui.event(Event::Placed {
+        playlist: "p0".into(),
+        uri,
+        outcome: Ok(Placed::Removed),
+    });
+    assert_eq!(app.titles().len(), 2);
+    assert!(
+        app.window
+            .global::<Songs>()
+            .get_summary()
+            .contains("2 songs")
+    );
+}
+
+#[test]
+fn back_and_forward_step_through_the_pages() {
+    let app = harness();
+    app.load_library();
+    let nav = app.window.global::<Nav>();
+    assert!(!nav.get_can_go_back());
+
+    app.window.global::<Playlists>().invoke_open(0);
+    app.element("About Undertone")
+        .invoke_accessible_default_action();
+    assert_eq!(nav.get_page(), crate::Page::About);
+    app.element("Back").invoke_accessible_default_action();
+    assert_eq!(nav.get_page(), crate::Page::Songs);
+    assert_eq!(
+        app.window.global::<Songs>().get_title(),
+        playlist(0).name.as_str()
+    );
+
+    app.element("Home").invoke_accessible_default_action();
+    assert_eq!(nav.get_page(), crate::Page::Home);
+    assert!(!nav.get_can_go_forward());
+}
+
+#[test]
+fn alt_and_the_arrows_go_back_and_forward() {
+    let app = harness();
+    app.load_songs();
+    app.click(&app.song(0));
+    let nav = app.window.global::<Nav>();
+    let window = app.window.window();
+
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Alt.into(),
+    });
+    app.press(Key::LeftArrow);
+    assert_eq!(nav.get_page(), crate::Page::Home);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+    app.press(Key::RightArrow);
+    assert_eq!(nav.get_page(), crate::Page::Songs);
+}
+
+#[test]
+fn a_playlist_plays_in_its_own_order_until_it_is_sorted() {
+    let app = harness();
+    app.load_playlist(5);
+    assert_eq!(
+        app.window.global::<Songs>().get_description(),
+        "Soup & bread"
+    );
+
+    app.song(2).invoke_accessible_default_action();
+    let expected = PlayRequest::Context {
+        uri: playlist(0).uri,
+        offset_uri: Some(track_row(2).track.uri),
+    };
+    assert!(matches!(&app.commands()[..], [Command::Play(request)] if *request == expected));
+
+    app.window.global::<Songs>().invoke_pick_order(Order::Title);
+    let titles = app.titles();
+    assert!(titles.is_sorted_by_key(|title| title.to_lowercase()));
+    app.window.global::<Songs>().invoke_activate(0);
+    let first = (0..5)
+        .map(|n| track_row(n).track)
+        .find(|track| track.name == titles[0].as_str())
+        .expect("the first song");
+    assert_eq!(first_uri(&app.commands()), first.uri);
+}
+
+#[test]
+fn searching_a_playlist_loads_the_rest_of_it() {
+    let app = harness();
+    app.load_songs();
+
+    app.window.global::<Songs>().invoke_search("harbour".into());
+
+    let page = app.window.global::<Songs>();
+    assert_eq!(page.get_rows().row_count(), 5);
+    app.songs_arrive(liked_page(50..100, Some(100)));
+    assert!(page.get_rows().row_count() > 5);
+    assert!(matches!(
+        app.sent()[..],
+        [Request::Songs { offset: 100, .. }]
     ));
 }
 
 #[test]
+fn the_search_field_filters_the_library() {
+    let app = harness();
+    app.load_library();
+    let library = app.window.global::<Library>();
+    assert_eq!(library.get_rows().row_count(), 7);
+
+    library.invoke_search("kitchen".into());
+    assert_eq!(library.get_rows().row_count(), 1);
+    library.invoke_search("".into());
+    library.invoke_pick_kind(Kind::Mine);
+
+    // Liked songs and the user's four playlists.
+    assert_eq!(library.get_rows().row_count(), 5);
+}
+
+#[test]
+fn coming_up_shows_when_each_song_starts() {
+    let app = harness();
+    app.load_library();
+    app.ui.player(PlayerState {
+        position_at: crate::format::now_ms(),
+        ..playing(PlaybackStatus::Playing)
+    });
+    let entry = |n| QueueEntry {
+        source: QueueSource::Context,
+        track: track_row(n).track,
+    };
+    app.ui.queue(Queue {
+        previous: Vec::new(),
+        upcoming: vec![entry(3), entry(4)],
+    });
+
+    let rows = app.window.global::<crate::Queue>().get_rows();
+    let times = || rows.iter().map(|row| row.time).collect::<Vec<_>>();
+    assert!(times().iter().all(|time| time.contains(':')));
+
+    app.ui.player(playing(PlaybackStatus::Paused));
+    assert_eq!(times(), ["", ""]);
+}
+
+#[test]
+fn a_new_playlist_takes_the_song_it_was_made_for() {
+    let app = harness();
+    app.load_library();
+    let uri = track_row(1).track.uri;
+    app.window
+        .global::<Saving>()
+        .invoke_open((&uri).into(), "Song".into());
+    app.window.global::<Saving>().invoke_new_playlist();
+    let dialogs = app.window.global::<Dialogs>();
+    assert_eq!(dialogs.get_kind(), DialogKind::NewPlaylist);
+
+    dialogs.invoke_submit("Fresh".into(), "".into());
+    assert!(matches!(
+        &app.sent()[..],
+        [Request::CreatePlaylist { name, .. }] if name == "Fresh"
+    ));
+    app.ui.event(Event::PlaylistCreated(Ok(Card {
+        name: "Fresh".into(),
+        ..playlist(30)
+    })));
+
+    assert_eq!(dialogs.get_finished(), 1);
+    assert!(matches!(
+        &app.sent()[..],
+        [Request::Place { playlist, inside: true, .. }] if playlist == "p30"
+    ));
+    let first = app.window.global::<Playlists>().get_rows().row_data(0);
+    assert_eq!(first.expect("row").name, "Fresh");
+}
+
+#[test]
+fn a_dialog_stays_open_to_say_what_went_wrong() {
+    let app = harness();
+    app.load_library();
+    let dialogs = app.window.global::<Dialogs>();
+    dialogs.invoke_open(DialogKind::NewPlaylist);
+    dialogs.invoke_submit("Fresh".into(), "".into());
+
+    let error = AppError::new(ErrorKind::Network, "Couldn't reach Spotify.");
+    app.ui.event(Event::PlaylistCreated(Err(error)));
+
+    assert_eq!(dialogs.get_finished(), 0);
+    assert_eq!(dialogs.get_error(), "Couldn't reach Spotify.");
+    assert!(!dialogs.get_busy());
+}
+
+#[test]
 fn only_the_covers_on_screen_are_asked_for() {
-    let mut app = harness();
+    let app = harness();
     app.load_songs();
 
     app.song(0);
@@ -252,11 +578,11 @@ fn the_right_column_switches_views_and_closes() {
     let press = |label| app.element(label).invoke_accessible_default_action();
     assert_eq!(side(), Side::NowPlaying);
 
-    press("Show what is coming up");
+    press("Coming up panel");
     assert_eq!(side(), Side::ComingUp);
-    press("Show what is coming up");
+    press("Coming up panel");
     assert_eq!(side(), Side::Closed);
-    press("Show the now playing panel");
+    press("Now playing panel");
     assert_eq!(side(), Side::NowPlaying);
     press("Close Now playing");
     assert_eq!(side(), Side::Closed);
@@ -264,12 +590,13 @@ fn the_right_column_switches_views_and_closes() {
 
 #[test]
 fn a_failed_page_is_shown_and_can_be_retried() {
-    let mut app = harness();
+    let app = harness();
     app.sign_in();
-    app.sent();
+    app.window.global::<Library>().invoke_activate(0);
+    let epoch = app.epoch();
 
     app.ui.event(Event::Songs {
-        epoch: 0,
+        epoch,
         page: Err(AppError::new(ErrorKind::Network, "Couldn't reach Spotify.")),
     });
 
@@ -277,6 +604,7 @@ fn a_failed_page_is_shown_and_can_be_retried() {
         app.window.global::<Notice>().get_error(),
         "Couldn't reach Spotify."
     );
+    assert_eq!(app.window.global::<Notice>().get_unread(), 1);
     app.element("Try loading songs again")
         .invoke_accessible_default_action();
     assert!(matches!(app.sent()[..], [Request::Songs { offset: 0, .. }]));
@@ -284,8 +612,8 @@ fn a_failed_page_is_shown_and_can_be_retried() {
 
 #[test]
 fn signing_out_empties_the_lists_and_drops_late_pages() {
-    let mut app = harness();
-    app.load_songs();
+    let app = harness();
+    app.load_playlist(3);
 
     app.ui.setup(&SetupStatus {
         has_client_id: true,
@@ -300,7 +628,18 @@ fn signing_out_empties_the_lists_and_drops_late_pages() {
             next_offset: Some(51),
         }),
     });
+    app.ui.event(Event::Library {
+        shelf: Shelf::Playlists,
+        epoch: 0,
+        page: Ok(Page {
+            items: vec![playlist(9)],
+            total: 1,
+            next_offset: None,
+        }),
+    });
 
     assert_eq!(app.window.global::<Songs>().get_rows().row_count(), 0);
     assert_eq!(app.window.global::<Playlists>().get_rows().row_count(), 0);
+    assert!(!app.window.global::<Home>().get_can_carry_on());
+    assert_eq!(app.window.global::<Nav>().get_page(), crate::Page::Home);
 }

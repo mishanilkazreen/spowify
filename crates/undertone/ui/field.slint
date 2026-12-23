@@ -1,0 +1,71 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Icon, IconButton, Label } from "controls.slint";
+
+// A text field with an optional icon and a clear button.
+export component Field inherits Rectangle {
+    in property <image> icon;
+    in property <string> placeholder;
+    in property <string> label: placeholder;
+    in property <bool> round;
+    in-out property <string> text <=> input.text;
+    callback edited(string);
+    callback accepted(string);
+
+    public function take-focus() { input.focus(); }
+    public function clear() {
+        input.text = "";
+        edited("");
+    }
+
+    forward-focus: input;
+    height: Theme.field-height;
+    vertical-stretch: 0;
+    min-width: 100px;
+    border-radius: round ? root.height / 2 : Theme.radius;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.highlight : Theme.border;
+    background: Theme.surface;
+
+    TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
+    HorizontalLayout {
+        padding-left: Theme.gap-medium;
+        padding-right: Theme.gap-small;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        if root.icon.width > 0: Icon { source: root.icon; size: 17px; tone: Theme.muted; }
+        Rectangle {
+            horizontal-stretch: 1;
+            height: 20px;
+            clip: true;
+            if input.text == "": Label { x: 0px; width: 100%; text: root.placeholder; color: Theme.muted; accessible-role: none; }
+            input := TextInput {
+                width: 100%;
+                color: Theme.text;
+                font-size: Theme.text-size;
+                selection-background-color: Theme.accent;
+                selection-foreground-color: Theme.on-accent;
+                single-line: true;
+                vertical-alignment: center;
+                accessible-role: text-input;
+                accessible-label: root.label;
+                accessible-placeholder-text: root.placeholder;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape && self.text != "") {
+                        root.clear();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+        if input.text != "": IconButton {
+            icon: Icons.close;
+            size: Theme.icon-small;
+            label: "Clear " + root.label;
+            clicked => { root.clear(); input.focus(); }
+        }
+    }
+}

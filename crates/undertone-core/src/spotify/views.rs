@@ -1,5 +1,5 @@
-//! What the interface receives, mirroring `src/lib/contract.ts`, and how it is
-//! built from Web API responses.
+//! The types sent to the interface, and how they are built from Web API responses. They match
+//! `src/lib/contract.ts`.
 
 use serde::{Deserialize, Serialize};
 
@@ -7,7 +7,7 @@ use crate::model::{NamedRef, Track};
 
 use super::wire;
 
-/// Covers are drawn at about this many pixels.
+/// The preferred cover width in pixels.
 const COVER_WIDTH: u32 = 300;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -16,7 +16,7 @@ pub struct TrackRow {
     #[serde(flatten)]
     pub track: Track,
     pub added_at: Option<String>,
-    /// Index in Spotify's list, counting the entries that are skipped here.
+    /// The position in Spotify's list, including entries that are skipped here.
     pub position: u32,
 }
 
@@ -37,8 +37,22 @@ pub struct Card {
     pub name: String,
     pub subtitle: String,
     pub image_url: Option<String>,
-    /// Only ever true for playlists the user can add tracks to.
+    /// True for playlists the user can add tracks to.
     pub editable: bool,
+    /// True for playlists the user created, not ones shared with them.
+    pub owned: bool,
+    /// Only known for playlists, and not for all of them.
+    pub song_count: Option<u32>,
+}
+
+/// A song from the listening history.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeardTrack {
+    pub track: Track,
+    /// The time in RFC 3339 format.
+    pub played_at: Option<String>,
+    /// The URI of the album, playlist or artist it was played from.
+    pub context_uri: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -131,7 +145,7 @@ pub enum PlayRequest {
     },
 }
 
-/// Builds a page, skipping null and unusable items.
+/// Builds a page and skips null or unusable items.
 pub(super) fn page<W, T>(
     paging: wire::Paging<W>,
     offset: u32,
@@ -140,14 +154,15 @@ pub(super) fn page<W, T>(
     positioned_page(paging, offset, |_, item| convert(item))
 }
 
-/// Like [`page`], also telling `convert` where each item sits in Spotify's list.
+/// Builds a page like [`page`], and also passes each item's position in Spotify's list to
+/// `convert`.
 pub(super) fn positioned_page<W, T>(
     paging: wire::Paging<W>,
     offset: u32,
     mut convert: impl FnMut(u32, W) -> Option<T>,
 ) -> Page<T> {
     let raw = paging.items.unwrap_or_default();
-    // Spotify counts the skipped items too.
+    // Spotify's offsets include the skipped items.
     let count = u32::try_from(raw.len()).unwrap_or(u32::MAX);
     let end = offset.saturating_add(count);
     Page {
@@ -248,6 +263,8 @@ fn card(
         subtitle,
         image_url: image_url(images),
         editable: false,
+        owned: false,
+        song_count: None,
     })
 }
 
@@ -268,7 +285,7 @@ fn card_by(album: wire::Album, artists: &[NamedRef]) -> Option<Card> {
     )
 }
 
-/// The album with the tracks it arrived with.
+/// Builds an album with its first page of tracks.
 pub(super) fn album_detail(mut album: wire::Album) -> Option<AlbumDetail> {
     let paging = album.tracks.take().unwrap_or_default();
     let artists = artist_refs(album.artists.take());
@@ -282,7 +299,7 @@ pub(super) fn album_detail(mut album: wire::Album) -> Option<AlbumDetail> {
     })
 }
 
-/// A track from an album listing, which doesn't say which album it is on.
+/// Builds a track from an album listing and adds the album, which Spotify leaves out.
 pub(super) fn album_track(album: &Card, wire: wire::Track) -> Option<Track> {
     let mut track = track(wire)?;
     track.album = Some(NamedRef {
@@ -305,14 +322,15 @@ pub(super) fn artist_card(artist: wire::Artist) -> Option<Card> {
     )
 }
 
-/// `me` is the signed-in user's id, to tell which playlists they can edit.
+/// Builds a playlist card. `me` is the user's id, used to check which playlists they can edit.
 pub(super) fn playlist_card(playlist: wire::Playlist, me: Option<&str>) -> Option<Card> {
     let owner_id = playlist
         .owner
         .as_ref()
         .and_then(|owner| owner.id.as_deref());
-    let editable =
-        playlist.collaborative.unwrap_or(false) || (owner_id.is_some() && owner_id == me);
+    let owned = owner_id.is_some() && owner_id == me;
+    let editable = playlist.collaborative.unwrap_or(false) || owned;
+    let song_count = playlist.items.as_ref().and_then(|items| items.total);
     let owner = playlist.owner.and_then(|owner| owner.display_name);
     let card = card(
         CardKind::Playlist,
@@ -322,7 +340,20 @@ pub(super) fn playlist_card(playlist: wire::Playlist, me: Option<&str>) -> Optio
         owner.unwrap_or_else(|| "Playlist".into()),
         playlist.images,
     )?;
-    Some(Card { editable, ..card })
+    Some(Card {
+        editable,
+        owned,
+        song_count,
+        ..card
+    })
+}
+
+pub(super) fn heard_track(play: wire::PlayHistory) -> Option<HeardTrack> {
+    Some(HeardTrack {
+        track: track(play.track?)?,
+        played_at: play.played_at,
+        context_uri: play.context.and_then(|context| context.uri),
+    })
 }
 
 pub(super) fn saved_row(position: u32, saved: wire::SavedTrack) -> Option<TrackRow> {
@@ -352,7 +383,7 @@ mod tests {
 
     const CONTRACT: &str = include_str!("../../../../src/lib/contract.ts");
 
-    /// Field names of an interface in contract.ts, including inherited ones.
+    /// Returns the field names of an interface in contract.ts, including inherited ones.
     fn fields(interface: &str) -> Vec<String> {
         let declaration = CONTRACT
             .split("export interface ")
@@ -510,11 +541,8 @@ mod tests {
 
     #[test]
     fn only_owned_and_collaborative_playlists_are_editable() {
-        let editable = |playlist: Value, me| {
-            playlist_card(from_json(playlist), me)
-                .expect("card")
-                .editable
-        };
+        let card = |playlist: Value, me| playlist_card(from_json(playlist), me).expect("card");
+        let editable = |playlist: Value, me| card(playlist, me).editable;
         let owned = json!({"id": "p", "owner": {"id": "me"}});
         let other = json!({"id": "p", "owner": {"id": "them"}});
         let shared = json!({"id": "p", "owner": {"id": "them"}, "collaborative": true});
@@ -522,7 +550,9 @@ mod tests {
         assert!(editable(owned.clone(), Some("me")));
         assert!(!editable(owned, None));
         assert!(!editable(other, Some("me")));
-        assert!(editable(shared, Some("me")));
+        assert!(editable(shared.clone(), Some("me")));
+        assert!(card(json!({"id": "p", "owner": {"id": "me"}}), Some("me")).owned);
+        assert!(!card(shared, Some("me")).owned);
         assert!(!editable(json!({"id": "p"}), None));
         assert!(
             !artist_card(from_json(json!({"id": "a"})))

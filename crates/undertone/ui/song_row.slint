@@ -1,0 +1,55 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Cover, Detail, ExplicitMark, Icon, Label, Press } from "controls.slint";
+import { SaveButton } from "saving.slint";
+import { SongRow } from "state.slint";
+
+// A song's title and artists, with the explicit mark.
+export component SongNames inherits VerticalLayout {
+    in property <SongRow> song;
+    in property <length> size: Theme.text-size;
+    alignment: center;
+    spacing: 1px;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    Label { text: song.title; font-size: root.size; font-weight: Theme.strong; color: song.current ? Theme.accent-text : Theme.text; }
+    HorizontalLayout {
+        spacing: 6px;
+        cross-axis-alignment: center;
+        if song.explicit: ExplicitMark { }
+        Detail { text: song.artist; horizontal-stretch: 1; }
+    }
+}
+
+// A song row for the side panels and Home.
+export component CompactSong inherits Rectangle {
+    in property <SongRow> song;
+    in property <int> index;
+    in property <bool> can-play;
+    in property <length> time-width: 38px;
+    callback play();
+
+    height: Theme.compact-height;
+    accessible-role: list-item;
+    accessible-label: song.title + " by " + song.artist + (song.explicit ? ", explicit" : "") + (song.time == "" ? "" : ", " + song.time);
+    accessible-item-index: index;
+
+    HorizontalLayout {
+        spacing: 10px;
+        cross-axis-alignment: center;
+        opacity: song.playable ? 1 : 0.5;
+        Cover { side: Theme.cover-row; source: song.cover; }
+        SongNames { song: root.song; }
+        SaveButton { uri: song.uri; title: song.title; saved: song.saved; }
+        Detail { min-width: root.time-width; text: song.time; horizontal-alignment: right; }
+    }
+    // Covers everything except the save button, which needs its own clicks.
+    if can-play && song.playable: Press {
+        x: 0px;
+        width: root.width - root.time-width - Theme.control-height - 2 * 10px;
+        border-radius: Theme.radius;
+        label: "Play " + song.title;
+        background: self.hovered ? Theme.text.with-alpha(6%) : transparent;
+        clicked => { root.play(); }
+    }
+}

@@ -1,59 +1,192 @@
+// The library column on the left.
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Button, Cover, Label } from "controls.slint";
+import { Icons } from "icons.slint";
+import { Button, Cover, Detail, Icon, IconButton, Label, Press } from "controls.slint";
+import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
 import { KeyList, ListRow } from "list.slint";
-import { Playlists } from "state.slint";
+import { CardRow, DialogKind, Dialogs, Kind, Library, Setup, Sort } from "state.slint";
 
-export component Library inherits Rectangle {
+component Chip inherits Press {
+    in property <string> text;
+    in property <Kind> kind;
+    label: "Only " + text;
+    checkable: true;
+    checked: Library.kind == kind;
+    height: Theme.chip-height;
+    border-radius: self.height / 2;
+    background: root.checked ? Theme.text : root.hovered ? Theme.border : Theme.selected;
+    clicked => { Library.pick-kind(root.checked ? Kind.all : kind); }
+    HorizontalLayout {
+        padding-left: Theme.gap-medium;
+        padding-right: Theme.gap-medium;
+        Label { text: root.text; font-size: Theme.text-small; font-weight: Theme.strong; color: root.checked ? Theme.background : Theme.text; }
+    }
+}
+
+// An arrow at the edge that scrolls to the hidden filters.
+component ChipArrow inherits Rectangle {
+    in property <bool> to-end;
+    callback clicked();
+    width: 52px;
+    background: to-end ? @linear-gradient(90deg, Theme.surface.with-alpha(0%) 0%, Theme.surface 42%) : @linear-gradient(270deg, Theme.surface.with-alpha(0%) 0%, Theme.surface 42%);
+    IconButton {
+        x: root.to-end ? root.width - self.width : 0px;
+        width: 26px;
+        height: Theme.chip-height;
+        size: Theme.icon-small;
+        tone: Theme.text;
+        icon: root.to-end ? Icons.right : Icons.left;
+        label: root.to-end ? "Show more filters" : "Show earlier filters";
+        clicked => { root.clicked(); }
+    }
+}
+
+component Chips inherits Rectangle {
+    property <length> hidden-width: max(0px, chips.preferred-width - root.width);
+    // Allows one pixel of rounding error.
+    property <bool> at-start: strip.content-x > -1px;
+    property <bool> at-end: strip.content-x < -hidden-width + 1px;
+    height: Theme.chip-height;
+    clip: true;
+
+    strip := Flickable {
+        content-width: max(root.width, chips.preferred-width);
+        content-height: root.height;
+        chips := HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Chip { text: "Playlists"; kind: Kind.playlists; tabbed-to => { strip.content-x = 0px; } }
+            Chip { text: "Albums"; kind: Kind.albums; tabbed-to => { strip.content-x = 0px; } }
+            Chip { text: "Artists"; kind: Kind.artists; tabbed-to => { strip.content-x = -root.hidden-width; } }
+            Chip { text: "Made by you"; kind: Kind.mine; tabbed-to => { strip.content-x = -root.hidden-width; } }
+        }
+    }
+    if !root.at-start: ChipArrow { x: 0px; clicked => { strip.content-x = 0px; } }
+    if !root.at-end: ChipArrow { x: root.width - self.width; to-end: true; clicked => { strip.content-x = -root.hidden-width; } }
+}
+
+component FilterButton inherits IconButton {
+    icon: Icons.filter;
+    label: "Sort and filter";
+    checked: Library.kind != Kind.all || Library.sort != Sort.spotify;
+    clicked => { popup.show(); }
+
+    popup := PopupWindow {
+        x: root.width - self.width + 28px;
+        y: root.height + Theme.gap-small;
+        width: 232px;
+        close-policy: close-on-click-outside;
+        MenuFrame {
+            MenuHeading { text: "Sort by"; }
+            MenuItem { text: "Spotify's order"; choice: true; checked: Library.sort == Sort.spotify; clicked => { Library.pick-sort(Sort.spotify); } }
+            MenuItem { text: "A to Z"; choice: true; checked: Library.sort == Sort.name; clicked => { Library.pick-sort(Sort.name); } }
+            MenuHeading { text: "Show"; }
+            for choice in [
+                { text: "Playlists", kind: Kind.playlists },
+                { text: "Albums", kind: Kind.albums },
+                { text: "Artists", kind: Kind.artists },
+                { text: "Made by you", kind: Kind.mine },
+            ]: MenuItem {
+                text: choice.text;
+                choice: true;
+                checked: Library.kind == choice.kind;
+                clicked => { Library.pick-kind(self.checked ? Kind.all : choice.kind); }
+            }
+        }
+    }
+}
+
+component LibraryRow inherits ListRow {
+    in property <CardRow> card;
+    HorizontalLayout {
+        padding-left: Theme.gap-small;
+        padding-right: Theme.gap;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        if card.is-liked-songs: Rectangle {
+            width: Theme.cover-library;
+            height: Theme.cover-library;
+            border-radius: Theme.radius-cover;
+            background: Theme.raised;
+            Icon { source: Icons.check; size: 20px; tone: Theme.accent-text; }
+        }
+        if !card.is-liked-songs: Cover { side: Theme.cover-library; source: card.cover; }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Label { text: card.name; font-weight: Theme.strong; color: card.playing ? Theme.accent-text : Theme.text; }
+            Detail { text: card.detail; }
+        }
+        if card.playing: Icon { source: Icons.playing; size: Theme.icon-small; tone: Theme.accent-text; }
+        if card.is-liked-songs && !card.playing: Icon { source: Icons.pin; size: 15px; tone: Theme.muted; }
+    }
+}
+
+export component LibraryColumn inherits Rectangle {
     background: Theme.surface;
 
     VerticalLayout {
+        padding: Theme.gap;
+        padding-bottom: 0px;
+        spacing: 6px;
         HorizontalLayout {
-            padding-left: Theme.gap-large;
-            Label { height: 36px; text: "Playlists"; color: Theme.muted; }
+            height: 34px;
+            padding-left: 10px;
+            cross-axis-alignment: center;
+            Icon { source: Icons.library; }
+            Rectangle { width: Theme.gap-medium; }
+            Label { text: "Your Library"; font-weight: Theme.bold; horizontal-stretch: 1; }
+            FilterButton { width: 28px; }
+            IconButton {
+                width: 28px;
+                icon: Icons.plus;
+                label: "New playlist";
+                enabled: Setup.signed-in;
+                clicked => { Dialogs.open(DialogKind.new-playlist); }
+            }
+        }
+        Chips { }
+        if Library.rows.length == 0 && !Library.loading && !Library.failed && Library.text != "": HorizontalLayout {
+            padding: 10px;
+            Text { text: "Nothing in your library matches \"" + Library.text + "\"."; color: Theme.muted; font-size: Theme.text-small; wrap: word-wrap; }
         }
         keys := KeyList {
             vertical-stretch: 1;
-            label: "Playlists";
-            count: Playlists.rows.length;
-            selected <=> Playlists.selected;
-            activate(index) => { Playlists.activate(index); }
-            near-end => { Playlists.need-more(); }
+            label: "Your Library";
+            count: Library.rows.length;
+            selected <=> Library.selected;
+            activate(index) => { Library.activate(index); }
+            near-end => { Library.need-more(); }
             scroll <=> list.content-y;
             view-height: list.visible-height;
 
             list := ListView {
-            for row[i] in Playlists.rows: ListRow {
-                index: i;
-                label: row.name + ", " + row.detail;
-                selected: keys.selected == i;
-                chosen => { keys.selected = i; keys.take-focus(); }
-                activated => { keys.selected = i; Playlists.activate(i); }
-
-                HorizontalLayout {
-                    padding-left: Theme.gap;
-                    padding-right: Theme.gap;
-                    spacing: Theme.gap;
-                    VerticalLayout {
-                        alignment: center;
-                        Cover { side: Theme.cover-small; source: row.cover; }
+                for row[i] in Library.rows: LibraryRow {
+                    card: row;
+                    index: i;
+                    label: row.name + ", " + row.detail + (row.playing ? ", playing" : "") + (row.has-page ? "" : ". Plays when chosen");
+                    selected: keys.selected == i;
+                    lit: row.open || (!row.has-page && keys.selected == i);
+                    ring: keys.focused && keys.selected == i;
+                    chosen => {
+                        keys.selected = i;
+                        keys.take-focus();
+                        if (row.has-page) { Library.activate(i); }
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        Label { text: row.name; }
-                        Label { text: row.detail; color: Theme.muted; font-size: Theme.text-small; }
-                    }
+                    activated => { if (!row.has-page) { Library.activate(i); } }
+                    accessible-action-default => { Library.activate(i); }
                 }
             }
-            }
         }
-        if Playlists.loading: HorizontalLayout {
-            padding-left: Theme.gap-large;
-            Label { height: 28px; text: "Loading..."; color: Theme.muted; }
+        if Library.loading: HorizontalLayout {
+            padding-left: 10px;
+            Detail { height: 28px; text: "Loading..."; }
         }
-        if Playlists.failed: HorizontalLayout {
-            padding: Theme.gap;
-            Button { text: "Retry playlists"; clicked => { Playlists.retry(); } }
+        if Library.failed: HorizontalLayout {
+            padding-bottom: Theme.gap;
+            Button { text: "Try loading your library again"; clicked => { Library.retry(); } }
         }
     }
 }

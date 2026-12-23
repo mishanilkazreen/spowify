@@ -1,32 +1,64 @@
-// Places the regions: tabs, library, content, side panel and player.
+// Lays out the main parts of the window.
 import { Theme } from "theme.slint";
-import { Button, Label } from "controls.slint";
+import { Icons } from "icons.slint";
+import { IconButton } from "controls.slint";
 import { Nav, Notice, Side } from "state.slint";
-import { Tabs } from "tabs.slint";
-import { Library } from "library.slint";
+import { TopBar } from "topbar.slint";
+import { LibraryColumn } from "library.slint";
 import { Content } from "content.slint";
 import { SidePanel } from "side.slint";
 import { Player } from "player.slint";
+import { DialogHost } from "dialogs.slint";
 
-export component Shell inherits VerticalLayout {
-    Tabs { height: Theme.tabs-height; }
-    if Notice.error != "": Rectangle {
-        background: Theme.raised;
-        accessible-role: text;
-        accessible-label: "Error: " + Notice.error;
-        HorizontalLayout {
-            padding: Theme.gap;
-            padding-left: Theme.gap-large;
-            spacing: Theme.gap;
-            Label { text: Notice.error; color: Theme.danger; wrap: word-wrap; horizontal-stretch: 1; }
-            Button { text: "Dismiss"; label: "Dismiss error"; clicked => { Notice.error = ""; } }
-        }
-    }
+component ErrorBar inherits Rectangle {
+    background: Theme.raised;
     HorizontalLayout {
-        vertical-stretch: 1;
-        Library { width: Theme.library-width; }
-        Content { horizontal-stretch: 1; }
-        if Nav.side != Side.closed: SidePanel { width: Theme.panel-width; }
+        padding: Theme.gap;
+        padding-left: Theme.gap-large;
+        spacing: Theme.gap;
+        cross-axis-alignment: center;
+        Text {
+            text: Notice.error;
+            color: Theme.danger;
+            font-size: Theme.text-size;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            accessible-label: "Error: " + Notice.error;
+        }
+        IconButton { icon: Icons.close; label: "Dismiss error"; clicked => { Notice.error = ""; } }
     }
-    Player { height: Theme.player-height; }
+}
+
+// Sets the column widths by hand, so that they can depend on the window's width.
+component Columns inherits Rectangle {
+    property <length> library-width: clamp(self.width * 20.5%, 216px, 296px);
+    property <length> panel-width: Nav.side == Side.closed ? 0px : clamp(self.width * 21%, 240px, 300px);
+    vertical-stretch: 1;
+    LibraryColumn { x: 0px; width: root.library-width; }
+    Content { x: root.library-width; width: root.width - root.library-width - root.panel-width; }
+    if Nav.side != Side.closed: SidePanel { x: root.width - root.panel-width; width: root.panel-width; }
+}
+
+export component Shell inherits FocusScope {
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if (event.modifiers.alt && event.text == Key.LeftArrow) {
+            Nav.back();
+            return accept;
+        }
+        if (event.modifiers.alt && event.text == Key.RightArrow) {
+            Nav.forward();
+            return accept;
+        }
+        reject
+    }
+
+    VerticalLayout {
+        TopBar { }
+        if Notice.error != "": ErrorBar { }
+        Columns { }
+        Player { }
+    }
+    DialogHost { }
 }

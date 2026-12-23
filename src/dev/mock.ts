@@ -60,7 +60,9 @@ function card(kind: Card["kind"], i: number): Card {
   const subtitle = kind === "artist" ? "Artist" : kind === "album" ? pick(artistNames, i) : "Playlist";
   const editable = kind === "playlist" && i % 3 !== 2;
   const uri = `spotify:${kind}:${prefix}${i}`;
-  return { kind, id: `${prefix}${i}`, uri, name, subtitle, imageUrl: art(i + 1), editable };
+  const songCount = kind === "playlist" ? 12 + i * 3 : null;
+  const imageUrl = art(i + 1);
+  return { kind, id: `${prefix}${i}`, uri, name, subtitle, imageUrl, editable, owned: editable, songCount };
 }
 
 const range = <T>(count: number, make: (i: number) => T, from = 0) =>

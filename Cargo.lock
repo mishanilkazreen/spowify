@@ -7166,6 +7166,7 @@ dependencies = [
 name = "undertone-native"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "i-slint-backend-testing",
  "image",
  "open",

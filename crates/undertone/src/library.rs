@@ -1,18 +1,20 @@
-//! Paging through long lists, and choosing what a song in one of them plays.
+//! Loads long lists page by page, and builds play requests from them.
+
+use std::rc::Rc;
 
 use undertone_core::error::Result;
 use undertone_core::spotify::{Page, PlayRequest, TrackRow};
 
-/// The most songs handed to Spotify in one request.
+/// The most songs to send to Spotify in one play request.
 const PLAY_LIMIT: usize = 100;
 
-/// Where loading a list has got to. The rows themselves live in the list's model.
+/// Keeps track of which pages of a list have loaded. Doesn't hold the items.
 #[derive(Debug)]
 pub struct Pager {
     next: Option<u32>,
     loading: bool,
     failed: bool,
-    /// Goes up on every reset, so that answers to older requests are dropped.
+    /// Increases on every reset, so that answers to older requests are ignored.
     epoch: u32,
     total: u32,
 }
@@ -30,8 +32,8 @@ impl Default for Pager {
 }
 
 impl Pager {
-    /// The offset and epoch to ask for, unless a page is on its way, the last one
-    /// failed or there are no more.
+    /// Returns the next offset and epoch to load. Returns `None` if a page is loading, the last
+    /// one failed, or there are no more.
     pub fn request(&mut self) -> Option<(u32, u32)> {
         if self.loading || self.failed {
             return None;
@@ -41,7 +43,8 @@ impl Pager {
         Some((offset, self.epoch))
     }
 
-    /// The new rows, or `None` for an answer from before a reset.
+    /// Records a loaded page and returns its items. Returns `None` if the list was reset after the
+    /// request.
     pub fn accept<T>(&mut self, epoch: u32, page: Result<Page<T>>) -> Option<Result<Vec<T>>> {
         if epoch != self.epoch {
             return None;
@@ -71,6 +74,28 @@ impl Pager {
         };
     }
 
+    /// Returns true if the list hasn't been reset since `epoch`.
+    pub fn is_current(&self, epoch: u32) -> bool {
+        epoch == self.epoch
+    }
+
+    /// Updates the total after songs were added at the end.
+    pub fn grew(&mut self, count: u32) {
+        self.total += count;
+    }
+
+    /// Updates the total and the next offset after an item was added at the start.
+    pub fn inserted_at_start(&mut self) {
+        self.total += 1;
+        self.next = self.next.map(|next| next + 1);
+    }
+
+    /// Updates the total and the next offset after loaded songs were removed.
+    pub fn shrank(&mut self, count: u32) {
+        self.total = self.total.saturating_sub(count);
+        self.next = self.next.map(|next| next.saturating_sub(count));
+    }
+
     pub fn is_loading(&self) -> bool {
         self.loading
     }
@@ -88,8 +113,8 @@ impl Pager {
     }
 }
 
-/// Plays the chosen song and the ones after it. `None` if it can't be played.
-pub fn play_from(rows: &[TrackRow], index: usize) -> Option<PlayRequest> {
+/// Plays the chosen song and the ones after it. Returns `None` if it can't be played.
+pub fn play_from(rows: &[Rc<TrackRow>], index: usize) -> Option<PlayRequest> {
     let chosen = rows.get(index)?;
     if !chosen.track.playable {
         return None;
@@ -147,6 +172,18 @@ mod tests {
     }
 
     #[test]
+    fn removed_songs_move_the_next_page_up() {
+        let mut pager = Pager::default();
+        pager.request();
+        pager.accept(0, page(vec![1, 2], Some(2)));
+
+        pager.shrank(1);
+
+        assert_eq!(pager.total(), 2);
+        assert_eq!(pager.request(), Some((1, 0)));
+    }
+
+    #[test]
     fn a_failed_page_waits_for_a_retry() {
         let mut pager = Pager::default();
         pager.request();
@@ -163,6 +200,7 @@ mod tests {
     fn playing_a_song_queues_the_playable_ones_after_it() {
         let mut rows: Vec<_> = (0..150).map(track_row).collect();
         rows[11].track.playable = false;
+        let rows: Vec<_> = rows.into_iter().map(Rc::new).collect();
 
         let Some(PlayRequest::Tracks { uris, start_index }) = play_from(&rows, 10) else {
             panic!("plays");

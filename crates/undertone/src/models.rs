@@ -1,13 +1,13 @@
-//! List models that build a row only when the list view asks for it, so that
-//! only the covers on screen are fetched.
+//! List models that build each row only when it is shown, so that only visible covers are loaded.
 
 use std::any::Any;
 use std::cell::{Ref, RefCell};
+use std::rc::Rc;
 
 use slint::{Model, ModelNotify, ModelTracker};
 
 pub struct Rows<T, R> {
-    items: RefCell<Vec<T>>,
+    items: RefCell<Vec<Rc<T>>>,
     row: Box<dyn Fn(&T) -> R>,
     notify: ModelNotify,
 }
@@ -21,26 +21,35 @@ impl<T: 'static, R: 'static> Rows<T, R> {
         }
     }
 
-    pub fn items(&self) -> Ref<'_, Vec<T>> {
+    pub fn items(&self) -> Ref<'_, Vec<Rc<T>>> {
         self.items.borrow()
     }
 
-    pub fn extend(&self, more: Vec<T>) {
-        if more.is_empty() {
-            return;
-        }
-        let added = more.len();
-        let start = self.items.borrow().len();
-        self.items.borrow_mut().extend(more);
-        self.notify.row_added(start, added);
+    pub fn get(&self, index: i32) -> Option<Rc<T>> {
+        let index = usize::try_from(index).ok()?;
+        self.items.borrow().get(index).cloned()
     }
 
-    pub fn replace(&self, items: Vec<T>) {
+    /// Replaces the items. If new ones were only added at the end, existing rows aren't redrawn.
+    pub fn show(&self, items: Vec<Rc<T>>) {
+        let before = self.items.borrow().len();
+        let grows = items.len() >= before
+            && self
+                .items
+                .borrow()
+                .iter()
+                .zip(&items)
+                .all(|(old, new)| Rc::ptr_eq(old, new));
+        let added = items.len().saturating_sub(before);
         *self.items.borrow_mut() = items;
-        self.notify.reset();
+        if !grows {
+            self.notify.reset();
+        } else if added > 0 {
+            self.notify.row_added(before, added);
+        }
     }
 
-    /// Rebuilds the rows whose item matches.
+    /// Redraws the rows whose item matches.
     pub fn refresh(&self, matches: impl Fn(&T) -> bool) {
         let changed: Vec<usize> = self
             .items
@@ -63,7 +72,7 @@ impl<T: 'static, R: 'static> Model for Rows<T, R> {
     }
 
     fn row_data(&self, index: usize) -> Option<R> {
-        self.items.borrow().get(index).map(&self.row)
+        self.items.borrow().get(index).map(|item| (self.row)(item))
     }
 
     fn model_tracker(&self) -> &dyn ModelTracker {

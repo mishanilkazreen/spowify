@@ -1,78 +1,288 @@
-import { ListView } from "std-widgets.slint";
+// The page for playlists and Liked songs.
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Button, Cover, Label } from "controls.slint";
+import { Icons } from "icons.slint";
+import { Badge, Button, Cover, Detail, Icon, IconButton, Label, Line, PlayButton, TextButton } from "controls.slint";
+import { MenuFrame, MenuItem } from "menu.slint";
+import { Field } from "field.slint";
 import { KeyList, ListRow } from "list.slint";
-import { Nav, Setup, Songs, Tab } from "state.slint";
+import { SongNames } from "song_row.slint";
+import { SaveButton } from "saving.slint";
+import { CoverSizes, DialogKind, Dialogs, Order, Playback, SongRow, Songs } from "state.slint";
 
-export component SongList inherits VerticalLayout {
-    padding: Theme.gap-large;
-    spacing: Theme.gap;
+// Column spacing shared by the table header and the rows.
+component Columns inherits HorizontalLayout {
+    padding-left: Theme.gap;
+    padding-right: Theme.gap-large;
+    spacing: Theme.gap-medium;
+    cross-axis-alignment: center;
+}
 
-    HorizontalLayout {
-        spacing: Theme.gap;
-        Label { text: "Saved songs"; font-size: Theme.text-title; horizontal-stretch: 1; }
-        Label { text: Songs.summary; color: Theme.muted; horizontal-alignment: right; }
+component Heading inherits HorizontalLayout {
+    in property <bool> narrow;
+    property <length> cover-side: narrow ? Theme.cover-page-narrow : Theme.cover-page;
+    padding-top: 28px;
+    padding-bottom: Theme.gap-large;
+    spacing: Theme.gap-heading;
+    cross-axis-alignment: end;
+
+    function size-cover() {
+        CoverSizes.page = cover-side;
+        CoverSizes.changed-size();
     }
-    if !Setup.signed-in: VerticalLayout {
-        alignment: center;
-        spacing: Theme.gap;
+    changed cover-side => { size-cover(); }
+    init => { size-cover(); }
+
+    if !Songs.is-liked-songs: Cover { side: root.cover-side; large: true; source: Songs.cover; }
+    if Songs.is-liked-songs: Rectangle {
+        width: root.cover-side;
+        height: root.cover-side;
+        border-radius: Theme.radius-cover-large;
+        background: Theme.raised;
+        Icon { source: Icons.check; size: root.cover-side * 0.45; tone: Theme.accent-text; }
+    }
+    VerticalLayout {
+        alignment: end;
+        horizontal-stretch: 1;
+        spacing: Theme.gap-small;
+        Label { text: Songs.kind; font-size: Theme.text-small; font-weight: Theme.strong; }
         Label {
-            text: Setup.known ? "Sign in to see your saved songs." : "Checking your sign-in...";
-            horizontal-alignment: center;
+            text: Songs.title;
+            font-size: root.narrow ? Theme.text-page-narrow : Theme.text-page;
+            font-weight: Theme.bold;
+            letter-spacing: root.narrow ? -0.5px : -2px;
+        }
+        if Songs.description != "": Label { text: Songs.description; }
+        HorizontalLayout {
+            spacing: Theme.gap;
+            cross-axis-alignment: center;
+            if Songs.owner-initial != "": Badge { size: 24px; initial: Songs.owner-initial; }
+            if Songs.owner != "": Label { text: Songs.owner; font-weight: Theme.bold; }
+            Label { text: Songs.summary; horizontal-stretch: 1; }
+        }
+    }
+}
+
+component MoreButton inherits IconButton {
+    callback show-current();
+    icon: Icons.more;
+    label: "More options";
+    clicked => { popup.show(); }
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + Theme.gap-small;
+        width: 220px;
+        close-policy: close-on-click-outside;
+        MenuFrame {
+            MenuItem {
+                text: "Find the playing song";
+                icon: Icons.locate;
+                clicked => { popup.close(); root.show-current(); }
+            }
+            MenuItem {
+                text: "Load the songs again";
+                icon: Icons.reload;
+                clicked => { popup.close(); Songs.reload(); }
+            }
+        }
+    }
+}
+
+component OrderButton inherits TextButton {
+    pure function name(order: Order) -> string {
+        order == Order.title ? "Title" : order == Order.artist ? "Artist" : order == Order.album ? "Album" : order == Order.added ? "Newest first" : order == Order.length ? "Shortest first" : Songs.is-liked-songs ? "Newest first" : "Playlist order"
+    }
+    text: name(Songs.order);
+    label: "Order: " + root.text;
+    icon: Icons.order;
+    tone: Theme.text;
+    clicked => { popup.show(); }
+    popup := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + Theme.gap-small;
+        width: 210px;
+        close-policy: close-on-click-outside;
+        MenuFrame {
+            for order in [Order.playlist, Order.title, Order.artist, Order.album, Order.length]: MenuItem {
+                text: root.name(order);
+                choice: true;
+                checked: Songs.order == order;
+                clicked => { popup.close(); Songs.pick-order(order); }
+            }
+            // Liked songs are already sorted by newest first.
+            if !Songs.is-liked-songs: MenuItem {
+                text: root.name(Order.added);
+                choice: true;
+                checked: Songs.order == Order.added;
+                clicked => { popup.close(); Songs.pick-order(Order.added); }
+            }
+        }
+    }
+}
+
+component Tools inherits HorizontalLayout {
+    in property <bool> narrow;
+    property <bool> searching: Songs.text != "";
+    callback show-current();
+    spacing: 6px;
+    padding-top: Theme.gap-small;
+    padding-bottom: 10px;
+    cross-axis-alignment: center;
+
+    PlayButton {
+        playing: Songs.playing;
+        label: (Songs.playing ? "Pause " : "Play ") + Songs.title;
+        clicked => { Songs.play(); }
+    }
+    Rectangle { width: 6px; }
+    IconButton {
+        width: root.narrow ? 34px : 40px;
+        icon: Icons.shuffle;
+        size: Theme.icon-large;
+        label: "Shuffle";
+        checkable: true;
+        checked: Playback.shuffle;
+        tone: self.checked ? Theme.accent-text : Theme.text;
+        clicked => { Playback.toggle-shuffle(); }
+    }
+    IconButton { width: root.narrow ? 34px : 40px; icon: Icons.open; size: 20px; label: "Open in Spotify"; tone: Theme.text; clicked => { Songs.open-in-spotify(); } }
+    MoreButton { width: root.narrow ? 34px : 40px; size: Theme.icon-large; tone: Theme.text; show-current => { root.show-current(); } }
+    Rectangle { horizontal-stretch: 1; }
+    if root.searching: Field {
+        width: root.narrow ? 120px : 200px;
+        height: Theme.pill-height;
+        icon: Icons.search;
+        placeholder: "Search these songs";
+        text: Songs.text;
+        edited(text) => { Songs.search(text); if (text == "") { root.searching = false; } }
+        init => { self.take-focus(); }
+    }
+    if !root.searching: IconButton { icon: Icons.search; label: "Search these songs"; tone: Theme.text; clicked => { root.searching = true; } }
+    OrderButton { }
+}
+
+component TableHead inherits VerticalLayout {
+    in property <length> album-width;
+    Columns {
+        height: 37px;
+        Detail { width: 28px; text: "#"; horizontal-alignment: center; font-weight: Theme.strong; }
+        Detail { text: "Title"; horizontal-stretch: 1; preferred-width: 0px; font-weight: Theme.strong; }
+        if root.album-width > 0px: Detail { text: "Album"; width: root.album-width; font-weight: Theme.strong; }
+        Rectangle { width: Theme.control-height; }
+        Rectangle {
+            width: 44px;
+            Icon { x: parent.width - self.width; source: Icons.clock; size: Theme.icon-small; tone: Theme.muted; }
+        }
+    }
+    Line { }
+}
+
+component TableRow inherits ListRow {
+    in property <SongRow> song;
+    in property <length> album-width;
+    height: Theme.song-height;
+    label: song.title + " by " + song.artist + (song.explicit ? ", explicit" : "") + ", " + song.time + (song.current ? ", now playing" : "") + (song.playable ? "" : ", not available");
+    Columns {
+        opacity: song.playable ? 1 : 0.5;
+        Rectangle {
+            width: 28px;
+            if song.current: Icon { source: Icons.playing; size: Theme.icon-small; tone: Theme.accent-text; }
+            if !song.current: Label { width: 100%; text: root.index + 1; color: Theme.muted; horizontal-alignment: center; }
         }
         HorizontalLayout {
-            alignment: center;
-            Button { text: "Go to setup"; primary: true; clicked => { Nav.tab = Tab.setup; } }
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            spacing: Theme.gap-medium;
+            cross-axis-alignment: center;
+            Cover { side: Theme.cover-row; source: song.cover; }
+            SongNames { song: root.song; size: Theme.text-song; }
         }
+        if root.album-width > 0px: Label { text: song.album; color: Theme.muted; width: root.album-width; }
+        SaveButton { uri: song.uri; title: song.title; saved: song.saved; }
+        Label { width: 44px; text: song.time; color: Theme.muted; horizontal-alignment: right; }
     }
-    if Setup.signed-in: keys := KeyList {
-        vertical-stretch: 1;
-        label: "Saved songs";
+}
+
+export component SongsPage inherits Rectangle {
+    property <color> tint: Theme.tinted(Songs.tint);
+    property <bool> narrow: self.width < Theme.narrow;
+    property <length> album-width: narrow ? 0px : self.width * 21%;
+
+    keys := KeyList {
+        label: Songs.title;
+        row-height: Theme.song-height;
+        head: top.preferred-height;
         count: Songs.rows.length;
         selected <=> Songs.selected;
         activate(index) => { Songs.activate(index); }
         near-end => { Songs.need-more(); }
-        scroll <=> list.content-y;
-        view-height: list.visible-height;
+        scroll <=> view.content-y;
+        view-height: view.visible-height;
 
-        list := ListView {
-        for row[i] in Songs.rows: ListRow {
-            index: i;
-            label: row.title + " by " + row.artist + ", " + row.length + (row.current ? ", now playing" : "") + (row.playable ? "" : ", not available");
-            selected: keys.selected == i;
-            chosen => { keys.selected = i; keys.take-focus(); }
-            activated => { keys.selected = i; Songs.activate(i); }
+        view := ScrollView {
+            property <int> first: clamp(floor((-self.content-y - top.preferred-height) / Theme.song-height), 0, Songs.rows.length);
+            // Only creates the visible rows and reuses them while scrolling.
+            property <int> in-sight: min(ceil(self.visible-height / Theme.song-height) + 1, Songs.rows.length - first);
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: top.preferred-height + Songs.rows.length * Theme.song-height + 64px;
 
-            HorizontalLayout {
-                padding-left: Theme.gap;
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: view.visible-width;
+                height: Theme.page-glow;
+                background: @linear-gradient(180deg, root.tint 0%, root.tint.mix(Theme.background, 62%) 40%, root.tint.mix(Theme.background, 25%) 69%, Theme.background 100%);
+            }
+            top := VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: view.visible-width;
+                height: self.preferred-height;
+                padding-left: Theme.gap-large;
                 padding-right: Theme.gap-large;
-                spacing: Theme.gap-large;
-                opacity: row.playable ? 1 : 0.5;
-                VerticalLayout {
-                    alignment: center;
-                    Cover { side: Theme.cover-small; source: row.cover; }
+                Heading { narrow: root.narrow; }
+                Tools {
+                    narrow: root.narrow;
+                    show-current => {
+                        if (Songs.current-row() >= 0) { keys.select(Songs.current-row()); }
+                    }
                 }
-                VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 3;
-                    preferred-width: 0px;
-                    Label { text: row.title; color: row.current ? Theme.accent : Theme.text; }
-                    Label { text: row.artist; color: Theme.muted; font-size: Theme.text-small; }
+                if Songs.editable: HorizontalLayout {
+                    padding-bottom: 10px;
+                    spacing: Theme.gap;
+                    alignment: start;
+                    Button { icon: Icons.plus; text: "Add songs"; clicked => { Dialogs.open(DialogKind.add-songs); } }
+                    Button { icon: Icons.edit; text: "Name and details"; clicked => { Dialogs.open(DialogKind.details); } }
                 }
-                if root.width > 600px: Label {
-                    horizontal-stretch: 2;
-                    preferred-width: 0px;
-                    text: row.album;
-                    color: Theme.muted;
+                TableHead { album-width: root.album-width; }
+            }
+            for slot in view.in-sight: TableRow {
+                property <int> at: view.first + slot;
+                x: Theme.gap-large;
+                y: top.preferred-height + self.at * Theme.song-height;
+                width: view.visible-width - 2 * Theme.gap-large;
+                index: self.at;
+                song: Songs.rows[self.at];
+                album-width: root.album-width;
+                selected: keys.selected == self.at;
+                lit: self.song.current;
+                ring: keys.focused && keys.selected == self.at;
+                chosen => { keys.selected = self.at; keys.take-focus(); }
+                activated => { keys.selected = self.at; Songs.activate(self.at); }
+            }
+            HorizontalLayout {
+                x: Theme.gap-large;
+                y: top.preferred-height + Songs.rows.length * Theme.song-height + Theme.gap;
+                height: Theme.pill-height;
+                alignment: start;
+                if Songs.loading: Detail { text: "Loading..."; }
+                if Songs.failed: Button { text: "Try loading songs again"; clicked => { Songs.retry(); } }
+                if Songs.hidden: Detail { text: "Spotify doesn't let this app read the songs here. You can still play them."; }
+                if Songs.rows.length == 0 && !Songs.loading && !Songs.failed && !Songs.hidden: Detail {
+                    text: Songs.text != "" ? "No songs match." : "There are no songs here yet.";
                 }
-                Label { width: 48px; text: row.length; color: Theme.muted; horizontal-alignment: right; }
             }
         }
-        }
-    }
-    if Songs.loading: Label { text: "Loading..."; color: Theme.muted; }
-    if Songs.failed: HorizontalLayout {
-        alignment: start;
-        Button { text: "Try loading songs again"; clicked => { Songs.retry(); } }
     }
 }

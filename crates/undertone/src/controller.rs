@@ -1,26 +1,91 @@
-//! Runs what the interface asks for on the tokio runtime and reports back.
+//! Runs the interface's requests on the tokio runtime and sends back the results.
 
 use std::sync::Arc;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use undertone_core::error::Result;
-use undertone_core::spotify::{Card, Device, Page, TrackRow};
+use undertone_core::model::Track;
+use undertone_core::spotify::{Card, Device, HeardTrack, Page, PlaylistDetail, Profile, TrackRow};
 
 use crate::backend::{Backend, Command};
-use crate::covers::{CoverKey, Pixels};
+use crate::covers::{CoverKey, Picture};
+
+/// A list in the user's library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shelf {
+    Playlists,
+    Albums,
+    Artists,
+}
+
+/// Where a page of songs is loaded from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Liked,
+    /// Holds the playlist's id.
+    Playlist(String),
+}
 
 pub enum Request {
     Do(Command),
-    Playlists { offset: u32, epoch: u32 },
-    Songs { offset: u32, epoch: u32 },
-    CheckSaved(String),
+    Profile,
+    History,
+    /// Loads the number of Liked songs.
+    CountLiked,
+    Library {
+        shelf: Shelf,
+        offset: u32,
+        epoch: u32,
+    },
+    Songs {
+        source: Source,
+        offset: u32,
+        epoch: u32,
+    },
+    /// Loads a playlist's details and its first page of songs.
+    Playlist {
+        id: String,
+        epoch: u32,
+    },
+    CheckSaved(Vec<String>),
+    /// Adds a song to a playlist, or removes it. Doesn't add a song that is already there.
+    Place {
+        playlist: String,
+        uri: String,
+        inside: bool,
+    },
+    CreatePlaylist {
+        name: String,
+        description: String,
+    },
+    UpdatePlaylist {
+        playlist: String,
+        name: String,
+        description: String,
+    },
+    FindSongs {
+        text: String,
+        epoch: u32,
+    },
     Devices,
+}
+
+/// The result of [`Request::Place`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    Added,
+    AlreadyThere,
+    Removed,
 }
 
 pub enum Event {
     Failed(String),
     SignInEnded(Result<()>),
-    Playlists {
+    Profile(Result<Profile>),
+    History(Result<Vec<HeardTrack>>),
+    LikedCount(u32),
+    Library {
+        shelf: Shelf,
         epoch: u32,
         page: Result<Page<Card>>,
     },
@@ -28,18 +93,42 @@ pub enum Event {
         epoch: u32,
         page: Result<Page<TrackRow>>,
     },
+    Playlist {
+        epoch: u32,
+        detail: Result<Box<PlaylistDetail>>,
+    },
     Saved {
         uri: String,
         saved: bool,
     },
+    CheckedSaved {
+        uris: Vec<String>,
+        saved: Result<Vec<bool>>,
+    },
+    Placed {
+        playlist: String,
+        uri: String,
+        outcome: Result<Placed>,
+    },
+    PlaylistCreated(Result<Card>),
+    PlaylistUpdated {
+        playlist: String,
+        name: String,
+        description: String,
+        result: Result<()>,
+    },
+    FoundSongs {
+        epoch: u32,
+        songs: Result<Vec<Track>>,
+    },
     Devices(Result<Vec<Device>>),
     Cover {
         key: CoverKey,
-        pixels: Option<Pixels>,
+        picture: Option<Picture>,
     },
 }
 
-/// Each request runs on its own, so a slow one doesn't hold up the rest.
+/// Runs each request in its own task, so a slow one doesn't delay the others.
 pub async fn serve<B: Backend>(
     backend: Arc<B>,
     mut requests: UnboundedReceiver<Request>,
@@ -50,14 +139,15 @@ pub async fn serve<B: Backend>(
         let events = events.clone();
         tokio::spawn(async move {
             if let Some(event) = handle(&*backend, request).await {
-                // Nobody is left to tell once the window has closed.
+                // This only fails after the window has closed.
                 let _ = events.send(event);
             }
         });
     }
 }
 
-/// `None` when there is nothing to report, as the player's own updates will show it.
+/// Runs one request. Returns `None` if there is nothing to report, because the player sends its
+/// own updates.
 pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> {
     Some(match request {
         Request::Do(Command::SignIn) => Event::SignInEnded(backend.run(Command::SignIn).await),
@@ -72,20 +162,104 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
             }
         }
         Request::Do(command) => Event::Failed(backend.run(command).await.err()?.message),
-        Request::Playlists { offset, epoch } => Event::Playlists {
-            epoch,
-            page: backend.playlists(offset).await,
-        },
-        Request::Songs { offset, epoch } => Event::Songs {
-            epoch,
-            page: backend.saved_tracks(offset).await,
-        },
-        Request::CheckSaved(uri) => match backend.is_saved(&uri).await {
-            Ok(saved) => Event::Saved { uri, saved },
+        Request::Profile => Event::Profile(backend.profile().await),
+        Request::History => Event::History(backend.history().await),
+        Request::CountLiked => match backend.saved_tracks(0).await {
+            Ok(page) => Event::LikedCount(page.total),
             Err(error) => Event::Failed(error.message),
+        },
+        Request::Library {
+            shelf,
+            offset,
+            epoch,
+        } => Event::Library {
+            shelf,
+            epoch,
+            page: library_page(backend, shelf, offset).await,
+        },
+        Request::Songs {
+            source,
+            offset,
+            epoch,
+        } => Event::Songs {
+            epoch,
+            page: match &source {
+                Source::Liked => backend.saved_tracks(offset).await,
+                Source::Playlist(id) => backend.playlist_tracks(id, offset).await,
+            },
+        },
+        Request::Playlist { id, epoch } => Event::Playlist {
+            epoch,
+            detail: backend.playlist(&id).await.map(Box::new),
+        },
+        Request::CheckSaved(uris) => Event::CheckedSaved {
+            saved: backend.check_saved(&uris).await,
+            uris,
+        },
+        Request::Place {
+            playlist,
+            uri,
+            inside,
+        } => Event::Placed {
+            outcome: place(backend, &playlist, &uri, inside).await,
+            playlist,
+            uri,
+        },
+        Request::CreatePlaylist { name, description } => {
+            Event::PlaylistCreated(backend.create_playlist(&name, &description).await)
+        }
+        Request::UpdatePlaylist {
+            playlist,
+            name,
+            description,
+        } => {
+            let command = Command::UpdatePlaylist {
+                playlist: playlist.clone(),
+                name: name.clone(),
+                description: description.clone(),
+            };
+            Event::PlaylistUpdated {
+                result: backend.run(command).await,
+                playlist,
+                name,
+                description,
+            }
+        }
+        Request::FindSongs { text, epoch } => Event::FoundSongs {
+            epoch,
+            songs: backend.find_songs(&text).await,
         },
         Request::Devices => Event::Devices(backend.devices().await),
     })
+}
+
+async fn library_page<B: Backend>(backend: &B, shelf: Shelf, offset: u32) -> Result<Page<Card>> {
+    match shelf {
+        Shelf::Playlists => backend.playlists(offset).await,
+        Shelf::Albums => backend.saved_albums(offset).await,
+        Shelf::Artists => {
+            let items = backend.followed_artists().await?;
+            Ok(Page {
+                total: u32::try_from(items.len()).unwrap_or(u32::MAX),
+                items,
+                next_offset: None,
+            })
+        }
+    }
+}
+
+async fn place<B: Backend>(backend: &B, playlist: &str, uri: &str, inside: bool) -> Result<Placed> {
+    let (playlist, uri) = (playlist.to_owned(), uri.to_owned());
+    if !inside {
+        let command = Command::RemoveFromPlaylist { playlist, uri };
+        return backend.run(command).await.map(|()| Placed::Removed);
+    }
+    // Spotify allows duplicates in a playlist, so check first.
+    if backend.playlist_contains(&playlist, &uri).await? {
+        return Ok(Placed::AlreadyThere);
+    }
+    let command = Command::AddToPlaylist { playlist, uri };
+    backend.run(command).await.map(|()| Placed::Added)
 }
 
 #[cfg(test)]
@@ -117,11 +291,12 @@ mod tests {
     async fn failures_come_back_with_their_message() {
         let mock = Mock::new(Scenario::Error);
 
-        let request = Request::Songs {
+        let request = Request::Library {
+            shelf: Shelf::Playlists,
             offset: 0,
             epoch: 4,
         };
-        let Some(Event::Songs { epoch: 4, page }) = handle(&mock, request).await else {
+        let Some(Event::Library { epoch: 4, page, .. }) = handle(&mock, request).await else {
             panic!("a page");
         };
 
@@ -140,6 +315,27 @@ mod tests {
         let event = handle(&mock, request).await;
 
         assert!(matches!(event, Some(Event::Saved { saved: false, .. })));
-        assert!(!mock.is_saved(&uri).await.expect("answers"));
+        assert_eq!(mock.check_saved(&[uri]).await.expect("answers"), [false]);
+    }
+
+    #[tokio::test]
+    async fn a_song_is_only_added_to_a_playlist_once() {
+        let mock = Mock::new(Scenario::Ready);
+        let place = async |inside| {
+            let request = Request::Place {
+                playlist: "p1".into(),
+                uri: track_row(200).track.uri,
+                inside,
+            };
+            match handle(&mock, request).await {
+                Some(Event::Placed { outcome, .. }) => outcome.expect("works"),
+                _ => panic!("an outcome"),
+            }
+        };
+
+        assert_eq!(place(true).await, Placed::Added);
+        assert_eq!(place(true).await, Placed::AlreadyThere);
+        assert_eq!(place(false).await, Placed::Removed);
+        assert_eq!(place(true).await, Placed::Added);
     }
 }

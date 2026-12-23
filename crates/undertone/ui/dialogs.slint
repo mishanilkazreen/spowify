@@ -1,0 +1,110 @@
+// Dialogs for creating a playlist, editing its details and adding songs.
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, Cover, Detail, IconButton, Label } from "controls.slint";
+import { Field } from "field.slint";
+import { SongNames } from "song_row.slint";
+import { DialogKind, Dialogs, Saved, Songs } from "state.slint";
+
+component Frame inherits Rectangle {
+    in property <string> title;
+    callback cancelled();
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius-menu;
+    accessible-role: groupbox;
+    accessible-label: title;
+    TouchArea { }
+    VerticalLayout {
+        padding: Theme.gap-large;
+        spacing: Theme.gap-medium;
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            Label { text: root.title; font-size: Theme.text-heading; font-weight: Theme.bold; horizontal-stretch: 1; }
+            IconButton { icon: Icons.close; label: "Close"; clicked => { root.cancelled(); } }
+        }
+        @children
+        if Dialogs.error != "": Text { text: Dialogs.error; color: Theme.danger; font-size: Theme.text-small; wrap: word-wrap; }
+    }
+}
+
+component PlaylistForm inherits Frame {
+    property <bool> is-new: Dialogs.kind == DialogKind.new-playlist;
+    function submit() {
+        if (name.text != "" && !Dialogs.busy) { Dialogs.submit(name.text, about.text); }
+    }
+    title: is-new ? "New playlist" : "Name and details";
+    init => { name.take-focus(); }
+
+    name := Field { placeholder: "Name"; text: Dialogs.name; accepted => { root.submit(); } }
+    about := Field { placeholder: "Description"; text: Dialogs.description; accepted => { root.submit(); } }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.gap;
+        Button { text: "Cancel"; clicked => { root.cancelled(); } }
+        Button {
+            text: root.is-new ? "Create" : "Save";
+            primary: true;
+            enabled: name.text != "" && !Dialogs.busy;
+            clicked => { root.submit(); }
+        }
+    }
+}
+
+component AddSongs inherits Frame {
+    title: "Add songs to " + Songs.title;
+    init => { words.take-focus(); }
+    HorizontalLayout {
+        spacing: Theme.gap;
+        words := Field {
+            horizontal-stretch: 1;
+            height: Theme.pill-height;
+            icon: Icons.search;
+            placeholder: "Song or artist";
+            accepted(text) => { Dialogs.search(text); }
+        }
+        Button { text: "Search"; primary: true; enabled: words.text != "" && !Dialogs.busy; clicked => { Dialogs.search(words.text); } }
+    }
+    if Dialogs.found-note != "": Detail { text: Dialogs.found-note; }
+    ListView {
+        height: 6 * Theme.compact-height;
+        accessible-role: list;
+        accessible-label: "Songs found";
+        for found[i] in Dialogs.found: HorizontalLayout {
+            height: Theme.compact-height;
+            spacing: 10px;
+            padding-right: Theme.gap-medium;
+            cross-axis-alignment: center;
+            Cover { side: Theme.cover-row; source: found.cover; }
+            SongNames { song: found; }
+            // In this list, `saved` means the song is in the playlist.
+            IconButton {
+                icon: found.saved == Saved.yes ? Icons.check : Icons.plus;
+                checked: found.saved == Saved.yes;
+                enabled: found.saved != Saved.yes;
+                label: found.saved == Saved.yes ? found.title + " is in " + Songs.title : "Add " + found.title + " to " + Songs.title;
+                clicked => { Dialogs.add(i); }
+            }
+        }
+    }
+}
+
+export component DialogHost inherits Rectangle {
+    property <int> opened: Dialogs.opened;
+    property <int> finished: Dialogs.finished;
+    changed opened => { popup.show(); }
+    changed finished => { popup.close(); }
+
+    popup := PopupWindow {
+        x: (root.width - self.width) / 2;
+        y: max(Theme.gap, (root.height - self.height) / 3);
+        width: Theme.dialog-width;
+        close-policy: close-on-click-outside;
+        VerticalLayout {
+            if Dialogs.kind != DialogKind.add-songs: PlaylistForm { cancelled => { popup.close(); } }
+            if Dialogs.kind == DialogKind.add-songs: AddSongs { cancelled => { popup.close(); } }
+        }
+    }
+}

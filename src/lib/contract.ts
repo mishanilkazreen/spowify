@@ -36,6 +36,10 @@ export interface Card {
   imageUrl: string | null;
   // True for playlists the user can add tracks to.
   editable: boolean;
+  // True for playlists the user made.
+  owned: boolean;
+  // Known for most playlists, null for anything else.
+  songCount: number | null;
 }
 
 export interface Page<T> {

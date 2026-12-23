@@ -1,19 +1,25 @@
-//! Undertone's native interface: Slint on the main thread, everything else on tokio.
+//! Runs the native app. Slint uses the main thread and everything else runs on tokio.
 
-// No console window behind the app in release builds.
+// Hides the console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
 mod controller;
 mod covers;
+mod filters;
 mod format;
+mod history;
+mod home;
 mod library;
+mod links;
 #[cfg(any(debug_assertions, feature = "mock", test))]
 mod mock;
 mod models;
+mod saved;
 mod single;
 #[cfg(test)]
 mod snapshots;
+mod tint;
 mod ui;
 #[cfg(test)]
 mod ui_tests;
@@ -39,7 +45,7 @@ use crate::ui::Ui;
 
 slint::include_modules!();
 
-/// Closing the app waits this long for Soloist before killing it.
+/// How long to wait for Soloist to stop before killing it.
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -77,7 +83,7 @@ fn run_live(runtime: &Runtime) -> Result<(), Box<dyn Error>> {
             return Err(error.into());
         }
     };
-    // Dropped when this function returns, however it does.
+    // Stops Soloist when this function returns, even after an error.
     let _soloist = StopSoloist(app.player.clone());
     stop_soloist_on_panic(&app.player);
 
@@ -95,12 +101,12 @@ fn run_live(runtime: &Runtime) -> Result<(), Box<dyn Error>> {
 #[derive(Default)]
 struct MockOptions {
     scenario: mock::Scenario,
-    tab: Option<Tab>,
+    about: bool,
     dark: Option<bool>,
     queue: bool,
 }
 
-/// `None` unless `--mock` was given.
+/// Reads the mock options. Returns `None` without `--mock`.
 #[cfg(any(debug_assertions, feature = "mock"))]
 fn mock_options() -> Option<MockOptions> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -112,7 +118,7 @@ fn mock_options() -> Option<MockOptions> {
         match argument.as_str() {
             "setup" => options.scenario = mock::Scenario::Setup,
             "error" => options.scenario = mock::Scenario::Error,
-            "--about" => options.tab = Some(Tab::About),
+            "--about" => options.about = true,
             "--light" => options.dark = Some(false),
             "--dark" => options.dark = Some(true),
             "--queue" => options.queue = true,
@@ -124,7 +130,7 @@ fn mock_options() -> Option<MockOptions> {
 
 #[cfg(any(debug_assertions, feature = "mock"))]
 fn run_mock(runtime: &Runtime, options: MockOptions) -> Result<(), Box<dyn Error>> {
-    // Its own lock, so that it can run beside the real app.
+    // The mock has its own lock, so it can run at the same time as the real app.
     let folder = std::env::temp_dir().join("undertone-mock");
     let Some(primary) = single::claim(&folder, "mock.lock")? else {
         return Ok(());
@@ -141,12 +147,12 @@ fn run_mock(runtime: &Runtime, options: MockOptions) -> Result<(), Box<dyn Error
 
     let backend = Arc::new(mock::Mock::new(options.scenario));
     let _ui = wire(runtime, &window, backend, Arc::new(mock::Covers))?;
-    if let Some(tab) = options.tab {
-        // After the first setup status, which picks a tab of its own.
+    if options.about {
+        // Wait for the first setup status, because it can open a different page.
         let window = window.as_weak();
         slint::Timer::single_shot(Duration::from_millis(200), move || {
             if let Some(window) = window.upgrade() {
-                window.global::<Nav>().set_tab(tab);
+                window.global::<Nav>().invoke_open(Page::About);
             }
         });
     }
@@ -154,7 +160,7 @@ fn run_mock(runtime: &Runtime, options: MockOptions) -> Result<(), Box<dyn Error
     Ok(())
 }
 
-/// Connects the window to the app. The returned `Ui` must live as long as the window.
+/// Connects the window to the app. Keep the returned `Ui` as long as the window.
 fn wire<B: Backend, F: Fetch>(
     runtime: &Runtime,
     window: &AppWindow,
@@ -164,9 +170,9 @@ fn wire<B: Backend, F: Fetch>(
     let (requests, incoming) = mpsc::unbounded_channel::<Request>();
     let (events, mut outcomes) = mpsc::unbounded_channel::<Event>();
     let covers = events.clone();
-    let loader = Loader::start(runtime.handle(), fetcher, move |key, pixels| {
-        // Nobody is left to tell once the window has closed.
-        let _ = covers.send(Event::Cover { key, pixels });
+    let loader = Loader::start(runtime.handle(), fetcher, move |key, picture| {
+        // This only fails after the window has closed.
+        let _ = covers.send(Event::Cover { key, picture });
     });
     let ui = Ui::new(window, requests, loader);
 
@@ -177,7 +183,7 @@ fn wire<B: Backend, F: Fetch>(
         let backend = Arc::clone(&backend);
         let events = events.clone();
         async move {
-            // The updates only log a failure to read this, so ask once to show it.
+            // Setup updates only log errors, so ask once here to show the user any error.
             if let Err(error) = backend.setup_status().await {
                 let _ = events.send(Event::Failed(error.message));
             }
@@ -229,7 +235,7 @@ fn wire<B: Backend, F: Fetch>(
 fn show_on_second_start(primary: &single::Primary, window: &AppWindow) -> std::io::Result<()> {
     let window = window.as_weak();
     primary.on_second_start(move || {
-        // Fails only once the window has closed.
+        // This only fails after the window has closed.
         let _ = window.upgrade_in_event_loop(|window| {
             window.window().with_winit_window(|window| {
                 window.set_minimized(false);
@@ -239,7 +245,7 @@ fn show_on_second_start(primary: &single::Primary, window: &AppWindow) -> std::i
     })
 }
 
-/// Ctrl+C and its relatives close the window, so that shutdown runs as usual.
+/// Closes the window on Ctrl+C and similar signals, so that the normal shutdown runs.
 fn quit_on_signal(runtime: &Runtime) -> std::io::Result<()> {
     let _context = runtime.enter();
     #[cfg(unix)]
@@ -289,7 +295,7 @@ impl Drop for StopSoloist {
     }
 }
 
-/// Release builds abort on panic, which skips `StopSoloist`.
+/// Stops Soloist on a panic. Release builds abort, so `StopSoloist` is never dropped.
 fn stop_soloist_on_panic(player: &Soloist) {
     if cfg!(panic = "abort") {
         let player = player.clone();

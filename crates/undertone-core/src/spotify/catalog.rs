@@ -1,11 +1,13 @@
-//! Home, search, albums and artists.
+//! Loads Home, search results, albums and artists.
 
 use std::collections::HashSet;
 
 use crate::error::Result;
 use crate::model::Track;
 
-use super::views::{self, AlbumDetail, ArtistDetail, Card, HomeFeed, Page, SearchResults};
+use super::views::{
+    self, AlbumDetail, ArtistDetail, Card, HeardTrack, HomeFeed, Page, SearchResults,
+};
 use super::{SpotifyClient, ids, internal, wire};
 
 const SHELF_SIZE: usize = 20;
@@ -15,7 +17,7 @@ const ALBUM_TRACKS_LIMIT: &str = "50";
 const ARTIST_ALBUMS_LIMIT: &str = "10";
 
 impl SpotifyClient {
-    /// Recently played and top items. A shelf that fails is left empty.
+    /// Loads recently played and top items. A list that fails to load is left empty.
     ///
     /// # Errors
     ///
@@ -42,18 +44,28 @@ impl SpotifyClient {
         })
     }
 
-    async fn recent_tracks(&self) -> Result<Vec<Track>> {
+    /// Loads the last 50 songs played, newest first. Spotify leaves out podcasts.
+    ///
+    /// # Errors
+    ///
+    /// Fails if signed out or the request fails.
+    pub async fn history(&self) -> Result<Vec<HeardTrack>> {
         let history: wire::RecentlyPlayed = self
             .get("/me/player/recently-played", &[("limit", "50")])
             .await?;
+        Ok(views::present(history.items, views::heard_track))
+    }
+
+    async fn recent_tracks(&self) -> Result<Vec<Track>> {
         let mut seen = HashSet::new();
-        Ok(
-            views::present(history.items, |play| views::track(play.track?))
-                .into_iter()
-                .filter(|track| seen.insert(track.uri.clone()))
-                .take(SHELF_SIZE)
-                .collect(),
-        )
+        Ok(self
+            .history()
+            .await?
+            .into_iter()
+            .map(|heard| heard.track)
+            .filter(|track| seen.insert(track.uri.clone()))
+            .take(SHELF_SIZE)
+            .collect())
     }
 
     async fn top<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<wire::Paging<T>> {
@@ -76,7 +88,7 @@ impl SpotifyClient {
         let (found, me) =
             tokio::join!(self.get::<wire::Search>("/search", &params), self.profile());
         let found = found?;
-        // Without a profile the results still show, only not as editable.
+        // Without the profile, results still work but no playlist is marked as editable.
         let me = me.ok().map(|profile| profile.id);
         Ok(SearchResults {
             tracks: views::present(found.tracks.and_then(|page| page.items), views::track),
@@ -91,7 +103,7 @@ impl SpotifyClient {
         })
     }
 
-    /// The album with its first page of tracks.
+    /// Loads an album and its first page of tracks.
     ///
     /// # Errors
     ///
@@ -109,7 +121,7 @@ impl SpotifyClient {
     ///
     /// Fails for a bad or unknown id, or if a request fails.
     pub async fn album_tracks(&self, id: &str, offset: u32) -> Result<Page<Track>> {
-        // These tracks don't say which album they are on.
+        // Spotify leaves the album out of these tracks, so load it separately.
         let album = self.album(id).await?;
         let paging: wire::Paging<wire::Track> = self
             .get(
@@ -125,7 +137,7 @@ impl SpotifyClient {
         }))
     }
 
-    /// The artist with their first page of albums.
+    /// Loads an artist and their first page of albums.
     ///
     /// # Errors
     ///
@@ -191,6 +203,30 @@ mod tests {
         assert_eq!(home.recent_tracks.len(), 2);
         assert!(home.top_tracks.is_empty());
         assert_eq!(home.top_artists.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn history_keeps_repeats_and_says_when_and_where_from() {
+        let server = Server::api(|_| {
+            let play = json!({
+                "track": {"uri": "spotify:track:a"},
+                "played_at": "2026-01-02T03:04:05.678Z",
+                "context": {"uri": "spotify:playlist:p"}
+            });
+            let bare = json!({"track": {"uri": "spotify:track:a"}, "context": null});
+            Reply::json(&json!({"items": [play, bare]}).to_string())
+        })
+        .await;
+
+        let heard = signed_in(&server).history().await.unwrap();
+
+        assert_eq!(heard.len(), 2);
+        assert_eq!(heard[0].context_uri.as_deref(), Some("spotify:playlist:p"));
+        assert_eq!(
+            heard[0].played_at.as_deref(),
+            Some("2026-01-02T03:04:05.678Z")
+        );
+        assert_eq!(heard[1].context_uri, None);
     }
 
     #[tokio::test]

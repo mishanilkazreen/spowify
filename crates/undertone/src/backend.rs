@@ -1,16 +1,20 @@
-//! What the interface needs from the rest of the app, so that a fake can stand in.
+//! Defines what the interface needs from the rest of the app. Tests use a fake version.
 
 use std::future::Future;
 use std::sync::Arc;
 
 use tokio::sync::watch;
 use undertone_core::error::{AppError, ErrorKind, Result};
-use undertone_core::model::{PlayerState, Queue, RepeatMode};
+use undertone_core::model::{PlayerState, Queue, RepeatMode, Track};
 use undertone_core::player::Player;
-use undertone_core::spotify::{Card, Device, Page, PlayRequest, TrackRow};
+use undertone_core::spotify::{
+    Card, Device, HeardTrack, Page, PlayRequest, PlaylistDetail, Profile, TrackRow,
+};
 use undertone_core::{App, SetupStatus};
 
-/// Something the user asked for. Not `Debug`, as it can hold the Soloist key.
+use crate::links;
+
+/// An action the user asked for. Not `Debug`, because it can hold the Soloist key.
 pub enum Command {
     SaveClientId(String),
     SignIn,
@@ -27,25 +31,66 @@ pub enum Command {
     Volume(u8),
     Shuffle(bool),
     Repeat(RepeatMode),
-    SetSaved { uri: String, saved: bool },
+    SetSaved {
+        uri: String,
+        saved: bool,
+    },
+    AddToPlaylist {
+        playlist: String,
+        uri: String,
+    },
+    RemoveFromPlaylist {
+        playlist: String,
+        uri: String,
+    },
+    UpdatePlaylist {
+        playlist: String,
+        name: String,
+        description: String,
+    },
     Transfer(String),
+    OpenInSpotify(String),
 }
 
 pub trait Backend: Send + Sync + 'static {
     fn player_state(&self) -> watch::Receiver<PlayerState>;
     fn queue_updates(&self) -> watch::Receiver<Queue>;
-    /// Call once, inside a tokio runtime.
+    /// Returns setup status updates. Call it only once, inside a tokio runtime.
     fn setup_updates(&self) -> watch::Receiver<Option<SetupStatus>>;
     fn setup_status(&self) -> impl Future<Output = Result<SetupStatus>> + Send;
+    fn profile(&self) -> impl Future<Output = Result<Profile>> + Send;
+    fn history(&self) -> impl Future<Output = Result<Vec<HeardTrack>>> + Send;
     fn playlists(&self, offset: u32) -> impl Future<Output = Result<Page<Card>>> + Send;
+    fn saved_albums(&self, offset: u32) -> impl Future<Output = Result<Page<Card>>> + Send;
+    fn followed_artists(&self) -> impl Future<Output = Result<Vec<Card>>> + Send;
     fn saved_tracks(&self, offset: u32) -> impl Future<Output = Result<Page<TrackRow>>> + Send;
-    fn is_saved(&self, uri: &str) -> impl Future<Output = Result<bool>> + Send;
+    /// Loads a playlist and its first page of songs.
+    fn playlist(&self, id: &str) -> impl Future<Output = Result<PlaylistDetail>> + Send;
+    fn playlist_tracks(
+        &self,
+        id: &str,
+        offset: u32,
+    ) -> impl Future<Output = Result<Page<TrackRow>>> + Send;
+    fn playlist_contains(&self, id: &str, uri: &str) -> impl Future<Output = Result<bool>> + Send;
+    fn create_playlist(
+        &self,
+        name: &str,
+        description: &str,
+    ) -> impl Future<Output = Result<Card>> + Send;
+    fn find_songs(&self, text: &str) -> impl Future<Output = Result<Vec<Track>>> + Send;
+    /// Checks whether each URI is in Liked songs. The answers are in the same order.
+    fn check_saved(&self, uris: &[String]) -> impl Future<Output = Result<Vec<bool>>> + Send;
     fn devices(&self) -> impl Future<Output = Result<Vec<Device>>> + Send;
     fn run(&self, command: Command) -> impl Future<Output = Result<()>> + Send;
 }
 
-/// The real app.
+/// Connects the interface to the real app.
 pub struct Live(pub Arc<App>);
+
+fn open_in_browser(address: &str) -> Result<()> {
+    open::that_detached(address)
+        .map_err(|_| AppError::new(ErrorKind::Internal, "Couldn't open your browser."))
+}
 
 impl Backend for Live {
     fn player_state(&self) -> watch::Receiver<PlayerState> {
@@ -64,17 +109,52 @@ impl Backend for Live {
         self.0.setup_status().await
     }
 
+    async fn profile(&self) -> Result<Profile> {
+        self.0.spotify.profile().await
+    }
+
+    async fn history(&self) -> Result<Vec<HeardTrack>> {
+        self.0.spotify.history().await
+    }
+
     async fn playlists(&self, offset: u32) -> Result<Page<Card>> {
         self.0.spotify.playlists(offset).await
+    }
+
+    async fn saved_albums(&self, offset: u32) -> Result<Page<Card>> {
+        self.0.spotify.saved_albums(offset).await
+    }
+
+    async fn followed_artists(&self) -> Result<Vec<Card>> {
+        self.0.spotify.followed_artists().await
     }
 
     async fn saved_tracks(&self, offset: u32) -> Result<Page<TrackRow>> {
         self.0.spotify.saved_tracks(offset).await
     }
 
-    async fn is_saved(&self, uri: &str) -> Result<bool> {
-        let saved = self.0.spotify.check_saved(&[uri.to_owned()]).await?;
-        Ok(saved.first().copied().unwrap_or(false))
+    async fn playlist(&self, id: &str) -> Result<PlaylistDetail> {
+        self.0.spotify.playlist(id).await
+    }
+
+    async fn playlist_tracks(&self, id: &str, offset: u32) -> Result<Page<TrackRow>> {
+        self.0.spotify.playlist_tracks(id, offset).await
+    }
+
+    async fn playlist_contains(&self, id: &str, uri: &str) -> Result<bool> {
+        self.0.spotify.playlist_contains(id, uri).await
+    }
+
+    async fn create_playlist(&self, name: &str, description: &str) -> Result<Card> {
+        self.0.spotify.create_playlist(name, description).await
+    }
+
+    async fn find_songs(&self, text: &str) -> Result<Vec<Track>> {
+        Ok(self.0.spotify.search(text).await?.tracks)
+    }
+
+    async fn check_saved(&self, uris: &[String]) -> Result<Vec<bool>> {
+        self.0.spotify.check_saved(uris).await
     }
 
     async fn devices(&self) -> Result<Vec<Device>> {
@@ -86,15 +166,7 @@ impl Backend for Live {
         let app = &self.0;
         match command {
             Command::SaveClientId(id) => app.save_client_id(&id).await,
-            Command::SignIn => {
-                app.spotify
-                    .sign_in(|url| {
-                        open::that_detached(url).map_err(|_| {
-                            AppError::new(ErrorKind::Internal, "Couldn't open your browser.")
-                        })
-                    })
-                    .await
-            }
+            Command::SignIn => app.spotify.sign_in(open_in_browser).await,
             Command::SignOut => app.spotify.sign_out().await,
             Command::InstallSoloist => app.install_soloist().await,
             Command::SaveSoloistKey(key) => app.player.save_key(key).await,
@@ -109,7 +181,29 @@ impl Backend for Live {
             Command::Shuffle(enabled) => app.player.set_shuffle(enabled).await,
             Command::Repeat(mode) => app.player.set_repeat(mode).await,
             Command::SetSaved { uri, saved } => app.spotify.set_saved(&[uri], saved).await,
+            Command::AddToPlaylist { playlist, uri } => {
+                app.spotify.add_to_playlist(&playlist, &[uri]).await
+            }
+            Command::RemoveFromPlaylist { playlist, uri } => {
+                app.spotify.remove_from_playlist(&playlist, &[uri]).await
+            }
+            Command::UpdatePlaylist {
+                playlist,
+                name,
+                description,
+            } => {
+                app.spotify
+                    .update_playlist(&playlist, &name, &description)
+                    .await
+            }
             Command::Transfer(device_id) => app.spotify.transfer(&device_id).await,
+            Command::OpenInSpotify(uri) => match links::web_address(&uri) {
+                Some(address) => open_in_browser(&address),
+                None => Err(AppError::new(
+                    ErrorKind::NotFound,
+                    "Spotify has no page for this.",
+                )),
+            },
         }
     }
 }

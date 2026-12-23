@@ -1,4 +1,5 @@
-//! Fetches cover art, keeps a bounded amount of it in memory and writes none to disk.
+//! Downloads covers and keeps a limited number in memory. Never writes them to disk, because
+//! Spotify forbids it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -7,22 +8,31 @@ use std::io::Cursor;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use image::imageops::FilterType;
 use image::{ImageReader, Limits};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 
+use crate::tint::{self, CoverTint};
+
 const PARALLEL: usize = 4;
-/// Far more than fit on screen, so anything older than these has been scrolled past.
+/// The most covers that can wait to load. Older requests are dropped.
 const MAX_WAITING: usize = 64;
 const MAX_DOWNLOAD_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SOURCE_SIDE: u32 = 4096;
 const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Decoded art. Unlike `slint::Image`, it can cross threads.
+/// Decoded image pixels. Used because `slint::Image` can't be sent between threads.
 pub type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
-/// An address and the longest side it is wanted at.
+/// A cover and the background colour taken from it.
+pub struct Picture {
+    pub pixels: Pixels,
+    pub tint: Option<CoverTint>,
+}
+
+/// Identifies a cover by its address and its longest side in pixels.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CoverKey {
     pub url: String,
@@ -33,7 +43,7 @@ pub trait Fetch: Send + Sync + 'static {
     fn fetch(&self, url: &str) -> impl Future<Output = Option<Vec<u8>>> + Send;
 }
 
-/// Downloads over https only, giving up on anything too large.
+/// Downloads covers over https and refuses files that are too large.
 pub struct Https(reqwest::Client);
 
 impl Https {
@@ -68,7 +78,8 @@ impl Fetch for Https {
     }
 }
 
-/// Shrinks to fit `side` without cropping. Never enlarges.
+/// Decodes a cover and resizes it to fit `side` without cropping. Slint's software renderer scales
+/// images badly, so covers must already be the right size.
 pub fn decode(bytes: &[u8], side: u32) -> Option<Pixels> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -81,6 +92,8 @@ pub fn decode(bytes: &[u8], side: u32) -> Option<Pixels> {
     let mut decoded = reader.decode().ok()?;
     if decoded.width() > side || decoded.height() > side {
         decoded = decoded.thumbnail(side, side);
+    } else if decoded.width() < side && decoded.height() < side {
+        decoded = decoded.resize(side, side, FilterType::Triangle);
     }
     let rgba = decoded.into_rgba8();
     Some(Pixels::clone_from_slice(
@@ -90,7 +103,13 @@ pub fn decode(bytes: &[u8], side: u32) -> Option<Pixels> {
     ))
 }
 
-/// Covers wanted and being fetched. The newest request is served first.
+fn picture(bytes: &[u8], side: u32) -> Option<Picture> {
+    let pixels = decode(bytes, side)?;
+    let tint = tint::from_pixels(pixels.as_slice());
+    Some(Picture { pixels, tint })
+}
+
+/// Covers that are waiting or loading. The newest request loads first.
 #[derive(Default)]
 struct Pending {
     waiting: VecDeque<CoverKey>,
@@ -98,7 +117,7 @@ struct Pending {
 }
 
 impl Pending {
-    /// Returns whether this added a job.
+    /// Returns true if the cover wasn't already waiting or loading.
     fn push(&mut self, key: CoverKey) -> bool {
         if self.active.contains(&key) {
             return false;
@@ -121,7 +140,7 @@ impl Pending {
     }
 }
 
-/// A queue served by a few workers. Clones share it.
+/// Loads covers with a few background workers. Clones share the same queue.
 #[derive(Clone)]
 pub struct Loader {
     pending: Arc<Mutex<Pending>>,
@@ -129,12 +148,12 @@ pub struct Loader {
 }
 
 impl Loader {
-    /// `deliver` receives every finished cover, `None` for one that couldn't be
-    /// had. Call [`Loader::finished`] once it has been stored.
+    /// Starts the workers. `deliver` gets each cover, or `None` if it couldn't be loaded. Call
+    /// [`Loader::finished`] after storing it.
     pub fn start<F: Fetch>(
         runtime: &Handle,
         fetcher: Arc<F>,
-        deliver: impl Fn(CoverKey, Option<Pixels>) + Clone + Send + 'static,
+        deliver: impl Fn(CoverKey, Option<Picture>) + Clone + Send + 'static,
     ) -> Self {
         let loader = Self {
             pending: Arc::default(),
@@ -149,22 +168,22 @@ impl Loader {
         loader
     }
 
-    async fn work<F: Fetch>(&self, fetcher: &F, deliver: impl Fn(CoverKey, Option<Pixels>)) {
+    async fn work<F: Fetch>(&self, fetcher: &F, deliver: impl Fn(CoverKey, Option<Picture>)) {
         while let Ok(job) = self.jobs.acquire().await {
             job.forget();
-            // Empty when the job's cover was dropped as stale.
+            // The queue is empty if the cover was dropped while waiting.
             let Some(key) = self.lock().pop() else {
                 continue;
             };
             let side = key.side;
-            let pixels = match fetcher.fetch(&key.url).await {
-                Some(bytes) => tokio::task::spawn_blocking(move || decode(&bytes, side))
+            let picture = match fetcher.fetch(&key.url).await {
+                Some(bytes) => tokio::task::spawn_blocking(move || picture(&bytes, side))
                     .await
                     .ok()
                     .flatten(),
                 None => None,
             };
-            deliver(key, pixels);
+            deliver(key, picture);
         }
     }
 
@@ -192,7 +211,7 @@ impl Loader {
     }
 }
 
-/// Keeps the most recently used values within a byte limit and an entry limit.
+/// A cache with a size limit and an entry limit. Removes the least recently used values first.
 pub struct ByteCache<K, V> {
     entries: HashMap<K, Entry<V>>,
     used_bytes: usize,
@@ -223,6 +242,12 @@ impl<K: Clone + Eq + Hash, V> ByteCache<K, V> {
         let entry = self.entries.get_mut(key)?;
         entry.used_at = self.clock;
         Some(&entry.value)
+    }
+
+    /// Finds a value by its key without marking it as recently used.
+    pub fn find(&self, matches: impl Fn(&K) -> bool) -> Option<&V> {
+        let entry = self.entries.iter().find(|(key, _)| matches(key))?;
+        Some(&entry.1.value)
     }
 
     pub fn insert(&mut self, key: K, value: V, bytes: usize) {
@@ -274,12 +299,12 @@ mod tests {
     }
 
     #[test]
-    fn shrinks_without_cropping_and_never_enlarges() {
+    fn fits_the_size_asked_for_without_cropping() {
         let wide = decode(&png(300, 200, [1, 2, 3]), 96).expect("decodes");
         assert_eq!((wide.width(), wide.height()), (96, 64));
 
         let small = decode(&png(20, 20, [1, 2, 3]), 96).expect("decodes");
-        assert_eq!((small.width(), small.height()), (20, 20));
+        assert_eq!((small.width(), small.height()), (96, 96));
 
         assert!(decode(b"not an image", 96).is_none());
     }
@@ -320,7 +345,7 @@ mod tests {
         assert_eq!(cache.used_bytes, 80);
     }
 
-    /// Records how many fetches run at once.
+    /// Counts how many downloads run at the same time.
     #[derive(Default)]
     struct Counting {
         running: AtomicUsize,
@@ -344,8 +369,8 @@ mod tests {
         let loader = Loader::start(
             &Handle::current(),
             Arc::clone(&fetcher),
-            move |key, pixels| {
-                let _ = sender.send((key, pixels.is_some()));
+            move |key, picture| {
+                let _ = sender.send((key, picture.is_some()));
             },
         );
 

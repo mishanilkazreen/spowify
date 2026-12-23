@@ -1,31 +1,46 @@
-// What Rust tells the interface, and what the interface asks of Rust.
+// Data and callbacks shared between Rust and the interface.
+import { Tint } from "theme.slint";
+
+// Whether a song is in Liked songs. `none` means it can't be saved, such as a local file.
+export enum Saved { unknown, no, yes, none }
 
 export struct SongRow {
+    uri: string,
     title: string,
     artist: string,
     album: string,
-    length: string,
+    // The length, start time or time since it was played, depending on the list.
+    time: string,
     cover: image,
+    explicit: bool,
     playable: bool,
     current: bool,
+    saved: Saved,
 }
 
-export struct PlaylistRow {
+// A playlist, album or artist.
+export struct CardRow {
     name: string,
     detail: string,
     cover: image,
-}
-
-export struct QueueRow {
-    title: string,
-    artist: string,
-    cover: image,
+    // True while it is playing.
+    playing: bool,
+    // True while its page is open.
+    open: bool,
+    // True if it has its own page. Others can only be played.
+    has-page: bool,
+    is-liked-songs: bool,
 }
 
 export struct DeviceRow {
     name: string,
     active: bool,
     usable: bool,
+}
+
+export struct MessageRow {
+    text: string,
+    time: string,
 }
 
 export enum SoloistStage {
@@ -40,21 +55,35 @@ export enum SoloistStage {
     failed,
 }
 
-export enum Tab { songs, setup, about }
+export enum Page { home, playlists, songs, settings, about }
 
 export enum Repeat { off, all, one }
 
-// What the right column holds.
-export enum Side { closed, now-playing, coming-up }
+// What the right panel shows.
+export enum Side { closed, now-playing, coming-up, activity }
 
 export global Nav {
-    in-out property <Tab> tab: songs;
+    in property <Page> page: home;
+    in property <bool> can-go-back;
+    in property <bool> can-go-forward;
     in-out property <Side> side: now-playing;
 
-    // Asking for the view already open closes the column.
+    callback back();
+    callback forward();
+    callback open(Page);
+
+    // Opens a panel, or closes it if it is already open.
     public function toggle-side(view: Side) {
         side = side == view ? Side.closed : view;
     }
+}
+
+// Sizes of covers that change with the window. Rust loads covers to match.
+export global CoverSizes {
+    in-out property <length> card: 126px;
+    in-out property <length> page: 176px;
+    in-out property <length> panel: 272px;
+    callback changed-size();
 }
 
 export global Setup {
@@ -63,7 +92,7 @@ export global Setup {
     in property <bool> signed-in;
     in property <bool> signing-in;
     in property <SoloistStage> soloist: checking;
-    // Progress, the device name or the reason it failed, depending on the stage.
+    // The download progress, device name or error, depending on the stage.
     in property <string> detail;
 
     callback save-client-id(string);
@@ -74,39 +103,111 @@ export global Setup {
     callback restart();
 }
 
-export global Songs {
-    in property <[SongRow]> rows;
-    in property <string> summary;
+export global Profile {
+    in property <string> name;
+    in property <string> initial;
+    callback open-in-spotify();
+}
+
+export enum Kind { all, playlists, albums, artists, mine }
+// `spotify` keeps Spotify's order.
+export enum Sort { spotify, name }
+
+export global Library {
+    in property <[CardRow]> rows;
     in property <bool> loading;
     in property <bool> failed;
     in-out property <int> selected: 0;
+    in property <Kind> kind: all;
+    in property <Sort> sort: spotify;
+    in property <string> text;
+    // The placeholder in the search field.
+    in property <string> prompt;
 
     callback activate(int);
     callback need-more();
     callback retry();
+    callback pick-kind(Kind);
+    callback pick-sort(Sort);
+    callback search(string);
 }
 
 export global Playlists {
-    in property <[PlaylistRow]> rows;
+    in property <[CardRow]> rows;
+    callback open(int);
+    callback need-more();
+}
+
+export global Home {
+    in property <bool> can-carry-on;
+    in property <string> carry-title;
+    in property <string> carry-detail;
+    in property <string> carry-song;
+    in property <image> carry-cover;
+    in property <Tint> carry-tint;
+    in property <[CardRow]> tiles;
+    in property <[SongRow]> heard;
+    in property <bool> loading;
+    in property <bool> failed;
+
+    callback carry-on();
+    callback open-tile(int);
+    callback play-heard(int);
+    callback retry();
+}
+
+export enum Order { playlist, title, artist, album, added, length }
+
+// The open playlist or Liked songs.
+export global Songs {
+    in property <string> title;
+    in property <string> kind;
+    in property <string> description;
+    in property <string> owner;
+    in property <string> owner-initial;
+    in property <string> summary;
+    in property <image> cover;
+    in property <Tint> tint;
+    in property <bool> is-liked-songs;
+    in property <bool> editable;
+    // True if Spotify doesn't let the app read the songs.
+    in property <bool> hidden;
+    in property <bool> playing;
+    in property <[SongRow]> rows;
     in property <bool> loading;
     in property <bool> failed;
     in-out property <int> selected: 0;
+    in property <Order> order: playlist;
+    in property <string> text;
 
     callback activate(int);
     callback need-more();
     callback retry();
+    callback reload();
+    callback play();
+    callback open-in-spotify();
+    callback pick-order(Order);
+    callback search(string);
+    // Returns the row of the playing song, or -1.
+    callback current-row() -> int;
 }
 
 export global Playback {
     in property <bool> has-track;
     in property <bool> playing;
-    in property <bool> saved;
+    in property <string> uri;
+    in property <Saved> saved;
+    in property <bool> explicit;
     in property <bool> shuffle;
     in property <Repeat> repeat;
     in property <bool> muted;
     in property <string> title;
     in property <string> artist;
+    // The name of the playlist or album being played, or the artist if unknown.
+    in property <string> source;
     in property <image> cover;
+    in property <image> large-cover;
+    in property <Tint> tint;
     in property <float> position-ms;
     in property <float> duration-ms;
     in property <string> position-text: "0:00";
@@ -116,16 +217,64 @@ export global Playback {
     callback toggle();
     callback next();
     callback previous();
-    callback toggle-saved();
     callback toggle-shuffle();
     callback cycle-repeat();
     callback toggle-mute();
     callback seek(float);
     callback set-volume(float);
+    callback open-in-spotify();
 }
 
 export global Queue {
-    in property <[QueueRow]> rows;
+    in property <[SongRow]> rows;
+    in property <string> note;
+}
+
+export global Activity {
+    in property <[SongRow]> rows;
+    callback play(int);
+    callback refresh();
+}
+
+export struct PlaceRow {
+    name: string,
+    inside: bool,
+    busy: bool,
+}
+
+// The menu for saving a song to Liked songs and playlists.
+export global Saving {
+    in property <string> title;
+    in property <[PlaceRow]> rows;
+    // A short message shown instead of the title.
+    in property <string> note;
+    in-out property <int> selected: 0;
+
+    callback like(string);
+    callback open(string, string);
+    callback pick(int);
+    callback new-playlist();
+}
+
+export enum DialogKind { new-playlist, details, add-songs }
+
+export global Dialogs {
+    in property <DialogKind> kind;
+    // Increases to open the dialog.
+    in property <int> opened;
+    // Increases to close the dialog after it succeeds.
+    in property <int> finished;
+    in property <bool> busy;
+    in property <string> error;
+    in property <string> name;
+    in property <string> description;
+    in property <[SongRow]> found;
+    in property <string> found-note;
+
+    callback open(DialogKind);
+    callback submit(string, string);
+    callback search(string);
+    callback add(int);
 }
 
 export global Devices {
@@ -137,4 +286,8 @@ export global Devices {
 
 export global Notice {
     in-out property <string> error;
+    // Errors and player messages since the app started, newest first.
+    in property <[MessageRow]> messages;
+    in property <int> unread;
+    callback seen();
 }

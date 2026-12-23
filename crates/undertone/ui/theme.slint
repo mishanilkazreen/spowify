@@ -1,5 +1,11 @@
-// Every colour, size and duration of the interface. Restyle the app here.
+// All colours and sizes. Change the look of the app here.
 import { Palette } from "std-widgets.slint";
+
+// A cover's background colour for each theme.
+export struct Tint {
+    dark: color,
+    light: color,
+}
 
 export global Theme {
     // 0 follows the system, 1 is light, 2 is dark.
@@ -13,28 +19,80 @@ export global Theme {
     out property <color> text: dark ? #f1f3f5 : #1a1d21;
     out property <color> muted: dark ? #a9b1bb : #565f6a;
     out property <color> border: dark ? #343a43 : #cfd5dc;
-    out property <color> accent: dark ? #28c760 : #0f662e;
-    out property <color> on-accent: dark ? #05200f : #ffffff;
+    // Use `accent` for backgrounds and `accent-text` for text and icons, which need more contrast
+    // in the light theme.
+    out property <color> accent: #28c760;
+    out property <color> on-accent: #05200f;
+    out property <color> accent-text: dark ? #28c760 : #0f662e;
+    // Used for the profile badge and the focus ring.
+    out property <color> highlight: dark ? #9cc3ff : #2457a6;
     out property <color> danger: dark ? #ff9b8f : #a3180a;
+    // The end colour of the "Carry on" gradient.
+    out property <color> card-end: dark ? #2d2730 : #ebe8ee;
 
+    // Returns the cover's colour, or a plain one if it hasn't loaded.
+    public pure function tinted(tint: Tint) -> color {
+        let found = dark ? tint.dark : tint.light;
+        found.alpha == 0 ? selected : found
+    }
+
+    out property <length> gap-tiny: 2px;
     out property <length> gap-small: 4px;
     out property <length> gap: 8px;
+    out property <length> gap-medium: 12px;
     out property <length> gap-large: 16px;
-    out property <length> radius: 6px;
-    out property <length> control-height: 26px;
-    out property <length> button-padding: 6px;
+    out property <length> gap-heading: 18px;
+    out property <length> gap-section: 20px;
+    out property <length> radius-cover: 4px;
+    out property <length> radius-cover-large: 8px;
+    out property <length> radius: 9px;
+    out property <length> radius-card: 12px;
+    out property <length> radius-menu: 14px;
+    out property <length> radius-hero: 16px;
 
-    out property <length> text-small: 12px;
+    out property <length> control-height: 32px;
+    out property <length> pill-height: 34px;
+    out property <length> chip-height: 30px;
+    out property <length> field-height: 38px;
+    out property <length> menu-row-height: 38px;
+    out property <length> play-size: 50px;
+    out property <length> play-small: 36px;
+    out property <length> icon-small: 16px;
+    out property <length> icon-size: 18px;
+    out property <length> icon-large: 22px;
+
+    out property <length> text-tiny: 11px;
+    out property <length> text-small: 13px;
     out property <length> text-size: 14px;
-    out property <length> text-title: 20px;
-
-    out property <duration> quick: 120ms;
+    out property <length> text-song: 15px;
+    out property <length> text-heading: 18px;
+    out property <length> text-title: 22px;
+    out property <length> text-hero: 32px;
+    out property <length> text-page: 72px;
+    out property <length> text-page-narrow: 32px;
+    out property <int> strong: 600;
+    out property <int> bold: 700;
 
     out property <length> row-height: 52px;
-    out property <length> cover-small: 40px;
+    out property <length> song-height: 53px;
+    out property <length> compact-height: 50px;
+    out property <length> cover-row: 40px;
+    out property <length> cover-library: 44px;
+    out property <length> cover-tile: 48px;
     out property <length> cover-bar: 56px;
-    out property <length> tabs-height: 52px;
-    out property <length> player-height: 96px;
-    out property <length> library-width: 232px;
-    out property <length> panel-width: 260px;
+    out property <length> cover-hero: 124px;
+    out property <length> cover-page: 176px;
+    out property <length> cover-page-narrow: 112px;
+    out property <length> card-min: 112px;
+    out property <length> tile-min: 230px;
+
+    out property <length> top-height: 56px;
+    out property <length> player-height: 76px;
+    out property <length> search-width: 510px;
+    out property <length> menu-width: 250px;
+    out property <length> dialog-width: 380px;
+    // The height of the gradient on playlist pages.
+    out property <length> page-glow: 480px;
+    // Pages narrower than this hide less important parts.
+    out property <length> narrow: 560px;
 }

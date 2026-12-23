@@ -1,5 +1,6 @@
-// The app's own controls. Each one works with the keyboard and screen readers.
+// Basic controls. All of them support the keyboard and screen readers.
 import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
 
 export component Label inherits Text {
     color: Theme.text;
@@ -9,29 +10,49 @@ export component Label inherits Text {
     min-width: 0px;
 }
 
-export component Button inherits Rectangle {
-    in property <string> text;
-    in property <string> label: text;
-    in property <bool> primary;
-    in property <bool> enabled: true;
-    in property <bool> checked;
-    callback clicked();
+// Smaller, muted text.
+export component Detail inherits Label {
+    color: Theme.muted;
+    font-size: Theme.text-small;
+}
 
-    forward-focus: scope;
-    min-width: caption.preferred-width + 2 * Theme.button-padding;
-    min-height: Theme.control-height;
+export component Icon inherits Image {
+    in property <length> size: Theme.icon-size;
+    in property <brush> tone: Theme.text;
+    width: size;
+    height: size;
+    colorize: tone;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: Theme.radius;
-    border-width: scope.has-focus ? 2px : 1px;
-    border-color: scope.has-focus || primary ? Theme.accent : Theme.border;
-    background: primary ? Theme.accent : checked ? Theme.selected : touch.has-hover && enabled ? Theme.raised : transparent;
+    accessible-role: none;
+}
+
+// The base of every button. Handles clicks, the keyboard, screen readers and the focus ring.
+export component Press inherits Rectangle {
+    in property <string> label;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    in property <bool> checkable;
+    in property <bool> checked;
+    out property <bool> hovered: touch.has-hover && enabled;
+    out property <bool> has-focus: scope.has-focus;
+    callback clicked();
+    // Called when the button gets focus with the Tab key.
+    callback tabbed-to();
+
+    property <bool> ring;
+
+    public function take-focus() { scope.focus(); }
+
+    forward-focus: scope;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
     opacity: enabled ? 1 : 0.5;
-    animate background { duration: Theme.quick; }
 
     accessible-role: button;
     accessible-label: label;
     accessible-enabled: enabled;
+    accessible-checkable: checkable;
     accessible-checked: checked;
     accessible-action-default => { if (enabled) { clicked(); } }
 
@@ -40,22 +61,126 @@ export component Button inherits Rectangle {
         clicked => { scope.focus(); root.clicked(); }
     }
     scope := FocusScope {
-        width: 0px;
         enabled: root.enabled;
+        focus-on-click: false;
+        focus-gained(reason) => {
+            root.ring = reason != FocusReason.programmatic && reason != FocusReason.pointer-click;
+            if (reason == FocusReason.tab-navigation) { root.tabbed-to(); }
+        }
+        focus-lost => { root.ring = false; }
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") {
+                root.ring = true;
                 root.clicked();
                 return accept;
             }
             reject
         }
+        @children
     }
-    caption := Text {
-        text: root.text;
-        color: root.primary ? Theme.on-accent : Theme.text;
-        font-size: Theme.text-size;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    if root.ring: Rectangle {
+        border-width: 2px;
+        border-color: Theme.highlight;
+        border-radius: root.border-radius;
+    }
+    if root.tip != "" && root.enabled: Tooltip {
+        Rectangle {
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.gap-small;
+            HorizontalLayout {
+                padding: Theme.gap-small;
+                padding-left: Theme.gap;
+                padding-right: Theme.gap;
+                Label { text: root.tip; font-size: Theme.text-small; }
+            }
+        }
+    }
+}
+
+// A button with text and an optional icon.
+export component Button inherits Press {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> primary;
+    in property <bool> outlined;
+    property <color> ink: primary ? Theme.on-accent : Theme.text;
+
+    label: text;
+    height: Theme.pill-height;
+    border-radius: Theme.radius;
+    border-width: outlined ? 1px : 0px;
+    border-color: Theme.border;
+    background: primary ? Theme.accent : outlined && !root.hovered ? transparent : Theme.selected;
+
+    HorizontalLayout {
+        padding-left: Theme.gap-medium;
+        padding-right: Theme.gap-medium;
+        spacing: 7px;
+        alignment: center;
+        cross-axis-alignment: center;
+        if root.icon.width > 0: Icon { source: root.icon; size: Theme.icon-small; tone: root.ink; }
+        Label { text: root.text; color: root.ink; font-size: Theme.text-small; font-weight: Theme.strong; }
+    }
+}
+
+// A text button without a background.
+export component TextButton inherits Press {
+    in property <string> text;
+    in property <image> icon;
+    in property <color> tone: Theme.muted;
+
+    label: text;
+    height: Theme.control-height;
+    border-radius: Theme.radius;
+
+    HorizontalLayout {
+        padding-left: Theme.gap;
+        padding-right: Theme.gap;
+        spacing: Theme.gap;
+        cross-axis-alignment: center;
+        Label { text: root.text; color: root.hovered ? Theme.text : root.tone; font-size: Theme.text-small; font-weight: root.icon.width > 0 ? Theme.strong : 400; }
+        if root.icon.width > 0: Icon { source: root.icon; size: Theme.icon-small; tone: root.tone; }
+    }
+}
+
+export component IconButton inherits Press {
+    in property <image> icon;
+    in property <length> size: Theme.icon-size;
+    in property <color> tone: root.checked ? Theme.accent-text : Theme.muted;
+
+    tip: root.label;
+    width: Theme.control-height;
+    height: Theme.control-height;
+    border-radius: Theme.radius;
+    background: root.hovered ? Theme.selected : transparent;
+
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.icon;
+        size: root.size;
+        tone: root.hovered && !root.checked ? Theme.text : root.tone;
+    }
+}
+
+export component PlayButton inherits Press {
+    in property <bool> playing;
+    in property <length> size: Theme.play-size;
+
+    tip: root.label;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: root.hovered ? Theme.accent.brighter(10%) : Theme.accent;
+
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.playing ? Icons.pause : Icons.play;
+        size: root.size * 0.46;
+        tone: Theme.on-accent;
     }
 }
 
@@ -66,16 +191,16 @@ export component Slider inherits Rectangle {
     in property <string> label;
     in property <string> value-text;
     in property <bool> enabled: true;
-    // Sent when the user lets go or presses an arrow key, never while dragging.
+    // Called when the user releases the slider or presses an arrow key, but not while dragging.
     callback released(float);
 
     property <float> dragged;
-    // While the user drags, updates from the player must not move the handle.
+    // Shows the dragged value while dragging, so that player updates don't move the handle.
     property <float> shown: touch.pressed ? dragged : value;
     property <float> fraction: maximum > 0 ? clamp(shown / maximum, 0, 1) : 0;
 
     function at(x: length) -> float {
-        clamp((x - 6px) / (self.width - 12px), 0, 1) * maximum
+        clamp(x / self.width, 0, 1) * maximum
     }
     function move-by(amount: float) {
         if (enabled) { released(clamp(value + amount, 0, maximum)); }
@@ -83,7 +208,7 @@ export component Slider inherits Rectangle {
 
     forward-focus: scope;
     min-width: 64px;
-    height: 20px;
+    height: 16px;
 
     accessible-role: slider;
     accessible-label: label;
@@ -96,8 +221,6 @@ export component Slider inherits Rectangle {
     accessible-action-decrement => { move-by(-step); }
 
     Rectangle {
-        x: 6px;
-        width: root.width - 12px;
         height: 4px;
         y: (root.height - self.height) / 2;
         border-radius: 2px;
@@ -109,15 +232,15 @@ export component Slider inherits Rectangle {
             background: Theme.accent;
         }
     }
-    Rectangle {
+    if touch.has-hover || touch.pressed || scope.has-focus: Rectangle {
         width: 12px;
         height: 12px;
         x: (root.width - 12px) * root.fraction;
         y: (root.height - self.height) / 2;
         border-radius: 6px;
-        background: Theme.accent;
+        background: Theme.text;
         border-width: scope.has-focus ? 2px : 0px;
-        border-color: Theme.text;
+        border-color: Theme.highlight;
     }
     touch := TouchArea {
         enabled: root.enabled;
@@ -138,6 +261,9 @@ export component Slider inherits Rectangle {
         width: 0px;
         enabled: root.enabled;
         key-pressed(event) => {
+            if (event.modifiers.alt) {
+                return reject;
+            }
             if (event.text == Key.LeftArrow || event.text == Key.DownArrow) {
                 root.move-by(-root.step);
                 return accept;
@@ -151,19 +277,78 @@ export component Slider inherits Rectangle {
     }
 }
 
-// A cover drawn whole in a square, never cropped.
+// Shows a whole cover inside a square. Never crops it, because Spotify forbids that.
 export component Cover inherits Rectangle {
     in property <image> source;
     in property <length> side;
+    // Spotify asks for 4px corners on small covers and 8px corners on large ones.
+    in property <bool> large;
     width: side;
     height: side;
-    background: Theme.raised;
+    background: source.width > 0 ? transparent : Theme.raised;
+    border-radius: large ? Theme.radius-cover-large : Theme.radius-cover;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    Image {
-        width: 100%;
-        height: 100%;
-        source: root.source;
-        image-fit: contain;
+
+    // Covers aren't always square, so round the corners of the image itself.
+    property <float> shape: source.height > 0 ? source.width / source.height : 1;
+    Rectangle {
+        width: min(root.side, root.side * root.shape);
+        height: min(root.side, root.side / root.shape);
+        border-radius: root.border-radius;
+        clip: true;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.source;
+            image-fit: contain;
+            accessible-role: none;
+        }
     }
+}
+
+export component ExplicitMark inherits Rectangle {
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+    background: Theme.muted;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    accessible-role: image;
+    accessible-label: "Explicit";
+    Text {
+        text: "E";
+        color: Theme.background;
+        font-size: Theme.text-tiny;
+        font-weight: Theme.bold;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// A circle with the first letter of a person's name.
+export component Badge inherits Rectangle {
+    in property <string> initial;
+    in property <length> size;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: Theme.highlight;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    Text {
+        text: root.initial;
+        color: Theme.background;
+        font-size: root.size * 0.45;
+        font-weight: Theme.bold;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+export component Line inherits Rectangle {
+    height: 1px;
+    background: Theme.border;
 }

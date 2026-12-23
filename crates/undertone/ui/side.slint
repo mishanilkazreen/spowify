@@ -1,56 +1,117 @@
-// The optional right column: now playing or coming up.
+// The panel on the right: Now playing, Coming up or listening activity.
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Button, Cover, Label } from "controls.slint";
-import { Nav, Queue, Side } from "state.slint";
+import { Icons } from "icons.slint";
+import { Cover, Detail, ExplicitMark, IconButton, Label } from "controls.slint";
+import { SaveButton } from "saving.slint";
+import { CompactSong } from "song_row.slint";
+import { Activity, CoverSizes, Home, Nav, Playback, Queue, Side } from "state.slint";
 
-component ComingUp inherits VerticalLayout {
-    if Queue.rows.length == 0: HorizontalLayout {
-        padding-left: Theme.gap-large;
-        Label { text: "Nothing is queued."; color: Theme.muted; }
+component PanelHead inherits HorizontalLayout {
+    in property <string> title;
+    height: 40px;
+    cross-axis-alignment: center;
+    Label { text: root.title; font-size: Theme.text-song; font-weight: Theme.bold; horizontal-stretch: 1; }
+    IconButton { icon: Icons.close; label: "Close " + root.title; tone: Theme.text; clicked => { Nav.side = Side.closed; } }
+}
+
+component NowPlaying inherits Rectangle {
+    property <length> cover-side: floor((self.width - 28px) / 1px) * 1px;
+    property <color> tint: Theme.tinted(Playback.tint);
+    function size-cover() {
+        CoverSizes.panel = cover-side;
+        CoverSizes.changed-size();
     }
-    ListView {
-        accessible-role: list;
-        accessible-label: "Coming up";
-        for row[i] in Queue.rows: Rectangle {
-            height: Theme.row-height;
-            accessible-role: list-item;
-            accessible-label: row.title + " by " + row.artist;
-            accessible-item-index: i;
-            HorizontalLayout {
-                padding-left: Theme.gap;
-                padding-right: Theme.gap;
-                spacing: Theme.gap;
-                VerticalLayout {
-                    alignment: center;
-                    Cover { side: Theme.cover-small; source: row.cover; }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Label { text: row.title; }
-                    Label { text: row.artist; color: Theme.muted; font-size: Theme.text-small; }
+    changed cover-side => { size-cover(); }
+    init => { size-cover(); }
+
+    Rectangle {
+        y: 0px;
+        height: page.preferred-height;
+        background: Playback.has-track ? @linear-gradient(180deg, root.tint 0%, root.tint.mix(Theme.surface, 60%) 55%, Theme.surface 100%) : Theme.surface;
+    }
+    page := VerticalLayout {
+        y: 0px;
+        height: self.preferred-height;
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 6px;
+        PanelHead { title: Playback.has-track ? Playback.source : "Now playing"; }
+        if !Playback.has-track: Detail { height: 40px; text: "Nothing is playing."; }
+        if Playback.has-track: VerticalLayout {
+            padding-top: Theme.gap-small;
+            Cover { side: root.cover-side; large: true; source: Playback.large-cover; }
+        }
+        if Playback.has-track: HorizontalLayout {
+            padding-top: Theme.gap-medium;
+            padding-bottom: 14px;
+            cross-axis-alignment: center;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Label { text: Playback.title; font-size: Theme.text-title; font-weight: Theme.bold; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    cross-axis-alignment: center;
+                    if Playback.explicit: ExplicitMark { }
+                    Label { text: Playback.artist; horizontal-stretch: 1; }
                 }
             }
+            IconButton { icon: Icons.open; label: "Open this song in Spotify"; tone: Theme.text; clicked => { Playback.open-in-spotify(); } }
+            SaveButton { uri: Playback.uri; title: Playback.title; saved: Playback.saved; size: 21px; }
         }
     }
 }
 
+component SongPanel inherits VerticalLayout {
+    in property <string> title;
+    in property <string> note;
+    padding-top: 6px;
+    padding-left: 14px;
+    HorizontalLayout {
+        padding-right: 14px;
+        PanelHead { title: root.title; horizontal-stretch: 1; }
+    }
+    if root.note != "": VerticalLayout {
+        padding-bottom: 6px;
+        Detail { text: root.note; }
+    }
+    @children
+}
+
 export component SidePanel inherits Rectangle {
-    property <string> title: Nav.side == Side.coming-up ? "Coming up" : "Now playing";
     background: Theme.surface;
 
-    VerticalLayout {
-        HorizontalLayout {
-            padding: Theme.gap;
-            padding-left: Theme.gap-large;
-            Label { text: root.title; horizontal-stretch: 1; }
-            Button {
-                text: "Close";
-                label: "Close " + root.title;
-                clicked => { Nav.side = Side.closed; }
+    if Nav.side == Side.now-playing: NowPlaying { }
+    if Nav.side == Side.coming-up: SongPanel {
+        title: "Coming up";
+        note: Queue.note;
+        ListView {
+            accessible-role: list;
+            accessible-label: "Coming up";
+            for next[i] in Queue.rows: HorizontalLayout {
+                // Leaves space for the scroll bar.
+                padding-right: 14px;
+                CompactSong { song: next; index: i; }
             }
         }
-        if Nav.side == Side.now-playing: Rectangle { }
-        if Nav.side == Side.coming-up: ComingUp { }
+    }
+    if Nav.side == Side.activity: SongPanel {
+        init => { Activity.refresh(); }
+        title: "Your listening activity";
+        note: Activity.rows.length > 0 ? "" : Home.loading ? "Loading..." : "Nothing heard yet.";
+        ListView {
+            accessible-role: list;
+            accessible-label: "Your listening activity";
+            for heard[i] in Activity.rows: HorizontalLayout {
+                padding-right: 14px;
+                CompactSong {
+                    song: heard;
+                    index: i;
+                    time-width: 54px;
+                    can-play: true;
+                    play => { Activity.play(i); }
+                }
+            }
+        }
     }
 }

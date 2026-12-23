@@ -1,11 +1,10 @@
-//! Draws the interface into memory with invented data and saves pictures of it,
-//! so that looks can be checked without opening a window:
+//! Saves pictures of the interface with made-up data, without opening a window:
 //! `UNDERTONE_SNAPSHOTS=<folder> cargo test -p undertone-native -- --ignored`
 
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use i_slint_backend_testing::ElementHandle;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -17,9 +16,9 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 use crate::backend::Backend;
 use crate::controller::{self, Event, Request};
 use crate::covers::Loader;
-use crate::mock::{self, Mock, Scenario};
+use crate::mock::{self, Mock, Scenario, track_row};
 use crate::ui::Ui;
-use crate::{AppWindow, Nav, Side, Tab};
+use crate::{AppWindow, Dialogs, Library, Nav, Page, Playlists, Side};
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 
@@ -49,8 +48,8 @@ impl Scene {
         let loader = Loader::start(
             runtime.handle(),
             Arc::new(mock::Covers),
-            move |key, pixels| {
-                let _ = deliver.send(Event::Cover { key, pixels });
+            move |key, picture| {
+                let _ = deliver.send(Event::Cover { key, picture });
             },
         );
         let window = AppWindow::new().expect("window");
@@ -74,7 +73,7 @@ impl Scene {
         self.ui.queue(self.mock.queue_updates().borrow().clone());
     }
 
-    /// Answers requests and delivers covers until the interface stops asking.
+    /// Answers requests and delivers covers until everything has loaded.
     fn settle(&mut self) {
         for _ in 0..5 {
             self.draw();
@@ -98,6 +97,17 @@ impl Scene {
         let pixels = self.window.window().take_snapshot().expect("a picture");
         image::RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.as_bytes().to_vec())
             .expect("whole rows")
+    }
+
+    fn open(&mut self, page: Page) {
+        self.window.global::<Nav>().invoke_open(page);
+        self.settle();
+    }
+
+    /// Opens a playlist by its position on Home.
+    fn open_playlist(&mut self, index: i32) {
+        self.window.global::<Playlists>().invoke_open(index);
+        self.settle();
     }
 
     fn press(&self, label: &str) {
@@ -125,27 +135,81 @@ fn save_snapshots() {
         scene.settle();
         arrange(&mut scene);
         scene.settle();
-        scene
-            .draw()
+        let started = Instant::now();
+        let picture = scene.draw();
+        println!("{name}: drawn in {:?}", started.elapsed());
+        picture
             .save(folder.join(format!("native-{name}.png")))
             .expect("saves");
         scene.window.hide().expect("hides");
     };
-    let full = (1280.0, 820.0);
+    let full = (1440.0, 900.0);
+    let small = (860.0, 560.0);
     let nothing = |_: &mut Scene| {};
 
-    shoot("songs-dark", Scenario::Ready, true, full, &nothing);
-    shoot("songs-light", Scenario::Ready, false, full, &nothing);
-    shoot("min-size", Scenario::Ready, true, (860.0, 560.0), &nothing);
-    shoot("queue", Scenario::Ready, true, full, &|scene| {
-        scene.window.global::<Nav>().set_side(Side::ComingUp);
+    for (theme, dark) in [("dark", true), ("light", false)] {
+        for (size_name, size) in [("", full), ("-small", small)] {
+            let shoot = |name: &str, arrange: &dyn Fn(&mut Scene)| {
+                let name = format!("{name}-{theme}{size_name}");
+                shoot(&name, Scenario::Ready, dark, size, arrange);
+            };
+            shoot("home", &nothing);
+            shoot("playlist", &|scene| scene.open_playlist(0));
+            shoot("playlists", &|scene| scene.open(Page::Playlists));
+            shoot("liked", &|scene| {
+                scene.window.global::<Library>().invoke_activate(0);
+            });
+            shoot("queue", &|scene| {
+                scene.window.global::<Nav>().set_side(Side::ComingUp);
+            });
+            shoot("activity", &|scene| {
+                scene.window.global::<Nav>().set_side(Side::Activity);
+            });
+            shoot("save-menu", &|scene| {
+                scene.open_playlist(0);
+                let song = track_row(1).track.name;
+                scene.press(&format!("Change where {song} is saved"));
+            });
+            shoot("filter-menu", &|scene| scene.press("Sort and filter"));
+            shoot("new-playlist", &|scene| scene.press("New playlist"));
+        }
+    }
+    shoot("order-menu", Scenario::Ready, true, full, &|scene| {
+        scene.open_playlist(0);
+        scene.press("Order: Playlist order");
+    });
+    shoot("details", Scenario::Ready, true, full, &|scene| {
+        scene.open_playlist(0);
+        scene.press("Name and details");
+    });
+    shoot("add-songs", Scenario::Ready, true, full, &|scene| {
+        scene.open_playlist(0);
+        scene.press("Add songs");
+        scene.settle();
+        scene.window.global::<Dialogs>().invoke_search("i".into());
+    });
+    shoot("search-empty", Scenario::Ready, true, full, &|scene| {
+        scene.window.global::<Library>().invoke_search("zzz".into());
+    });
+    shoot("profile-menu", Scenario::Ready, true, full, &|scene| {
+        scene.press("Your profile");
     });
     shoot("devices", Scenario::Ready, true, full, &|scene| {
         scene.press("Devices");
     });
-    shoot("setup", Scenario::Setup, true, full, &nothing);
     shoot("about", Scenario::Ready, true, full, &|scene| {
-        scene.window.global::<Nav>().set_tab(Tab::About);
+        scene.open(Page::About);
     });
-    shoot("error", Scenario::Error, true, full, &nothing);
+    for (name, size) in [("setup", full), ("setup-small", small)] {
+        shoot(name, Scenario::Setup, true, size, &nothing);
+    }
+    shoot("settings", Scenario::Ready, false, full, &|scene| {
+        scene.open(Page::Settings);
+    });
+    shoot("signed-out", Scenario::Setup, true, full, &|scene| {
+        scene.open(Page::Home);
+    });
+    shoot("error", Scenario::Error, true, full, &|scene| {
+        scene.press("Notifications, 1 new");
+    });
 }

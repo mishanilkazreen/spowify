@@ -1,4 +1,4 @@
-//! Web API responses. Nearly everything is optional, since Spotify omits and nulls fields.
+//! The Web API's responses. Most fields are optional, because Spotify can leave them out.
 
 use serde::Deserialize;
 
@@ -51,7 +51,7 @@ pub(super) struct Album {
     pub tracks: Option<Paging<Track>>,
 }
 
-/// A track, or a podcast episode inside a playlist.
+/// A track, or a podcast episode in a playlist.
 #[derive(Deserialize)]
 pub(super) struct Track {
     pub id: Option<String>,
@@ -63,7 +63,7 @@ pub(super) struct Track {
     pub is_local: Option<bool>,
     pub artists: Option<Vec<Option<Artist>>>,
     pub album: Option<Box<Album>>,
-    /// Episodes carry their own art.
+    /// Only episodes have their own images.
     pub images: Option<Vec<Image>>,
 }
 
@@ -78,7 +78,7 @@ pub(super) struct Playlist {
     pub snapshot_id: Option<String>,
     pub images: Option<Vec<Image>>,
     pub owner: Option<Owner>,
-    /// Only a count in lists, and missing when the tracks can't be read.
+    /// Lists only include the number of items. Missing if the tracks can't be read.
     pub items: Option<Paging<PlaylistEntry>>,
 }
 
@@ -93,7 +93,7 @@ pub(super) struct PlaylistEntry {
     pub added_at: Option<String>,
     pub is_local: Option<bool>,
     pub item: Option<Track>,
-    /// The older name for `item`.
+    /// The old name for `item`.
     pub track: Option<Track>,
 }
 
@@ -133,6 +133,13 @@ pub(super) struct RecentlyPlayed {
 #[derive(Deserialize)]
 pub(super) struct PlayHistory {
     pub track: Option<Track>,
+    pub played_at: Option<String>,
+    pub context: Option<PlayContext>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct PlayContext {
+    pub uri: Option<String>,
 }
 
 #[derive(Deserialize)]

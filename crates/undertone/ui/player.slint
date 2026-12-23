@@ -1,54 +1,58 @@
-// The bar along the bottom: song on the left, transport in the middle, output on the right.
+// The player bar at the bottom.
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Button, Cover, Label, Slider } from "controls.slint";
+import { Icons } from "icons.slint";
+import { Cover, Detail, ExplicitMark, IconButton, Label, Line, PlayButton, Slider } from "controls.slint";
+import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
+import { SaveButton } from "saving.slint";
 import { Devices, Nav, Playback, Repeat, Side } from "state.slint";
 
 component Song inherits HorizontalLayout {
-    spacing: Theme.gap;
+    spacing: Theme.gap-medium;
+    alignment: start;
+    cross-axis-alignment: center;
+    Cover { side: Theme.cover-bar; source: Playback.cover; }
     VerticalLayout {
-        alignment: center;
-        Cover { side: Theme.cover-bar; source: Playback.cover; }
-    }
-    VerticalLayout {
-        alignment: center;
-        horizontal-stretch: 1;
-        Label { text: Playback.has-track ? Playback.title : "Nothing playing"; }
-        Label { text: Playback.artist; color: Theme.muted; font-size: Theme.text-small; }
-    }
-    VerticalLayout {
-        alignment: center;
-        Button {
-            text: Playback.saved ? "Saved" : "Save";
-            label: Playback.saved ? "Remove from saved songs" : "Add to saved songs";
-            checked: Playback.saved;
-            enabled: Playback.has-track;
-            clicked => { Playback.toggle-saved(); }
+        // Leaves room for the cover and the save button.
+        max-width: max(0px, root.width - Theme.cover-bar - Theme.control-height - 2 * Theme.gap-medium);
+        Label { text: Playback.has-track ? Playback.title : "Nothing playing"; font-weight: Theme.bold; }
+        if Playback.has-track: HorizontalLayout {
+            spacing: 6px;
+            cross-axis-alignment: center;
+            if Playback.explicit: ExplicitMark { }
+            Detail { text: Playback.artist; }
         }
     }
+    if Playback.has-track: SaveButton { uri: Playback.uri; title: Playback.title; saved: Playback.saved; }
 }
 
 component Transport inherits VerticalLayout {
     alignment: center;
-    spacing: Theme.gap-small;
+    spacing: Theme.gap-tiny;
 
     HorizontalLayout {
         alignment: center;
-        spacing: Theme.gap;
-        Button {
-            text: "Shuffle";
+        spacing: 10px;
+        cross-axis-alignment: center;
+        IconButton {
+            icon: Icons.shuffle;
+            size: 17px;
+            label: "Shuffle";
+            checkable: true;
             checked: Playback.shuffle;
             clicked => { Playback.toggle-shuffle(); }
         }
-        Button { text: "Prev"; label: "Previous song"; clicked => { Playback.previous(); } }
-        Button {
-            text: Playback.playing ? "Pause" : "Play";
-            primary: true;
+        IconButton { icon: Icons.previous; label: "Previous song"; tone: Theme.text; clicked => { Playback.previous(); } }
+        PlayButton {
+            size: Theme.play-small;
+            playing: Playback.playing;
+            label: Playback.playing ? "Pause" : "Play";
             clicked => { Playback.toggle(); }
         }
-        Button { text: "Next"; label: "Next song"; clicked => { Playback.next(); } }
-        Button {
-            text: Playback.repeat == Repeat.one ? "Repeat 1" : "Repeat";
+        IconButton { icon: Icons.next; label: "Next song"; tone: Theme.text; clicked => { Playback.next(); } }
+        IconButton {
+            icon: Playback.repeat == Repeat.one ? Icons.repeat-one : Icons.repeat-all;
+            size: 17px;
             label: Playback.repeat == Repeat.off ? "Repeat off" : Playback.repeat == Repeat.all ? "Repeating all" : "Repeating one song";
             checked: Playback.repeat != Repeat.off;
             clicked => { Playback.cycle-repeat(); }
@@ -56,7 +60,8 @@ component Transport inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: Theme.gap;
-        Label { min-width: 40px; text: Playback.position-text; color: Theme.muted; font-size: Theme.text-small; horizontal-alignment: right; }
+        cross-axis-alignment: center;
+        Detail { min-width: 36px; text: Playback.position-text; horizontal-alignment: right; }
         Slider {
             horizontal-stretch: 1;
             label: "Position in song";
@@ -67,104 +72,92 @@ component Transport inherits VerticalLayout {
             enabled: Playback.has-track;
             released(value) => { Playback.seek(value); }
         }
-        Label { min-width: 40px; text: Playback.duration-text; color: Theme.muted; font-size: Theme.text-small; }
+        Detail { min-width: 36px; text: Playback.duration-text; }
     }
 }
 
-component DeviceButton inherits Button {
-    text: "Devices";
+component DeviceButton inherits IconButton {
+    icon: Icons.devices;
+    size: 17px;
+    label: "Devices";
     clicked => {
         Devices.refresh();
         popup.show();
     }
 
     popup := PopupWindow {
-        x: root.width - self.width;
-        y: -self.height - Theme.gap;
-        width: 280px;
-        height: 220px;
+        x: (root.width - self.width) / 2;
+        y: -self.height - Theme.gap-medium;
+        width: Theme.menu-width;
+        height: 166px;
         close-policy: close-on-click-outside;
-
-        Rectangle {
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.border;
-            VerticalLayout {
-                padding: Theme.gap;
-                spacing: Theme.gap;
-                Label { text: Devices.loading ? "Looking for devices..." : Devices.rows.length == 0 ? "No devices found" : "Play on"; color: Theme.muted; }
-                ListView {
-                    for device[i] in Devices.rows: VerticalLayout {
-                        padding-bottom: Theme.gap-small;
-                        Button {
-                            text: device.name + (device.active ? " (playing)" : "");
-                            checked: device.active;
-                            enabled: device.usable;
-                            clicked => { Devices.choose(i); }
-                        }
-                    }
+        MenuFrame {
+            MenuHeading { text: Devices.loading ? "Looking for devices..." : Devices.rows.length == 0 ? "No devices found" : "Play on"; }
+            ListView {
+                height: 3 * Theme.menu-row-height;
+                for device[i] in Devices.rows: MenuItem {
+                    text: device.name;
+                    label: device.name + (device.active ? ", playing" : "");
+                    choice: true;
+                    checked: device.active;
+                    enabled: device.usable;
+                    clicked => { popup.close(); Devices.choose(i); }
                 }
-                Button { text: "Close"; clicked => { popup.close(); } }
             }
         }
     }
 }
 
-component Output inherits VerticalLayout {
-    alignment: center;
-    spacing: Theme.gap-small;
+component Output inherits HorizontalLayout {
+    alignment: end;
+    spacing: Theme.gap-tiny;
+    cross-axis-alignment: center;
 
-    HorizontalLayout {
-        alignment: end;
-        spacing: Theme.gap;
-        Button {
-            text: "Now playing";
-            label: "Show the now playing panel";
-            checked: Nav.side == Side.now-playing;
-            clicked => { Nav.toggle-side(Side.now-playing); }
-        }
-        Button {
-            text: "Queue";
-            label: "Show what is coming up";
-            checked: Nav.side == Side.coming-up;
-            clicked => { Nav.toggle-side(Side.coming-up); }
-        }
-        DeviceButton { }
+    IconButton {
+        icon: Icons.panel;
+        size: 17px;
+        label: "Now playing panel";
+        tip: "Now playing";
+        checkable: true;
+        checked: Nav.side == Side.now-playing;
+        clicked => { Nav.toggle-side(Side.now-playing); }
     }
-    HorizontalLayout {
-        alignment: end;
-        spacing: Theme.gap;
-        Button {
-            text: Playback.muted ? "Unmute" : "Mute";
-            checked: Playback.muted;
-            clicked => { Playback.toggle-mute(); }
-        }
-        VerticalLayout {
-            alignment: center;
-            Slider {
-                width: 140px;
-                label: "Volume";
-                value: Playback.volume;
-                maximum: 100;
-                value-text: round(Playback.volume) + " percent";
-                released(value) => { Playback.set-volume(value); }
-            }
-        }
+    IconButton {
+        icon: Icons.queue;
+        size: 17px;
+        label: "Coming up panel";
+        tip: "Coming up";
+        checkable: true;
+        checked: Nav.side == Side.coming-up;
+        clicked => { Nav.toggle-side(Side.coming-up); }
     }
+    DeviceButton { }
+    IconButton {
+        icon: Playback.muted ? Icons.muted : Icons.volume;
+        size: 17px;
+        label: Playback.muted ? "Unmute" : "Mute";
+        clicked => { Playback.toggle-mute(); }
+    }
+    Slider {
+        width: 96px;
+        label: "Volume";
+        value: Playback.volume;
+        maximum: 100;
+        value-text: round(Playback.volume) + " percent";
+        released(value) => { Playback.set-volume(value); }
+    }
+    Rectangle { width: Theme.gap-small; }
 }
 
 export component Player inherits Rectangle {
-    background: Theme.surface;
+    // Sets the column widths by hand. In a layout, they would limit how small the window can get.
+    property <length> middle: min(560px, root.width * 40%);
+    property <length> side: (root.width - middle) / 2 - Theme.gap-section;
+    background: Theme.background;
+    height: Theme.player-height;
 
-    // Placed by hand, so that its columns can follow the window's width without
-    // the window's width following them.
-    HorizontalLayout {
-        x: 0px;
-        width: root.width;
-        padding: Theme.gap;
-        spacing: Theme.gap-large;
-        Song { width: max(200px, root.width * 25%); }
-        Transport { horizontal-stretch: 1; }
-        Output { width: max(260px, root.width * 25%); }
-    }
+    Line { y: 0px; }
+    Song { x: Theme.gap-medium; width: root.side; }
+    Transport { x: (root.width - self.width) / 2; width: root.middle; }
+    Output { x: root.width - self.width - Theme.gap-medium; width: root.side; }
 }

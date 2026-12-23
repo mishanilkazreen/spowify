@@ -1,0 +1,107 @@
+// The save button on songs and its menu.
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Detail, Icon, Label, Press } from "controls.slint";
+import { MenuFrame, MenuHeading, MenuItem, TickBox } from "menu.slint";
+import { KeyList, ListRow } from "list.slint";
+import { Saved, Saving } from "state.slint";
+
+component SaveMenu inherits MenuFrame {
+    callback done();
+    property <int> shown-rows: min(Saving.rows.length, 6);
+
+    MenuHeading { text: Saving.note != "" ? Saving.note : "Save " + Saving.title + " to"; }
+    keys := KeyList {
+        height: root.shown-rows * Theme.menu-row-height;
+        label: "Where " + Saving.title + " is saved";
+        row-height: Theme.menu-row-height;
+        count: Saving.rows.length;
+        selected <=> Saving.selected;
+        activate(index) => { Saving.pick(index); }
+        scroll <=> list.content-y;
+        view-height: list.visible-height;
+        list := ListView {
+            for row[i] in Saving.rows: ListRow {
+                height: Theme.menu-row-height;
+                index: i;
+                label: row.inside ? row.name + ", saved here. Remove" : "Add to " + row.name;
+                lit: false;
+                ring: keys.focused && keys.selected == i;
+                selected: keys.selected == i;
+                chosen => { keys.selected = i; keys.take-focus(); Saving.pick(i); }
+                activated => { }
+                accessible-action-default => { Saving.pick(i); }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: Theme.gap;
+                    cross-axis-alignment: center;
+                    opacity: row.busy ? 0.5 : 1;
+                    Label { text: row.name; horizontal-stretch: 1; }
+                    if row.inside: TickBox { ticked: true; }
+                    if !row.inside: Icon { source: Icons.plus; tone: Theme.muted; }
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        Rectangle { height: 1px; background: Theme.border; }
+    }
+    MenuItem {
+        text: "New playlist";
+        icon: Icons.plus;
+        clicked => { root.done(); Saving.new-playlist(); }
+    }
+    init => { keys.take-focus(); }
+}
+
+export component SaveButton inherits Press {
+    in property <string> uri;
+    in property <string> title;
+    in property <Saved> saved;
+    in property <length> size: Theme.icon-size;
+
+    width: Theme.control-height;
+    height: Theme.control-height;
+    border-radius: Theme.radius;
+    background: root.hovered ? Theme.selected : transparent;
+    visible: saved != Saved.none;
+    enabled: saved != Saved.none;
+    tip: saved == Saved.yes ? "Change where it's saved" : "Add to Liked songs";
+    label: saved == Saved.yes ? "Change where " + title + " is saved" : "Add " + title + " to Liked songs";
+
+    clicked => {
+        if (saved == Saved.yes) {
+            Saving.open(uri, title);
+            popup.show();
+        } else {
+            Saving.like(uri);
+        }
+    }
+
+    if root.saved == Saved.yes: Rectangle {
+        width: root.size;
+        height: root.size;
+        border-radius: self.width / 2;
+        background: Theme.accent-text;
+        Icon { source: Icons.check; size: root.size * 0.7; tone: Theme.surface; }
+    }
+    if root.saved != Saved.yes: Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: Icons.add;
+        size: root.size;
+        tone: root.hovered ? Theme.text : Theme.muted;
+    }
+
+    popup := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + Theme.gap-small;
+        width: Theme.menu-width;
+        close-policy: close-on-click-outside;
+        SaveMenu { done => { popup.close(); } }
+    }
+}

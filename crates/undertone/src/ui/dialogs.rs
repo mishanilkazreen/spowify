@@ -1,0 +1,211 @@
+//! Handles the dialogs for new playlists, playlist details and adding songs.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use slint::{ComponentHandle, ModelRc, SharedString};
+use undertone_core::error::Result;
+use undertone_core::model::Track;
+use undertone_core::spotify::Card;
+
+use super::shared::Shared;
+use super::{Place, Ui};
+use crate::controller::Request;
+use crate::format::clock;
+use crate::models::Rows;
+use crate::{AppWindow, DialogKind, Dialogs, Saved, SongRow};
+
+pub struct DialogState {
+    /// A song to add to the new playlist once it exists.
+    first_song: RefCell<Option<String>>,
+    /// Increases with every search, so that older results are ignored.
+    search: Cell<u32>,
+    /// The id of the playlist that songs are added to.
+    playlist: Rc<RefCell<String>>,
+    pub found: Rc<Rows<Track, SongRow>>,
+}
+
+impl DialogState {
+    pub fn new(shared: &Rc<Shared>) -> Self {
+        let shared = Rc::clone(shared);
+        let playlist: Rc<RefCell<String>> = Rc::default();
+        let target = Rc::clone(&playlist);
+        Self {
+            first_song: RefCell::default(),
+            search: Cell::new(0),
+            playlist,
+            found: Rc::new(Rows::new(move |track: &Track| {
+                let inside = shared
+                    .saved
+                    .borrow()
+                    .is_in_playlist(&target.borrow(), &track.uri);
+                SongRow {
+                    saved: if inside { Saved::Yes } else { Saved::No },
+                    ..shared.song_row(track, clock(track.duration_ms))
+                }
+            })),
+        }
+    }
+}
+
+impl Ui {
+    pub(super) fn connect_dialogs(self: &Rc<Self>, window: &AppWindow) {
+        let dialogs = window.global::<Dialogs>();
+        dialogs.set_found(ModelRc::from(Rc::clone(&self.dialogs.found)));
+        dialogs.on_open(self.on_value(|ui, kind: DialogKind| ui.open_dialog(kind, None)));
+        let ui = Rc::clone(self);
+        dialogs.on_submit(move |name, description| ui.submit_playlist(name, description));
+        dialogs.on_search(self.on_value(|ui, text: SharedString| ui.find_songs(text)));
+        dialogs.on_add(self.on_index(|ui, index| {
+            if let Some(track) = ui.dialogs.found.get(index) {
+                let playlist = ui.dialogs.playlist.borrow().clone();
+                ui.place(playlist, track.uri.clone(), true);
+            }
+        }));
+    }
+
+    pub(super) fn open_dialog(&self, kind: DialogKind, first_song: Option<String>) {
+        *self.dialogs.first_song.borrow_mut() = first_song;
+        *self.dialogs.playlist.borrow_mut() = self.songs.playlist_id().unwrap_or_default();
+        self.dialogs.search.set(self.dialogs.search.get() + 1);
+        self.dialogs.found.show(Vec::new());
+        let (name, description) = match kind {
+            DialogKind::Details => self.songs.details(),
+            DialogKind::NewPlaylist | DialogKind::AddSongs => Default::default(),
+        };
+        self.with_window(|window| {
+            let dialogs = window.global::<Dialogs>();
+            dialogs.set_kind(kind);
+            dialogs.set_name(name.into());
+            dialogs.set_description(description.into());
+            dialogs.set_error(SharedString::default());
+            dialogs.set_found_note(SharedString::default());
+            dialogs.set_busy(false);
+            dialogs.set_opened(dialogs.get_opened() + 1);
+        });
+    }
+
+    fn submit_playlist(&self, name: SharedString, description: SharedString) {
+        self.with_window(|window| {
+            let dialogs = window.global::<Dialogs>();
+            dialogs.set_busy(true);
+            dialogs.set_error(SharedString::default());
+            let (name, description) = (name.into(), description.into());
+            self.send(match dialogs.get_kind() {
+                DialogKind::Details => Request::UpdatePlaylist {
+                    playlist: self.dialogs.playlist.borrow().clone(),
+                    name,
+                    description,
+                },
+                DialogKind::NewPlaylist | DialogKind::AddSongs => {
+                    Request::CreatePlaylist { name, description }
+                }
+            });
+        });
+    }
+
+    /// Closes the dialog, or shows the error in it.
+    fn dialog_ended(&self, error: Option<&str>) {
+        self.with_window(|window| {
+            let dialogs = window.global::<Dialogs>();
+            dialogs.set_busy(false);
+            match error {
+                Some(message) => dialogs.set_error(message.into()),
+                None => dialogs.set_finished(dialogs.get_finished() + 1),
+            }
+        });
+    }
+
+    pub(super) fn playlist_created(&self, card: Result<Card>) {
+        let card = match card {
+            Ok(card) => card,
+            Err(error) => return self.dialog_ended(Some(&error.message)),
+        };
+        self.dialog_ended(None);
+        let id = card.id.clone();
+        self.add_playlist(card);
+        match self.dialogs.first_song.take() {
+            Some(uri) => self.place(id, uri, true),
+            None => self.open_page(Place::Playlist(id)),
+        }
+    }
+
+    pub(super) fn playlist_updated(
+        &self,
+        id: &str,
+        name: &str,
+        description: &str,
+        result: Result<()>,
+    ) {
+        if let Err(error) = result {
+            return self.dialog_ended(Some(&error.message));
+        }
+        self.dialog_ended(None);
+        self.change_playlist(id, |card| card.name = name.trim().to_owned());
+        if self.songs.playlist_id().as_deref() == Some(id) {
+            self.rename_open_playlist(name.trim(), description);
+        }
+    }
+
+    fn find_songs(&self, text: SharedString) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let epoch = self.dialogs.search.get() + 1;
+        self.dialogs.search.set(epoch);
+        self.show_search_state(true, "Searching...");
+        self.send(Request::FindSongs {
+            text: text.into(),
+            epoch,
+        });
+    }
+
+    pub(super) fn songs_found(&self, epoch: u32, songs: Result<Vec<Track>>) {
+        if epoch != self.dialogs.search.get() {
+            return;
+        }
+        match songs {
+            Ok(songs) => {
+                let note = if songs.is_empty() {
+                    "No songs found."
+                } else {
+                    ""
+                };
+                self.note_songs_already_there(&songs);
+                self.dialogs
+                    .found
+                    .show(songs.into_iter().map(Rc::new).collect());
+                self.show_search_state(false, note);
+            }
+            Err(error) => {
+                self.show_search_state(false, "");
+                self.dialog_ended(Some(&error.message));
+            }
+        }
+    }
+
+    /// Marks search results that are already in the playlist.
+    fn note_songs_already_there(&self, songs: &[Track]) {
+        let playlist = self.dialogs.playlist.borrow();
+        if self.songs.playlist_id().as_deref() != Some(playlist.as_str()) {
+            return;
+        }
+        let mut saved = self.shared.saved.borrow_mut();
+        for song in songs.iter().filter(|song| self.songs.holds(&song.uri)) {
+            saved.set_in_playlist(&playlist, &song.uri, true);
+        }
+    }
+
+    fn show_search_state(&self, busy: bool, note: &str) {
+        self.with_window(|window| {
+            let dialogs = window.global::<Dialogs>();
+            dialogs.set_busy(busy);
+            dialogs.set_found_note(note.into());
+            dialogs.set_error(SharedString::default());
+        });
+    }
+
+    pub(super) fn refresh_found_songs(&self) {
+        self.dialogs.found.refresh(|_| true);
+    }
+}

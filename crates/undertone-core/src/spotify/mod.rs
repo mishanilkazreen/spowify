@@ -1,4 +1,4 @@
-//! Spotify sign-in and the Web API.
+//! Handles Spotify sign-in and the Web API.
 
 mod auth;
 mod cache;
@@ -27,13 +27,13 @@ use crate::error::{AppError, ErrorKind, Result};
 pub use auth::SignIn;
 pub use secrets::{KeyringStore, MemoryStore, SecretStore};
 pub use views::{
-    AlbumDetail, ArtistDetail, Card, CardKind, Device, HomeFeed, Page, PlayRequest, PlaylistDetail,
-    Profile, SearchResults, TrackRow,
+    AlbumDetail, ArtistDetail, Card, CardKind, Device, HeardTrack, HomeFeed, Page, PlayRequest,
+    PlaylistDetail, Profile, SearchResults, TrackRow,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Cheap to clone; all clones share one session.
+/// The Web API client. Clones are cheap and share one session.
 #[derive(Clone)]
 pub struct SpotifyClient {
     inner: Arc<Inner>,
@@ -44,11 +44,11 @@ struct Inner {
     endpoints: Endpoints,
     secrets: Arc<dyn SecretStore>,
     client_id: Mutex<Option<String>>,
-    /// Held while refreshing, so a refresh token is never used twice.
+    /// Locked while refreshing, because a refresh token can only be used once.
     session: tokio::sync::Mutex<auth::Session>,
     sign_in_attempt: watch::Sender<u64>,
     sign_in_port: tokio::sync::Mutex<()>,
-    /// What the credential store holds, so it isn't read every time someone asks.
+    /// The sign-in state from the credential store, kept here to avoid reading it each time.
     signed_in: watch::Sender<SignIn>,
     blocked_until: Mutex<Option<Instant>>,
     cache: Mutex<cache::Cache>,
@@ -61,7 +61,7 @@ struct Endpoints {
 }
 
 impl SpotifyClient {
-    /// A client that keeps its sign-in in the system credential store.
+    /// Creates a client that saves the sign-in in the system credential store.
     ///
     /// # Errors
     ///
@@ -70,7 +70,7 @@ impl SpotifyClient {
         Self::with_store(Arc::new(KeyringStore))
     }
 
-    /// A client that keeps its sign-in in `secrets`.
+    /// Creates a client that saves the sign-in in `secrets`.
     ///
     /// # Errors
     ///
@@ -110,7 +110,7 @@ impl SpotifyClient {
         })
     }
 
-    /// Sets the Client ID from Spotify's developer dashboard. It is not saved.
+    /// Sets the Client ID from Spotify's developer dashboard. Doesn't save it.
     ///
     /// # Errors
     ///
@@ -119,7 +119,7 @@ impl SpotifyClient {
         let client_id = client_id.trim();
         Self::check_client_id(client_id)?;
         let previous = lock(&self.inner.client_id).replace(client_id.to_owned());
-        // Spotify limits each Client ID on its own.
+        // Each Client ID has its own rate limit, so reset it when the ID changes.
         if previous.as_deref() != Some(client_id) {
             *lock(&self.inner.blocked_until) = None;
         }

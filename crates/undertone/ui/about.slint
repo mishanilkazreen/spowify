@@ -7,8 +7,9 @@ export component About inherits VerticalLayout {
     padding: Theme.gap-large;
     spacing: Theme.gap;
 
-    Label { text: "Undertone"; font-size: Theme.text-title; horizontal-alignment: center; }
+    Label { text: "Undertone"; font-size: Theme.text-title; font-weight: Theme.bold; horizontal-alignment: center; }
     Label { text: "An independent music client. Not made or endorsed by Spotify."; horizontal-alignment: center; }
+    Label { text: "Icons by Lucide (lucide.dev), ISC License."; color: Theme.muted; horizontal-alignment: center; }
     // Slint's royalty-free licence requires this widget.
     HorizontalLayout {
         alignment: center;

@@ -1,12 +1,10 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Shell } from "shell.slint";
+import { CoverSizes } from "state.slint";
 
 export { Theme }
-export {
-    Nav, Tab, Side, Repeat, Setup, SoloistStage, Songs, SongRow, Playlists, PlaylistRow, Playback, Queue,
-    QueueRow, Devices, DeviceRow, Notice,
-} from "state.slint";
+export * from "state.slint";
 
 export component AppWindow inherits Window {
     title: "Undertone";
@@ -18,11 +16,15 @@ export component AppWindow inherits Window {
     background: Theme.background;
     default-font-size: Theme.text-size;
 
-    // Also switches the standard widgets, which follow their own palette.
+    // Sets the theme for the app and for the standard widgets, which use their own palette.
     public function force-scheme(dark: bool) {
         Theme.mode = dark ? 2 : 1;
         Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
     }
+
+    // The screen's scale factor. Covers are loaded again when it changes.
+    property <float> pixel-scale: 1px / 1phx;
+    changed pixel-scale => { CoverSizes.changed-size(); }
 
     Shell {
         width: 100%;

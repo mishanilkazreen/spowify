@@ -1,0 +1,57 @@
+//! Works with Spotify URIs and web links.
+
+/// Our own URI for Liked songs, because the Web API has none.
+pub const LIKED: &str = "spotify:collection";
+
+/// Returns the Spotify web page for a URI, or `None` if it has none.
+pub fn web_address(uri: &str) -> Option<String> {
+    if uri == LIKED {
+        return Some("https://open.spotify.com/collection/tracks".into());
+    }
+    let mut parts = uri.strip_prefix("spotify:")?.split(':');
+    let (kind, id) = (parts.next()?, parts.next()?);
+    let known = ["track", "episode", "album", "artist", "playlist", "user"];
+    let safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    let whole = parts.next().is_none() && !id.is_empty() && id.chars().all(safe);
+    (whole && known.contains(&kind)).then(|| format!("https://open.spotify.com/{kind}/{id}"))
+}
+
+/// Checks whether a playing context is Liked songs. The player reports it as
+/// `spotify:user:<id>:collection`.
+pub fn is_liked_songs(context_uri: &str) -> bool {
+    context_uri == LIKED || context_uri.ends_with(":collection")
+}
+
+/// Checks whether a song can be saved. Local files can't.
+pub fn can_be_saved(track_uri: &str) -> bool {
+    track_uri.starts_with("spotify:track:") || track_uri.starts_with("spotify:episode:")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_only_to_known_pages() {
+        assert_eq!(
+            web_address("spotify:track:4aB9").as_deref(),
+            Some("https://open.spotify.com/track/4aB9")
+        );
+        assert!(web_address(LIKED).is_some());
+        for bad in [
+            "spotify:local:a:b:c:1",
+            "spotify:track:",
+            "spotify:track:../x",
+            "spotify:track:a?b",
+            "https://example.com",
+        ] {
+            assert_eq!(web_address(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn knows_liked_songs_by_the_players_name_for_them() {
+        assert!(is_liked_songs("spotify:user:ada:collection"));
+        assert!(!is_liked_songs("spotify:playlist:p1"));
+    }
+}

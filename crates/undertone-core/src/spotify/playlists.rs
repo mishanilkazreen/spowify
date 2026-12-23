@@ -1,4 +1,4 @@
-//! Reading and editing playlists.
+//! Loads and edits playlists.
 
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ const ITEM_KINDS: &[&str] = &["track", "episode"];
 const ITEM_TYPES: &str = "track,episode";
 
 impl SpotifyClient {
-    /// The playlist with its first page of tracks.
+    /// Loads a playlist and its first page of tracks.
     ///
     /// # Errors
     ///
@@ -34,6 +34,7 @@ impl SpotifyClient {
         let public = playlist.public.unwrap_or(false);
         let snapshot_id = playlist.snapshot_id.take().unwrap_or_default();
         self.remember_snapshot(id, Some(snapshot_id.clone()));
+        let song_count = playlist.items.as_ref().and_then(|items| items.total);
         let tracks = playlist
             .items
             .take()
@@ -44,7 +45,7 @@ impl SpotifyClient {
 
         Ok(PlaylistDetail {
             editable: card.editable,
-            card,
+            card: Card { song_count, ..card },
             description,
             owner_name,
             public,
@@ -70,6 +71,26 @@ impl SpotifyClient {
         Ok(views::positioned_page(paging, offset, views::playlist_row))
     }
 
+    /// Checks whether a playlist contains a song. Loads 100 songs at a time until it is found.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a bad id or URI, if Spotify hides the tracks, or if a request fails.
+    pub async fn playlist_contains(&self, id: &str, uri: &str) -> Result<bool> {
+        ids::uri(uri, ITEM_KINDS)?;
+        let mut offset = 0;
+        loop {
+            let page = self.playlist_tracks(id, offset).await?;
+            if page.items.iter().any(|row| row.track.uri == uri) {
+                return Ok(true);
+            }
+            match page.next_offset {
+                Some(next) => offset = next,
+                None => return Ok(false),
+            }
+        }
+    }
+
     /// Creates a private playlist.
     ///
     /// # Errors
@@ -88,6 +109,8 @@ impl SpotifyClient {
             .ok_or_else(|| internal("Spotify sent an unexpected response."))?;
         Ok(Card {
             editable: true,
+            owned: true,
+            song_count: Some(0),
             ..card
         })
     }
@@ -134,8 +157,8 @@ impl SpotifyClient {
         Ok(())
     }
 
-    /// Moves the track at `from` to sit before `insert_before`. Both are
-    /// [`TrackRow`] positions from before the move.
+    /// Moves the track at `from` in front of `insert_before`. Both are [`TrackRow`] positions
+    /// before the move.
     ///
     /// # Errors
     ///
@@ -153,9 +176,9 @@ impl SpotifyClient {
 
     async fn edit_items(&self, id: &str, method: Method, path: &str, body: Value) -> Result<()> {
         let result = self.send(method, path, &[], Some(&body)).await;
-        // A refused edit may mean the snapshot is too old to use again.
+        // A refused edit can mean the playlist version is too old, so forget it.
         let response = result.inspect_err(|_| self.remember_snapshot(id, None))?;
-        // The edit has happened, so an unreadable answer only loses the snapshot.
+        // The edit worked, so an unreadable answer only means the new version is unknown.
         let snapshot: Option<wire::Snapshot> = response.json().await.ok();
         self.remember_snapshot(id, snapshot.and_then(|s| s.snapshot_id));
         Ok(())
@@ -255,12 +278,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn looks_for_a_song_until_it_is_found() {
+        let server = Server::api(|request| {
+            let offset: u32 = request.query("offset").parse().unwrap();
+            let item = json!({"item": {"uri": format!("spotify:track:t{offset}")}});
+            let next = (offset < 2).then_some("more");
+            Reply::json(&json!({"items": [item], "next": next}).to_string())
+        })
+        .await;
+        let client = signed_in(&server);
+
+        assert!(
+            client
+                .playlist_contains("p1", "spotify:track:t1")
+                .await
+                .unwrap()
+        );
+        assert_eq!(server.api_requests().len(), 2);
+        assert!(
+            !client
+                .playlist_contains("p1", "spotify:track:t9")
+                .await
+                .unwrap()
+        );
+        assert_eq!(server.api_requests().len(), 5);
+    }
+
+    #[tokio::test]
     async fn a_new_playlist_is_editable() {
         let server = Server::api(|_| Reply::json(r#"{"id":"p2","name":"New"}"#)).await;
 
         let card = signed_in(&server).create_playlist("New", "").await.unwrap();
 
-        assert!(card.editable);
+        assert!(card.editable && card.owned);
     }
 
     #[tokio::test]

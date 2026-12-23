@@ -1,0 +1,112 @@
+// Shows playlists as cards, in a row on Home or on their own page.
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Cover, Detail, IconButton, Label, Press, TextButton } from "controls.slint";
+import { CardRow, CoverSizes, Nav, Page, Playlists } from "state.slint";
+
+export component PlaylistCard inherits Press {
+    in property <CardRow> card;
+    in property <length> side;
+    label: "Open " + card.name;
+    width: side;
+    height: side + 46px;
+    border-radius: Theme.radius-cover-large;
+    VerticalLayout {
+        alignment: start;
+        spacing: 1px;
+        Cover { side: root.side; large: true; source: card.cover; }
+        Rectangle { height: 5px; }
+        Label { text: card.name; font-weight: Theme.strong; color: card.playing ? Theme.accent-text : Theme.text; }
+        Detail { text: card.detail; }
+    }
+}
+
+// Calculates how many cards fit in a row and how wide they are.
+component Fitting {
+    in property <length> space;
+    out property <int> columns: max(1, floor((space + Theme.gap-medium) / (Theme.card-min + Theme.gap-medium)));
+    out property <length> side: floor((space - (columns - 1) * Theme.gap-medium) / columns / 1px) * 1px;
+    changed side => {
+        CoverSizes.card = side;
+        CoverSizes.changed-size();
+    }
+    init => {
+        CoverSizes.card = side;
+        CoverSizes.changed-size();
+    }
+}
+
+export component PlaylistShelf inherits VerticalLayout {
+    property <int> first;
+    spacing: 6px;
+
+    HorizontalLayout {
+        height: 36px;
+        cross-axis-alignment: center;
+        fit := Fitting { space: root.width; width: 0px; height: 0px; }
+        Label {
+            text: "Your playlists";
+            font-size: Theme.text-heading;
+            font-weight: Theme.bold;
+            horizontal-stretch: 1;
+            accessible-role: text;
+        }
+        TextButton { text: "Show all"; label: "Show all playlists"; clicked => { Nav.open(Page.playlists); } }
+        IconButton {
+            icon: Icons.left;
+            label: "Earlier playlists";
+            enabled: root.first > 0;
+            clicked => { root.first = max(0, root.first - fit.columns); }
+        }
+        IconButton {
+            icon: Icons.right;
+            label: "More playlists";
+            enabled: root.first + fit.columns < Playlists.rows.length;
+            clicked => {
+                root.first = root.first + fit.columns;
+                if (root.first + 2 * fit.columns > Playlists.rows.length) { Playlists.need-more(); }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.gap-medium;
+        alignment: start;
+        for i in min(fit.columns, max(0, Playlists.rows.length - root.first)): PlaylistCard {
+            card: Playlists.rows[root.first + i];
+            side: fit.side;
+            clicked => { Playlists.open(root.first + i); }
+        }
+    }
+}
+
+export component PlaylistsPage inherits VerticalLayout {
+    padding-left: Theme.gap-large;
+    padding-top: Theme.gap-large;
+    spacing: Theme.gap-medium;
+
+    Label { text: "Your playlists"; font-size: Theme.text-title; font-weight: Theme.bold; }
+    Rectangle {
+        fit := Fitting { space: root.width - 2 * Theme.gap-large; width: 0px; height: 0px; }
+        ListView {
+            accessible-role: list;
+            accessible-label: "Your playlists";
+            changed content-y => { self.check-end(); }
+            function check-end() {
+                if (-self.content-y + 2 * self.visible-height > self.content-height) { Playlists.need-more(); }
+            }
+            init => { self.check-end(); }
+            for line in ceil(Playlists.rows.length / fit.columns): HorizontalLayout {
+                height: fit.side + 46px + Theme.gap-large;
+                padding-bottom: Theme.gap-large;
+                spacing: Theme.gap-medium;
+                alignment: start;
+                for i in min(fit.columns, Playlists.rows.length - line * fit.columns): PlaylistCard {
+                    card: Playlists.rows[line * fit.columns + i];
+                    side: fit.side;
+                    clicked => { Playlists.open(line * fit.columns + i); }
+                }
+            }
+        }
+    }
+}
