@@ -36,6 +36,7 @@ tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 keyring = "4.2.0"
 dotenvy = "0.15.7"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+tauri-plugin-single-instance = "2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
