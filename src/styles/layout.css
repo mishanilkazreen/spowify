@@ -587,13 +587,16 @@ ol {
 
 /* Covers */
 .cover {
+  position: relative;
   display: grid;
   place-items: center;
   flex: none;
 }
 
+/* Out of the flow, so a tall or wide cover can't stretch its square. */
 .cover img {
-  display: block;
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
