@@ -1,13 +1,13 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { attempt } from "../lib/actions";
 import { call } from "../lib/api";
-import type { Card, Page } from "../lib/contract";
+import type { Card, Page, PlaylistDetail } from "../lib/contract";
 import { useResource } from "../hooks/useResource";
 import { loadMore, mutate, release } from "../stores/cache";
 import { closeDialog, openDialog, useOverlays } from "../stores/overlays";
 import { openRoute, useTabs } from "../stores/tabs";
 import { Dialog } from "./Dialog";
-import { EndSentinel } from "./EndSentinel";
+import { PagingTail } from "./PagingTail";
 import { Empty, Resource } from "./States";
 import { fetchPlaylists, playlistPages } from "../lib/pages";
 
@@ -34,25 +34,27 @@ function AddToPlaylist({ uris }: { uris: string[] }) {
       </button>
       <div className="dialog-list">
         <Resource {...playlists}>
-          {(page) =>
-            page.items.length === 0 ? (
-              <Empty title="You have no playlists yet" />
-            ) : (
+          {(page) => {
+            const editable = page.items.filter((card) => card.editable);
+            return (
               <>
-                {page.items.map((card) => (
+                {editable.length === 0 && page.nextOffset == null && (
+                  <Empty title="You have no playlists you can add to" />
+                )}
+                {editable.map((card) => (
                   <button type="button" key={card.id} title={card.name} onClick={() => add(card)}>
                     {card.name}
                   </button>
                 ))}
-                {page.nextOffset != null && (
-                  <EndSentinel
-                    key={page.nextOffset}
-                    onReach={() => loadMore("playlists", playlistPages)}
-                  />
-                )}
+                <PagingTail
+                  nextOffset={page.nextOffset}
+                  loading={playlists.loadingMore}
+                  error={playlists.moreError}
+                  onMore={() => loadMore("playlists", playlistPages)}
+                />
               </>
-            )
-          }
+            );
+          }}
         </Resource>
       </div>
     </Dialog>
@@ -70,23 +72,35 @@ function PlaylistForm({ playlist, description = "", uris }: FormProps) {
   const [name, setName] = useState(playlist?.name ?? "");
   const [about, setAbout] = useState(description);
   const [busy, setBusy] = useState(false);
+  // Kept so that a retry after a failed add doesn't create a second playlist.
+  const created = useRef<Card>(null);
+  const [retrying, setRetrying] = useState(false);
 
   const save = async () => {
     const values = { name: name.trim(), description: about.trim() };
     if (playlist) {
       await call("update_playlist", { id: playlist.id, ...values });
-      release(`playlist:${playlist.id}`);
+      const renamed = (card: Card) =>
+        card.id === playlist.id ? { ...card, name: values.name } : card;
       useTabs.getState().rename(`playlist:${playlist.id}`, values.name);
-      mutate<Page<Card>>("playlists", (page) => ({
-        ...page,
-        items: page.items.map((card) =>
-          card.id === playlist.id ? { ...card, name: values.name } : card,
-        ),
+      mutate<PlaylistDetail>(`playlist:${playlist.id}`, (detail) => ({
+        ...detail,
+        card: renamed(detail.card),
+        description: values.description,
       }));
+      mutate<Page<Card>>("playlists", (page) => ({ ...page, items: page.items.map(renamed) }));
     } else {
-      const card = await call("create_playlist", values);
-      if (uris) await call("add_to_playlist", { id: card.id, uris });
-      release("playlists");
+      if (!created.current) {
+        created.current = await call("create_playlist", values);
+        release("playlists");
+      }
+      const card = created.current;
+      if (uris) {
+        await call("add_to_playlist", { id: card.id, uris }).catch((error) => {
+          setRetrying(true);
+          throw error;
+        });
+      }
       openRoute({ kind: "playlist", id: card.id, title: card.name });
     }
   };
@@ -103,14 +117,26 @@ function PlaylistForm({ playlist, description = "", uris }: FormProps) {
       <form onSubmit={submit}>
         <label>
           Name
-          <input value={name} onChange={(e) => setName(e.target.value)} required maxLength={100} />
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            disabled={retrying}
+            required
+            maxLength={100}
+          />
         </label>
         <label>
           Description
-          <textarea value={about} onChange={(e) => setAbout(e.target.value)} maxLength={300} />
+          <textarea
+            value={about}
+            onChange={(e) => setAbout(e.target.value)}
+            disabled={retrying}
+            maxLength={300}
+          />
         </label>
+        {retrying && <p role="alert">The playlist was created, but the track wasn't added.</p>}
         <button type="submit" className="button primary" disabled={busy || !name.trim()}>
-          {playlist ? "Save changes" : "Create playlist"}
+          {playlist ? "Save changes" : retrying ? "Try adding again" : "Create playlist"}
         </button>
       </form>
     </Dialog>

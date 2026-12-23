@@ -39,12 +39,12 @@ function View({ route }: { route: Route }) {
   const ref = useRef<HTMLDivElement>(null);
 
   useGSAP(() => {
+    // A slide only, because the view holds cover art. Its headings fade in from CSS.
     gsap.from(ref.current, {
       x: 24 * useTabs.getState().direction,
-      opacity: 0,
       duration: seconds(duration.base),
       ease: "power2.out",
-      clearProps: "transform,opacity",
+      clearProps: "transform",
     });
   });
 

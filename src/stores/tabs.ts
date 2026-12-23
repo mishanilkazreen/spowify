@@ -38,6 +38,19 @@ function visit(s: TabsState, route: Route) {
   return { ...show(s, route), history, cursor: history.length - 1 };
 }
 
+// Drops a closed tab from history, merging the repeats that leaves side by side.
+function forget(history: Route[], cursor: number, closed: string) {
+  const kept: Route[] = [];
+  let position = 0;
+  history.forEach((route, i) => {
+    const key = routeKey(route);
+    const last = kept[kept.length - 1];
+    if (key !== closed && (!last || routeKey(last) !== key)) kept.push(route);
+    if (i <= cursor) position = Math.max(0, kept.length - 1);
+  });
+  return { history: kept, cursor: position };
+}
+
 const initial = {
   tabs: [home, { kind: "search" }] as Route[],
   activeKey: "home",
@@ -58,11 +71,7 @@ export const useTabs = create<TabsState>()((set, get) => ({
     const rest = tabs.filter((_, i) => i !== index);
     set({ tabs: rest });
     if (key === activeKey) get().open(rest[Math.min(index, rest.length - 1)]);
-    set((s) => {
-      const history = s.history.filter((route) => routeKey(route) !== key);
-      const cursor = history.map(routeKey).lastIndexOf(s.activeKey);
-      return { history, cursor };
-    });
+    set((s) => forget(s.history, s.cursor, key));
     release(key);
     forgetScroll(key);
   },

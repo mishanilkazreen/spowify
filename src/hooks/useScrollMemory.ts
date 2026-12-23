@@ -6,6 +6,10 @@ export function forgetScroll(key: string) {
   positions.delete(key);
 }
 
+export function clearScroll() {
+  positions.clear();
+}
+
 export function useScrollMemory(key: string | undefined, ref: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const element = ref.current;

@@ -1,8 +1,8 @@
-import type { Card, Page } from "../lib/contract";
+import type { AppError, Card, Page } from "../lib/contract";
 import { loadMore, type PageLens } from "../stores/cache";
 import { CardGrid } from "./Cards";
-import { EndSentinel } from "./EndSentinel";
-import { Empty, ErrorState, Loading } from "./States";
+import { PagingTail } from "./PagingTail";
+import { Empty } from "./States";
 
 interface Props<D> {
   cacheKey: string;
@@ -10,21 +10,22 @@ interface Props<D> {
   lens: PageLens<D, Card>;
   empty: string;
   loadingMore?: boolean;
-  moreError?: Parameters<typeof ErrorState>[0]["error"];
+  moreError?: AppError;
 }
 
 export function PagedCards<D>(props: Props<D>) {
   const { cacheKey, page, lens, empty, loadingMore, moreError } = props;
   const more = () => loadMore(cacheKey, lens);
-  if (page.items.length === 0) return <Empty title={empty} />;
+  if (page.items.length === 0 && page.nextOffset == null) return <Empty title={empty} />;
   return (
     <>
       <CardGrid cards={page.items} />
-      {moreError && <ErrorState error={moreError} retry={more} />}
-      {loadingMore && <Loading rows={2} />}
-      {page.nextOffset != null && !moreError && (
-        <EndSentinel key={page.nextOffset} onReach={more} />
-      )}
+      <PagingTail
+        nextOffset={page.nextOffset}
+        loading={loadingMore}
+        error={moreError}
+        onMore={more}
+      />
     </>
   );
 }

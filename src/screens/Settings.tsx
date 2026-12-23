@@ -4,8 +4,7 @@ import { useResource } from "../hooks/useResource";
 import { attempt } from "../lib/actions";
 import { call } from "../lib/api";
 import type { Profile } from "../lib/contract";
-import { clearCache } from "../stores/cache";
-import { refreshSetup, signOut } from "../stores/setup";
+import { resetSession, signOut } from "../stores/setup";
 import { openRoute } from "../stores/tabs";
 import { useUi } from "../stores/ui";
 import { ClientIdForm, SoloistKeyForm } from "./setup/forms";
@@ -23,12 +22,6 @@ export default function Settings() {
   const [editing, setEditing] = useState<"clientId" | "key" | null>(null);
 
   const toggle = (name: "clientId" | "key") => setEditing(editing === name ? null : name);
-  const clientIdSaved = async () => {
-    clearCache();
-    setEditing(null);
-    await refreshSetup();
-  };
-
   return (
     <ScrollPage memoryKey="settings">
       <h1>Settings</h1>
@@ -48,7 +41,7 @@ export default function Settings() {
             Change Client ID
           </button>
         </div>
-        {editing === "clientId" && <ClientIdForm onSaved={clientIdSaved} />}
+        {editing === "clientId" && <ClientIdForm onSaved={resetSession} />}
       </section>
 
       <section className="setting">

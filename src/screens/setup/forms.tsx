@@ -10,8 +10,8 @@ export function ClientIdForm({ onSaved }: { onSaved?: () => void }) {
     event.preventDefault();
     const saved = await attempt(call("save_client_id", { clientId: clientId.trim() }));
     if (!saved) return;
-    await refreshSetup();
     onSaved?.();
+    await refreshSetup();
   };
 
   return (

@@ -12,7 +12,9 @@ export function VolumeControl() {
   const slider = useRef<SliderHandle>(null);
   const sentAt = useRef(0);
 
-  useEffect(() => slider.current?.show(volume / 100), [volume]);
+  useEffect(() => {
+    slider.current?.show(volume / 100);
+  }, [volume]);
 
   const send = (fraction: number) => {
     sentAt.current = Date.now();

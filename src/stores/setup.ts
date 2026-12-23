@@ -2,7 +2,10 @@ import { create } from "zustand";
 import { call, on } from "../lib/api";
 import type { AppError, SetupStatus } from "../lib/contract";
 import { toAppError } from "../lib/errors";
+import { clearScroll } from "../hooks/useScrollMemory";
 import { clearCache } from "./cache";
+import { useOverlays } from "./overlays";
+import { usePlayer } from "./player";
 import { useSaved } from "./saved";
 import { resetTabs } from "./tabs";
 import { useUi } from "./ui";
@@ -30,12 +33,20 @@ export function watchSetup(): () => void {
   return () => stop.then((unlisten) => unlisten());
 }
 
-export async function signOut() {
-  await call("sign_out");
+/** Forgets everything that belongs to the current account or Client ID. */
+export function resetSession() {
   resetTabs();
   clearCache();
+  clearScroll();
   useUi.setState({ searchQuery: "", panel: null, drawerOpen: false });
+  useOverlays.setState({ menu: null, dialog: null });
+  usePlayer.setState({ player: null, queue: null });
   useSaved.setState({ saved: {} });
   useSetup.setState({ skipped: false });
+}
+
+export async function signOut() {
+  await call("sign_out");
+  resetSession();
   await refreshSetup();
 }

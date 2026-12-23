@@ -40,7 +40,9 @@ export function TrackTable({ label, tracks, source, columns, virtual, moreError,
   const id = useId();
   const scroller = useRef<HTMLDivElement>(null);
   const dropLine = useRef<HTMLDivElement>(null);
-  const [selected, setSelected] = useState(0);
+  const [chosen, setSelected] = useState(0);
+  // Rows can disappear from under the selection.
+  const selected = Math.max(0, Math.min(chosen, tracks.length - 1));
   const currentUri = usePlayer((s) => s.player?.track?.uri);
   const album = columns?.album ?? true;
   const added = columns?.added ?? false;
@@ -75,6 +77,7 @@ export function TrackTable({ label, tracks, source, columns, virtual, moreError,
   const menuAt = useCallback((index: number, x: number, y: number) => {
     const { tracks, source, editing } = latest.current;
     const track = tracks[index];
+    const copies = tracks.filter((other) => other.uri === track.uri).length;
     const extra = editing
       ? [
           { label: "Move up", disabled: index === 0, onSelect: () => editing.move(index, index - 1) },
@@ -83,7 +86,13 @@ export function TrackTable({ label, tracks, source, columns, virtual, moreError,
             disabled: index === tracks.length - 1,
             onSelect: () => editing.move(index, index + 2),
           },
-          { label: "Remove from this playlist", onSelect: () => editing.remove(track.uri) },
+          {
+            label:
+              copies > 1
+                ? `Remove all ${copies} copies from this playlist`
+                : "Remove from this playlist",
+            onSelect: () => editing.remove(track.uri),
+          },
         ]
       : [];
     openTrackMenu({ track, tracks, index, source, x, y, extra });
@@ -122,7 +131,7 @@ export function TrackTable({ label, tracks, source, columns, virtual, moreError,
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.target !== event.currentTarget) return;
-    const index = Math.min(selected, tracks.length - 1);
+    const index = selected;
     const steps: Record<string, number> = {
       ArrowUp: index - 1,
       ArrowDown: index + 1,

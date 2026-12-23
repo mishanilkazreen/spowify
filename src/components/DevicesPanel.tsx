@@ -1,22 +1,28 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { attempt } from "../lib/actions";
 import { call } from "../lib/api";
 import type { AppError, Device } from "../lib/contract";
-import { toAppError } from "../lib/errors";
+import { errorText, toAppError } from "../lib/errors";
+import { useToasts } from "../stores/toasts";
 import { Empty, Resource } from "./States";
 
 export function DevicesPanel() {
   const [devices, setDevices] = useState<Device[]>();
   const [error, setError] = useState<AppError>();
+  const loaded = useRef(false);
 
   const refresh = useCallback(
     () =>
       call("get_devices").then(
         (list) => {
+          loaded.current = true;
           setDevices(list);
           setError(undefined);
         },
-        (reason) => setError(toAppError(reason)),
+        (reason) => {
+          if (loaded.current) useToasts.getState().push(errorText(reason), "error");
+          else setError(toAppError(reason));
+        },
       ),
     [],
   );

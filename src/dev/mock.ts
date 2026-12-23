@@ -42,13 +42,25 @@ function track(i: number): Track {
   };
 }
 
-const row = (i: number): TrackRow => ({ ...track(i), addedAt: new Date(2026, 10, 28 - (i % 27)).toISOString() });
+const row = (i: number): TrackRow => ({
+  ...track(i),
+  addedAt: new Date(2026, 10, 28 - (i % 27)).toISOString(),
+  position: i,
+});
+
+// Every fifth raw position is a skipped entry, and the fourth row repeats the first.
+const playlistRow = (i: number): TrackRow => ({
+  ...row(i === 3 ? 0 : i),
+  position: i + Math.floor(i / 5),
+});
 
 function card(kind: Card["kind"], i: number): Card {
   const prefix = { album: "a", artist: "r", playlist: "p" }[kind];
   const name = kind === "artist" ? pick(artistNames, i) : title(i + (kind === "album" ? 40 : 80));
   const subtitle = kind === "artist" ? "Artist" : kind === "album" ? pick(artistNames, i) : "Playlist";
-  return { kind, id: `${prefix}${i}`, uri: `spotify:${kind}:${prefix}${i}`, name, subtitle, imageUrl: art(i + 1) };
+  const editable = kind === "playlist" && i % 3 !== 2;
+  const uri = `spotify:${kind}:${prefix}${i}`;
+  return { kind, id: `${prefix}${i}`, uri, name, subtitle, imageUrl: art(i + 1), editable };
 }
 
 const range = <T>(count: number, make: (i: number) => T, from = 0) =>
@@ -145,9 +157,9 @@ export function installMock() {
     get_album_tracks: ({ offset }) => page(track, offset, 11),
     get_artist: ({ id }) => ({
       card: { ...card("artist", Number(id.slice(1))), id },
-      albums: page((i) => card("album", i), 0, 7),
+      albums: page((i) => card("album", i), 0, 30, 12),
     }),
-    get_artist_albums: ({ offset }) => page((i) => card("album", i), offset, 7),
+    get_artist_albums: ({ offset }) => page((i) => card("album", i), offset, 30, 12),
     get_playlist: ({ id }) => {
       const index = Number(id.slice(1));
       return {
@@ -157,10 +169,10 @@ export function installMock() {
         editable: index % 3 !== 2,
         public: false,
         snapshotId: "s1",
-        tracks: index === 2 ? null : page(row, 0, 320),
+        tracks: index === 2 ? null : page(playlistRow, 0, 320),
       };
     },
-    get_playlist_tracks: ({ offset }) => page(row, offset, 320),
+    get_playlist_tracks: ({ offset }) => page(playlistRow, offset, 320),
     check_saved: ({ uris }) => uris.map((uri) => uri.endsWith("1")),
     set_saved: () => {},
     create_playlist: () => card("playlist", 30),
@@ -191,9 +203,28 @@ export function installMock() {
     transfer_playback: () => {},
   };
 
+  // Switches, as comma-separated command names: ?fail= rejects, ?limit= rate limits for 5s,
+  // ?slow= delays by two seconds. window.mockSwitches changes them while running.
+  const params = new URLSearchParams(location.search);
+  const listed = (name: string) => new Set(params.get(name)?.split(",") ?? []);
+  const switches = { fail: listed("fail"), limit: listed("limit"), slow: listed("slow") };
+  const calls: [string, unknown][] = [];
+  const limitedUntil = new Map<string, number>();
+  Object.assign(window, { mockSwitches: switches, mockCalls: calls });
+
   mockIPC(
-    (command, args) => {
+    async (command, args) => {
       if (command.startsWith("plugin:")) return;
+      calls.push([command, args]);
+      if (switches.slow.has(command)) await new Promise((done) => setTimeout(done, 2000));
+      if (switches.limit.delete(command)) limitedUntil.set(command, Date.now() + 5000);
+      const wait = (limitedUntil.get(command) ?? 0) - Date.now();
+      if (wait > 0) {
+        throw { kind: "rateLimited", message: "", retryAfterSecs: Math.ceil(wait / 1000) };
+      }
+      if (switches.fail.has(command)) {
+        throw { kind: "network", message: `The mock refused ${command}.` };
+      }
       const handler = handlers[command as keyof Commands] as (args: unknown) => unknown;
       return handler(args);
     },

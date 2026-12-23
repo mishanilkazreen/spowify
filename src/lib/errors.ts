@@ -13,9 +13,11 @@ const messages: Record<ErrorKind, string> = {
 };
 
 export function toAppError(error: unknown): AppError {
-  return isAppError(error) ? error : { kind: "internal", message: String(error) };
+  return isAppError(error) ? error : { kind: "internal", message: "" };
 }
 
 export function errorText(error: unknown): string {
-  return messages[toAppError(error).kind] ?? messages.internal;
+  const { kind, message } = toAppError(error);
+  // Rust writes its messages for users.
+  return message || (messages[kind] ?? messages.internal);
 }

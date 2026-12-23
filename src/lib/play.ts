@@ -9,12 +9,10 @@ export function playRequest(source: PlaySource, tracks: Track[], index: number):
   if (source.type === "context") {
     return { type: "context", uri: source.uri, offsetUri: chosen.uri };
   }
-  const playable = tracks.filter((track) => track.playable);
-  const position = Math.max(0, playable.indexOf(chosen));
-  const start = Math.max(0, Math.min(position - URI_LIMIT / 2, playable.length - URI_LIMIT));
-  return {
-    type: "tracks",
-    uris: playable.slice(start, start + URI_LIMIT).map((track) => track.uri),
-    startIndex: position - start,
-  };
+  const uris = tracks
+    .slice(index)
+    .filter((track) => track.playable)
+    .slice(0, URI_LIMIT)
+    .map((track) => track.uri);
+  return { type: "tracks", uris, startIndex: 0 };
 }

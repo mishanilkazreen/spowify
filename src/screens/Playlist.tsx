@@ -4,46 +4,30 @@ import { Icon } from "../components/icons";
 import { Empty, Resource } from "../components/States";
 import { TrackTable, type Editing } from "../components/TrackTable";
 import { useResource } from "../hooks/useResource";
-import { attempt } from "../lib/actions";
 import { call } from "../lib/api";
-import type { PlaylistDetail, TrackRow } from "../lib/contract";
-import { load, loadMore, mutate } from "../stores/cache";
+import type { PlaylistDetail } from "../lib/contract";
+import { loadMore } from "../stores/cache";
 import { openDialog } from "../stores/overlays";
+import { editsSettled, moveTrack, removeTrack } from "../stores/playlistEdits";
 
 export default function Playlist({ id }: { id: string }) {
   const key = `playlist:${id}`;
   const fetcher = useCallback(() => call("get_playlist", { id }), [id]);
   const playlist = useResource<PlaylistDetail>(key, fetcher);
 
-  const more = () =>
-    loadMore(key, {
+  const more = async () => {
+    // Offsets are only right once Spotify has caught up with the edits.
+    await editsSettled(key);
+    await loadMore(key, {
       get: (detail: PlaylistDetail) => detail.tracks,
       set: (detail, tracks) => ({ ...detail, tracks }),
       fetch: (offset) => call("get_playlist_tracks", { id, offset }),
     });
-
-  const edit = (change: (items: TrackRow[]) => TrackRow[]) =>
-    mutate<PlaylistDetail>(key, (detail) =>
-      detail.tracks
-        ? { ...detail, tracks: { ...detail.tracks, items: change(detail.tracks.items) } }
-        : detail,
-    );
+  };
 
   const editing: Editing = {
-    move: async (from, insertBefore) => {
-      edit((items) => {
-        const next = [...items];
-        const [moved] = next.splice(from, 1);
-        next.splice(insertBefore > from ? insertBefore - 1 : insertBefore, 0, moved);
-        return next;
-      });
-      const ok = await attempt(call("move_playlist_track", { id, from, insertBefore }));
-      if (!ok) load(key, fetcher);
-    },
-    remove: async (uri) => {
-      await attempt(call("remove_from_playlist", { id, uris: [uri] }), "Removed from playlist");
-      load(key, fetcher);
-    },
+    move: (from, insertBefore) => moveTrack(id, from, insertBefore),
+    remove: (uri) => removeTrack(id, uri),
   };
 
   return (

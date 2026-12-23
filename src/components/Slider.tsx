@@ -1,8 +1,8 @@
 import { useImperativeHandle, useRef, type KeyboardEvent, type PointerEvent, type Ref } from "react";
 
 export interface SliderHandle {
-  // Ignored while the user is dragging.
-  show: (fraction: number) => void;
+  // Ignored, returning false, while the user is dragging.
+  show: (fraction: number) => boolean;
 }
 
 interface Props {
@@ -36,7 +36,9 @@ export function Slider(props: Props) {
 
   useImperativeHandle(ref, () => ({
     show: (fraction) => {
-      if (!dragging.current) paint(clamp(fraction));
+      if (dragging.current) return false;
+      paint(clamp(fraction));
+      return true;
     },
   }));
 

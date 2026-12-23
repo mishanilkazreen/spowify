@@ -23,8 +23,9 @@ export function SeekBar() {
       if (Date.now() < heldUntil.current) return;
       const position = player ? positionNow(player) : 0;
       const total = player?.track?.durationMs ?? 0;
-      slider.current?.show(total ? position / total : 0);
-      elapsed.current!.textContent = clock(position);
+      if (slider.current?.show(total ? position / total : 0)) {
+        elapsed.current!.textContent = clock(position);
+      }
     };
     const sync = () => {
       draw();

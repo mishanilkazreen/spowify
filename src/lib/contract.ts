@@ -23,6 +23,8 @@ export interface Track {
 
 export interface TrackRow extends Track {
   addedAt: string | null;
+  // Index in Spotify's own list. Skipped entries leave gaps, so edits use this.
+  position: number;
 }
 
 export interface Card {
@@ -32,6 +34,8 @@ export interface Card {
   name: string;
   subtitle: string;
   imageUrl: string | null;
+  // True for playlists the user can add tracks to.
+  editable: boolean;
 }
 
 export interface Page<T> {
@@ -191,7 +195,7 @@ export interface Commands {
   add_to_playlist: { args: { id: string; uris: string[] }; result: void };
   remove_from_playlist: { args: { id: string; uris: string[] }; result: void };
   move_playlist_track: {
-    // insertBefore is an index in the list as it was before the move.
+    // Both are TrackRow positions, as they were before the move.
     args: { id: string; from: number; insertBefore: number };
     result: void;
   };

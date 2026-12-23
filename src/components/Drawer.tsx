@@ -8,9 +8,9 @@ import { loadMore } from "../stores/cache";
 import { openDialog } from "../stores/overlays";
 import { openRoute } from "../stores/tabs";
 import { useUi } from "../stores/ui";
-import { EndSentinel } from "./EndSentinel";
 import { Icon, type IconName } from "./icons";
 import { IconButton } from "./IconButton";
+import { PagingTail } from "./PagingTail";
 import { Resource } from "./States";
 
 const sections: [IconName, string, Route["kind"] & ("liked" | "albums" | "artists" | "playlists")][] =
@@ -66,12 +66,12 @@ function DrawerBody() {
                   </li>
                 ))}
               </ul>
-              {page.nextOffset != null && (
-                <EndSentinel
-                  key={page.nextOffset}
-                  onReach={() => loadMore("playlists", playlistPages)}
-                />
-              )}
+              <PagingTail
+                nextOffset={page.nextOffset}
+                loading={playlists.loadingMore}
+                error={playlists.moreError}
+                onMore={() => loadMore("playlists", playlistPages)}
+              />
             </>
           )}
         </Resource>
