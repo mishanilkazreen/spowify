@@ -102,18 +102,30 @@ component ProfileButton inherits Press {
 }
 
 // Closes, minimises or maximises the window.
-component WindowButton inherits Press {
+component WindowButton inherits Rectangle {
+    in property <string> label;
     in property <image> icon;
     in property <bool> closes;
+    // The strip along the window's edge that resizes it. The button doesn't react there.
+    property <length> edge: Frame.maximized ? 0px : Theme.resize-width;
+    callback clicked();
     width: 44px;
     height: Theme.top-height;
-    background: !root.hovered ? transparent : closes ? Theme.close : Theme.selected;
+    background: !press.hovered ? transparent : closes ? Theme.close : Theme.selected;
+    press := Press {
+        x: 0px;
+        y: root.edge;
+        width: root.width - (root.closes ? root.edge : 0px);
+        height: root.height - root.edge;
+        label: root.label;
+        clicked => { root.clicked(); }
+    }
     Icon {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         source: root.icon;
         size: Theme.icon-small;
-        tone: root.hovered && root.closes ? white : Theme.text;
+        tone: press.hovered && root.closes ? white : Theme.text;
     }
 }
 

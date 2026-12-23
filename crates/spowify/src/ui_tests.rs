@@ -1596,6 +1596,38 @@ fn the_top_bar_works_as_a_title_bar() {
 }
 
 #[test]
+fn the_close_button_leaves_room_to_resize_the_window() {
+    let app = harness();
+    let window = app.window.window();
+    let asked = Rc::new(std::cell::Cell::new(0));
+    let seen = Rc::clone(&asked);
+    window.on_close_requested(move || {
+        seen.set(seen.get() + 1);
+        slint::CloseRequestResponse::KeepWindowShown
+    });
+    let width = window.size().to_logical(window.scale_factor()).width;
+    let click = |x, y| {
+        let position = LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        asked.get()
+    };
+
+    assert_eq!(click(width - 2.0, 28.0), 0, "right edge");
+    assert_eq!(click(width - 20.0, 2.0), 0, "top edge");
+    assert_eq!(click(width - 8.0, 8.0), 1, "just inside");
+
+    app.click(&app.element("Maximise"));
+    let width = window.size().to_logical(window.scale_factor()).width;
+    assert_eq!(
+        click(width - 1.0, 1.0),
+        2,
+        "the corner of a maximised window"
+    );
+}
+
+#[test]
 fn now_playing_shows_the_artists_and_their_other_albums() {
     let app = harness();
     app.sign_in();
