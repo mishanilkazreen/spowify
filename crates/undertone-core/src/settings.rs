@@ -1,4 +1,4 @@
-//! Preferences kept in a plain file. Tokens and keys never go here.
+//! Loads and saves settings in a plain file. Never store tokens or keys here.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,8 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Missing or unreadable settings count as empty, so the app can always start.
+    /// Loads the settings. Uses empty ones if the file is missing or damaged, so that the app can
+    /// always start.
     pub fn load(path: &Path) -> Self {
         match std::fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
@@ -43,14 +44,14 @@ fn write(settings: &Settings, path: &Path) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    // Writing beside the file and renaming keeps the old one intact if this fails.
+    // Write to a second file and rename it, so that the old settings survive a failure.
     let mut partial = PathBuf::from(path);
     partial.set_extension("tmp");
     std::fs::write(&partial, serde_json::to_vec_pretty(settings)?)?;
     std::fs::rename(partial, path)
 }
 
-/// Telling two computers apart in Spotify's device list needs a distinct name.
+/// Creates a unique device name, so that two computers can be told apart in Spotify.
 pub fn new_device_name() -> String {
     format!("Undertone ({:04x})", rand::random::<u16>())
 }

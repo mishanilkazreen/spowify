@@ -1,5 +1,5 @@
-//! Reads `.env` in development builds. Values stay out of the process
-//! environment, because child processes would inherit the keys.
+//! Reads `.env` in development builds. Values aren't added to the environment, because child
+//! processes would inherit the keys.
 
 use std::path::PathBuf;
 

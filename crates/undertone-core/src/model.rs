@@ -51,7 +51,7 @@ pub struct PlayerState {
     pub track: Option<Track>,
     pub context_uri: Option<String>,
     pub position_ms: u64,
-    /// Unix time in ms when `position_ms` was true.
+    /// Unix time in ms when `position_ms` was measured.
     pub position_at: u64,
     pub volume: u8,
     pub shuffle: bool,

@@ -1,4 +1,4 @@
-//! Authorized requests to the Web API, with retries and rate limiting.
+//! Sends requests to the Web API and handles retries and rate limits.
 
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use crate::error::{AppError, ErrorKind, Result};
 
 use super::{SpotifyClient, internal, invalid, lock};
 
-/// The longest wait worth sitting through before retrying a read.
+/// The longest delay to wait for before retrying a read.
 const SHORT_WAIT: Duration = Duration::from_secs(5);
 const MAX_WAIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const DEFAULT_WAIT: Duration = Duration::from_secs(5);
@@ -40,7 +40,8 @@ impl SpotifyClient {
         read_json(response).await
     }
 
-    /// Sends one request. Only reads are repeated after a failure that may have had an effect.
+    /// Sends a request. Only reads are retried after an unclear failure, so that a change isn't
+    /// made twice.
     pub(super) async fn send(
         &self,
         method: Method,
@@ -65,7 +66,7 @@ impl SpotifyClient {
             request = match body {
                 Some(body) => request.json(body),
                 None if safe => request,
-                // Spotify refuses a write that doesn't state its length.
+                // Spotify rejects writes without a content length.
                 None => request.header(CONTENT_LENGTH, 0),
             };
             let response = request.send().await.map_err(|_| unreachable())?;
@@ -164,7 +165,7 @@ mod tests {
 
     const TOKEN: &str = r#"{"access_token":"fresh","expires_in":3600}"#;
 
-    /// Answers token requests, then gives `replies` in order, repeating the last.
+    /// Answers token requests, then returns `replies` in order. The last one is repeated.
     async fn server(replies: Vec<Reply>) -> Server {
         let next = std::sync::atomic::AtomicUsize::new(0);
         Server::start(move |request| {

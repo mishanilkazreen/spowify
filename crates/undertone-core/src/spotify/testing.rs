@@ -1,4 +1,4 @@
-//! A local stand-in for Spotify's servers.
+//! A fake Spotify server for tests.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -88,7 +88,7 @@ impl Server {
         Self { url, seen }
     }
 
-    /// Like `start`, but hands out access tokens itself.
+    /// Starts a server that also answers token requests.
     pub(super) async fn api(handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
         Self::start(move |request| {
             if request.path == "/api/token" {
@@ -158,7 +158,7 @@ async fn answer(
     let _ = stream.write_all(response.as_bytes()).await;
 }
 
-/// `None` until the headers and the whole body have arrived.
+/// Reads a request. Returns `None` until all of it has arrived.
 fn parse(received: &[u8]) -> Option<Request> {
     let text = std::str::from_utf8(received).ok()?;
     let (head, body) = text.split_once("\r\n\r\n")?;

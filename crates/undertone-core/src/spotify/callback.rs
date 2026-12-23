@@ -1,4 +1,4 @@
-//! The loopback listener Spotify redirects to after consent.
+//! The local server that Spotify redirects to after sign-in.
 
 use std::time::Duration;
 
@@ -42,7 +42,7 @@ impl CallbackListener {
         Ok(format!("http://127.0.0.1:{}{PATH}", address.port()))
     }
 
-    /// Consumes the listener, so the port is free once this returns.
+    /// Waits for the sign-in code. Takes `self`, so that the port is free afterwards.
     pub(super) async fn wait_for_code(self, state: &str, timeout: Duration) -> Result<String> {
         tokio::time::timeout(timeout, self.accept_until_answered(state))
             .await
@@ -50,7 +50,7 @@ impl CallbackListener {
     }
 
     async fn accept_until_answered(&self, state: &str) -> Result<String> {
-        // Browsers open spare connections that send nothing, so none may block the others.
+        // Browsers open extra connections that send nothing, so handle them all at the same time.
         let mut connections = FuturesUnordered::new();
         loop {
             tokio::select! {
@@ -83,7 +83,7 @@ async fn serve(mut stream: TcpStream, state: &str) -> Callback {
          Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{message}",
         message.len()
     );
-    // The answer is already known, so a browser that hung up changes nothing.
+    // The code is already known, so ignore errors when replying to the browser.
     let _ = tokio::time::timeout(IO_TIMEOUT, async {
         stream.write_all(response.as_bytes()).await?;
         stream.shutdown().await
@@ -92,7 +92,7 @@ async fn serve(mut stream: TcpStream, state: &str) -> Callback {
     callback
 }
 
-/// Reads up to the end of the headers. `None` if the request is cut off or too big.
+/// Reads the request headers. Returns `None` if they are incomplete or too long.
 async fn read_head(stream: &mut TcpStream) -> Option<String> {
     let mut request = Vec::new();
     let mut chunk = [0_u8; 1024];
@@ -129,7 +129,7 @@ fn parse(head: &str, state: &str) -> Callback {
     }
 }
 
-/// Compares without stopping at the first difference, to leak nothing through timing.
+/// Compares two values in constant time, so that timing reveals nothing.
 fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()

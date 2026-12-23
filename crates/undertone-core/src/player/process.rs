@@ -1,4 +1,4 @@
-//! Runs Soloist as a child process and keeps it running.
+//! Runs Soloist as a child process and restarts it if it stops.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -22,32 +22,33 @@ const EXIT_EXPIRED: i32 = 10;
 const EXIT_FAILURE: i32 = 1;
 const PORT_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// For the system tools used to find and stop a stray process.
+/// Time limit for the system tools that find and stop an old process.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
-/// A run shorter than this counts as a failed start.
+/// If Soloist runs for less than this, it counts as a failed start.
 const STABLE_RUN: Duration = Duration::from_secs(60);
 const MAX_QUICK_FAILURES: u32 = 5;
-/// Records that a key was saved, as Soloist has no way to ask.
+/// A file that records that a key was saved, because Soloist can't be asked.
 const KEY_MARKER: &str = "undertone-key-saved";
 
-/// Where Soloist lives and how to run it.
+/// How to run Soloist.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// The Soloist program. Installing and updating replace its whole folder.
+    /// The Soloist program. Updates replace its whole folder.
     pub executable: PathBuf,
-    /// Holds the key and session. Must be outside the executable's folder.
+    /// Holds the key and session. It must be outside the program's folder, because updates replace
+    /// that.
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub device_name: String,
-    /// Unlimited when `None`. Soloist's minimum is 100.
+    /// The cache limit. `None` means no limit, and Soloist's minimum is 100.
     pub cache_size_mb: Option<u32>,
 }
 
 pub(super) enum Control {
     Restart,
     SaveKey(String, oneshot::Sender<Result<()>>),
-    /// Puts a downloaded build in place. Replies `false` if it was to wait for quiet
-    /// and something is playing.
+    /// Installs a downloaded build. Replies `false` if it should wait for silence and something is
+    /// playing.
     Swap {
         staged: Staged,
         only_if_quiet: bool,
@@ -57,7 +58,8 @@ pub(super) enum Control {
 }
 
 impl Soloist {
-    /// Starts supervising. Follow [`super::Player::status`] to see what is needed next.
+    /// Starts Soloist and keeps it running. [`super::Player::status`] shows what the user needs to
+    /// do next.
     ///
     /// Call [`Soloist::shutdown`] before the app exits.
     pub async fn start(config: Config) -> Self {
@@ -81,7 +83,7 @@ impl Soloist {
 
     /// Saves the user's Soloist API key, then restarts.
     pub async fn save_key(&self, key: String) -> Result<()> {
-        // Refused here, so that a typo doesn't stop the music.
+        // Check the key first, so that a typo doesn't stop the music.
         let key = key.trim().to_owned();
         if !is_valid_key(&key) {
             return Err(AppError::new(
@@ -98,27 +100,27 @@ impl Soloist {
         self.tell(Control::Restart).await
     }
 
-    /// Stops Soloist and returns once the process is gone.
+    /// Stops Soloist and waits until the process has ended.
     pub async fn shutdown(&self) {
         let (reply, done) = oneshot::channel();
-        // Both fail only when the supervisor has already stopped.
+        // These only fail if the supervisor has already stopped.
         if self.control.send(Control::Shutdown(reply)).await.is_ok() {
             let _ = done.await;
         }
     }
 
-    /// Stops Soloist, killing it outright if that takes longer than `limit`.
+    /// Stops Soloist, and kills it if that takes longer than `limit`.
     ///
-    /// Blocks, so it is for the app's exit handler and not for async code.
+    /// This blocks the thread, so only call it when the app exits and never from async code.
     pub fn shutdown_blocking(&self, limit: Duration) {
         let (done, stopped) = std::sync::mpsc::channel();
         let player = self.clone();
         self.runtime.spawn(async move {
             player.shutdown().await;
-            // Nobody is left to hear this once the limit has passed.
+            // This fails if the time limit has already passed.
             let _ = done.send(());
         });
-        // A thread's timer, which works even if the async runtime is stuck.
+        // Uses a normal thread's timer, which works even if the async runtime is stuck.
         if stopped.recv_timeout(limit).is_err() {
             tracing::warn!("Soloist did not stop in time, so it is being killed");
             self.kill_now();
@@ -126,7 +128,7 @@ impl Soloist {
     }
 
     fn kill_now(&self) {
-        // Keeps the supervisor from starting another one.
+        // Stops the supervisor from starting Soloist again.
         self.supervisor.abort();
         let id = self.shared.child_id.swap(0, Ordering::SeqCst);
         if id != 0 {
@@ -153,7 +155,7 @@ impl Supervisor {
         loop {
             let message = self.next_message(&mut messages).await;
             self.stop().await;
-            // Callers that stopped waiting don't need their reply.
+            // Sending a reply fails if the caller stopped waiting. That is fine.
             match message {
                 Some(Control::Restart) => {}
                 Some(Control::SaveKey(key, reply)) => {
@@ -173,7 +175,7 @@ impl Supervisor {
         }
     }
 
-    /// Keeps Soloist running until there is a message that needs it stopped.
+    /// Keeps Soloist running until a message requires stopping it.
     async fn next_message(&mut self, messages: &mut mpsc::Receiver<Control>) -> Option<Control> {
         let shared = Arc::clone(&self.shared);
         let running = self.keep_running();
@@ -200,7 +202,7 @@ impl Supervisor {
         }
     }
 
-    /// Returns only when Soloist cannot run without the user doing something.
+    /// Runs Soloist and restarts it. Returns only when the user has to do something first.
     async fn keep_running(&mut self) {
         if !exists(&self.config.executable).await {
             return self.shared.set_status(SoloistStatus::NotInstalled);
@@ -229,7 +231,8 @@ impl Supervisor {
             failures += 1;
             tracing::warn!(?code, failures, "Soloist stopped unexpectedly");
 
-            // Only one Soloist can use a data folder, and a crash of ours can leave one behind.
+            // After a crash, an old Soloist can still be using the data folder. Only one can use
+            // it at a time.
             if code == Some(EXIT_FAILURE) && failures == 1 && self.stop_orphan().await {
                 continue;
             }
@@ -248,7 +251,7 @@ impl Supervisor {
         self.shared.set_status(SoloistStatus::Failed { message });
     }
 
-    /// Runs the process until it exits and returns its exit code.
+    /// Runs Soloist once and returns its exit code.
     async fn run_once(&mut self) -> std::result::Result<Option<i32>, String> {
         let data_dir = &self.config.data_dir;
         for dir in [data_dir, &self.config.cache_dir] {
@@ -256,9 +259,9 @@ impl Supervisor {
                 .await
                 .map_err(|error| format!("Could not create Soloist's folders: {error}"))?;
         }
-        // A killed Soloist leaves these behind, pointing at a dead port.
+        // A killed Soloist leaves these files behind with an old port.
         for name in ["ws.addr", "ws.port"] {
-            // Usually missing already.
+            // The file usually doesn't exist.
             let _ = tokio::fs::remove_file(data_dir.join(name)).await;
         }
 
@@ -324,7 +327,7 @@ impl Supervisor {
             .map_err(|_| failed("Saved the key, but could not record that"))
     }
 
-    /// Kills the process named in `soloist.pid`, but only if it runs our executable.
+    /// Kills the process listed in `soloist.pid`, but only if it is our Soloist.
     async fn stop_orphan(&self) -> bool {
         let pid_file = self.config.data_dir.join("soloist.pid");
         let Ok(text) = tokio::fs::read_to_string(pid_file).await else {
@@ -346,8 +349,8 @@ impl Supervisor {
     }
 }
 
-/// Connects to the running Soloist, reconnecting if the socket drops.
-/// Returns when it cannot be reached at all.
+/// Connects to Soloist and reconnects if the connection drops. Returns when Soloist can't be
+/// reached.
 async fn serve(data_dir: &Path, shared: &Shared) {
     let Ok(address) = timeout(PORT_TIMEOUT, wait_for_address(data_dir)).await else {
         tracing::warn!("Soloist never opened its WebSocket");
@@ -378,7 +381,7 @@ async fn wait_for_address(data_dir: &Path) -> SocketAddr {
     }
 }
 
-/// The API has no authentication, so anything but loopback is refused.
+/// Reads Soloist's address. Only accepts loopback addresses, because the API has no login.
 async fn read_address(data_dir: &Path) -> Option<SocketAddr> {
     let host = tokio::fs::read_to_string(data_dir.join("ws.addr"))
         .await
@@ -390,7 +393,8 @@ async fn read_address(data_dir: &Path) -> Option<SocketAddr> {
     (host.trim() == "127.0.0.1" && port != 0).then(|| (Ipv4Addr::LOCALHOST, port).into())
 }
 
-/// A command with no console window and no output, which may hold secrets.
+/// Creates a command without a console window. Its output is discarded because it could contain
+/// secrets.
 fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     command
@@ -419,7 +423,7 @@ fn daemon(config: &Config) -> Command {
     daemon
 }
 
-/// Runs `--version` to get the build date.
+/// Runs `--version` to read the build date.
 pub(super) async fn read_build(executable: &Path) -> Option<Build> {
     let output = command(executable)
         .arg("--version")
@@ -434,7 +438,7 @@ pub(super) async fn read_build(executable: &Path) -> Option<Build> {
 
 #[cfg(windows)]
 async fn process_path(pid: u32) -> Option<PathBuf> {
-    // PowerShell writes in the console's code page unless told otherwise.
+    // PowerShell uses the console's encoding by default, so set UTF-8.
     let script = format!(
         "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
          (Get-Process -Id {pid}).Path"
@@ -579,7 +583,7 @@ mod tests {
         let id = child.id().expect("running");
         player.shared.child_id.store(id, Ordering::SeqCst);
 
-        // Nothing reads `messages`, like a supervisor that is stuck.
+        // Nothing reads `messages`, which imitates a stuck supervisor.
         let stuck = player.clone();
         tokio::task::spawn_blocking(move || stuck.shutdown_blocking(Duration::from_millis(100)))
             .await
@@ -593,7 +597,7 @@ mod tests {
         drop(messages);
     }
 
-    // The folder name checks that non-ASCII paths survive PowerShell.
+    // The folder name has special characters, to test that PowerShell handles them.
     #[cfg(windows)]
     #[tokio::test]
     async fn finds_the_program_of_a_process_in_a_non_ascii_folder() {

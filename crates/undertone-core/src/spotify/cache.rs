@@ -1,4 +1,5 @@
-//! Short-lived copies of things that rarely change. Never written to disk.
+//! Keeps data that rarely changes in memory for a short time. Never writes it to disk, because
+//! Spotify forbids it.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -13,12 +14,12 @@ const CAPACITY: usize = 32;
 
 #[derive(Default)]
 pub(super) struct Cache {
-    /// Bumped on clear, so a request started before it can't put old data back.
+    /// Increases when the cache is cleared, so that older requests can't store old data.
     generation: u64,
     pub(super) profile: Shelf<Profile>,
     pub(super) albums: Shelf<AlbumDetail>,
     pub(super) artists: Shelf<ArtistDetail>,
-    /// Playlist versions the interface has seen, so edits apply to what it shows.
+    /// The playlist versions the interface has loaded. Edits are applied to these versions.
     pub(super) snapshots: HashMap<String, String>,
 }
 
@@ -55,7 +56,7 @@ impl SpotifyClient {
         };
     }
 
-    /// Returns the cached value, or loads and keeps it.
+    /// Returns a cached value, or loads and caches it.
     pub(super) async fn cached<T: Clone>(
         &self,
         shelf: fn(&mut Cache) -> &mut Shelf<T>,

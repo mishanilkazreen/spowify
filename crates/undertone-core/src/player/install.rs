@@ -1,4 +1,4 @@
-//! Downloads Soloist from Spotify and swaps it into place.
+//! Downloads and installs Soloist from Spotify.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -18,7 +18,7 @@ const MAX_EXTRACTED: u64 = 500 * 1024 * 1024;
 const LIFETIME_SECS: u64 = 90 * 86_400;
 const UPDATE_WINDOW_SECS: u64 = 14 * 86_400;
 
-/// A Soloist build. It stops working 90 days after it was made.
+/// A Soloist version. It stops working 90 days after its build date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Build {
     /// Unix time in seconds.
@@ -30,7 +30,8 @@ impl Build {
         self.built_at.saturating_add(LIFETIME_SECS)
     }
 
-    /// True within 14 days of expiry, and after it. `now` is Unix time in seconds.
+    /// Returns true if the build expires within 14 days or already has. `now` is unix time in
+    /// seconds.
     pub fn expires_soon(self, now: u64) -> bool {
         now.saturating_add(UPDATE_WINDOW_SECS) >= self.expires_at()
     }
@@ -55,16 +56,16 @@ fn archive_name(os: &str, arch: &str) -> Option<&'static str> {
     }
 }
 
-/// A verified build waiting beside the installed one.
+/// A checked download that is ready to install.
 #[derive(Debug, Clone)]
 pub(super) struct Staged {
     pub(super) folder: PathBuf,
     pub(super) build: Build,
 }
 
-/// Downloads and checks a build without touching the installed one.
+/// Downloads and checks a build without changing the installed one.
 ///
-/// `tag` names the working folders, so that two downloads don't share them.
+/// `tag` is added to the folder names, so that two downloads don't use the same folders.
 pub(super) async fn prepare(
     executable: &Path,
     tag: &str,
@@ -93,14 +94,14 @@ pub(super) async fn prepare(
         .await
         .map_err(|_| failed("Unpacking Soloist stopped unexpectedly"))?
         .map_err(|error| failed(format!("Could not unpack Soloist: {error}")))?;
-    // Only a leftover, so failing to delete it is harmless.
+    // It doesn't matter if this file is left behind.
     let _ = tokio::fs::remove_file(&download).await;
 
     let root = find_root(&staging, Path::new(program)).await?;
     let build = read_build(&root.join(program))
         .await
         .ok_or_else(|| failed("The downloaded Soloist does not run"))?;
-    // The name marks the folder as complete for a later run.
+    // A folder with this name is known to be complete.
     tokio::fs::rename(&root, &ready_folder)
         .await
         .map_err(disk_error)?;
@@ -111,7 +112,7 @@ pub(super) async fn prepare(
     })
 }
 
-/// A build an earlier run prepared but never put in place.
+/// Finds a build that was downloaded earlier but not installed.
 pub(super) async fn ready(executable: &Path, tag: &str) -> Option<Staged> {
     let (folder, program) = split(executable).ok()?;
     let folder = ready_folder(folder, tag);
@@ -119,8 +120,8 @@ pub(super) async fn ready(executable: &Path, tag: &str) -> Option<Staged> {
     Some(Staged { folder, build })
 }
 
-/// Replaces the folder holding `executable`, keeping the old one beside it as `.previous`.
-/// Soloist must not be running from it.
+/// Installs a build and keeps the old one with the suffix `.previous`. Soloist must not be
+/// running.
 pub(super) async fn commit(executable: &Path, staged: &Staged) -> Result<()> {
     let (folder, _) = split(executable)?;
     swap(&staged.folder, folder).await
@@ -244,7 +245,7 @@ fn extract(archive: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Accepts only paths that stay inside the folder they are joined to.
+/// Rejects archive paths that lead outside the target folder.
 fn safe_path(path: &Path) -> io::Result<&Path> {
     use std::path::Component;
 
@@ -263,7 +264,7 @@ fn write_entry(entry: &mut impl Read, path: &Path, budget: &mut u64) -> io::Resu
         std::fs::create_dir_all(parent)?;
     }
     let mut file = File::create(path)?;
-    // Sizes written in the archive can lie, so count what actually comes out.
+    // The sizes listed in an archive can be wrong, so count the extracted bytes.
     let written = io::copy(&mut entry.take(budget.saturating_add(1)), &mut file)?;
     *budget = budget
         .checked_sub(written)
@@ -278,7 +279,7 @@ fn unsafe_entry() -> io::Error {
     )
 }
 
-/// The program sits at the top of the archive or one folder down.
+/// Finds the folder with the program, which is at the top of the archive or one level down.
 async fn find_root(staging: &Path, program: &Path) -> Result<PathBuf> {
     let is_in = async |folder: &Path| {
         tokio::fs::try_exists(folder.join(program))
@@ -317,7 +318,7 @@ async fn swap(new: &Path, folder: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `app` becomes `app.<suffix>` in the same folder, so renames stay on one drive.
+/// Adds a suffix to a folder name. The result stays on the same drive, so that renaming works.
 fn sibling(folder: &Path, suffix: &str) -> PathBuf {
     let mut path = folder.as_os_str().to_owned();
     path.push(".");

@@ -1,4 +1,4 @@
-//! Soloist's WebSocket messages and their conversion to model types.
+//! Defines Soloist's WebSocket messages and converts them to model types.
 
 use serde::{Deserialize, Serialize};
 
@@ -40,7 +40,7 @@ pub(super) enum Command {
 }
 
 impl Command {
-    /// The name Soloist repeats in `command_result`.
+    /// Returns the command name that Soloist repeats in `command_result`.
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::GetState => "get_state",
@@ -72,7 +72,8 @@ impl Command {
         })
     }
 
-    /// The repeat mode is two switches, and this order avoids passing through a wrong mode.
+    /// Returns the commands for a repeat mode. Soloist has two switches, and this order avoids a
+    /// wrong mode in between.
     pub(super) fn repeat(mode: RepeatMode) -> Vec<Self> {
         let context = |enabled| Self::SetRepeatContext { enabled };
         let track = |enabled| Self::SetRepeatTrack { enabled };
@@ -246,7 +247,7 @@ struct Related {
 #[serde(default)]
 struct Playback {
     duration_ms: u64,
-    // The shape of a rating is undocumented.
+    // Spotify doesn't document what a rating looks like.
     content_ratings: Vec<serde_json::Value>,
 }
 
@@ -297,7 +298,7 @@ impl From<Status> for PlaybackStatus {
 
 impl Entity {
     pub(super) fn into_context_uri(self) -> Option<String> {
-        // `spotify:webapi:` stands in for a plain list of tracks.
+        // Soloist uses `spotify:webapi:` for a plain list of tracks.
         let is_real = !self.uri.is_empty() && !self.uri.starts_with("spotify:webapi:");
         is_real.then_some(self.uri)
     }

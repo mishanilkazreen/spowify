@@ -1,4 +1,4 @@
-//! Everything Undertone does apart from drawing its interface.
+//! The shared code behind the app, without any interface.
 
 mod app;
 mod dev_env;

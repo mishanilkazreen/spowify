@@ -1,4 +1,4 @@
-//! The player handle and the WebSocket session behind it.
+//! The player handle and its WebSocket connection to Soloist.
 
 use std::future;
 use std::io;
@@ -27,7 +27,7 @@ const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// Handle to Soloist. Clones share one process.
+/// Controls Soloist. Clones share the same process.
 #[derive(Clone)]
 pub struct Soloist {
     pub(super) shared: Arc<Shared>,
@@ -37,28 +37,28 @@ pub struct Soloist {
     pub(super) runtime: Handle,
 }
 
-/// What the handle, the supervisor and the session have in common.
+/// State shared by the handle, the supervisor and the session.
 pub(super) struct Shared {
     pub(super) device_name: String,
     pub(super) state: watch::Sender<PlayerState>,
     pub(super) queue: watch::Sender<Queue>,
     pub(super) status: watch::Sender<SoloistStatus>,
-    /// The status Soloist is in, and the download covering it up while a user installs.
+    /// Soloist's status and the download progress, which is shown instead while installing.
     status_parts: Mutex<(SoloistStatus, Option<InstallProgress>)>,
-    /// Held by a requested install, so that only one runs.
+    /// Locked during an install, so that only one runs at a time.
     pub(super) installing: tokio::sync::Mutex<()>,
-    /// The running Soloist process, or 0. Read when the supervisor can't be asked.
+    /// The id of the Soloist process, or 0. Used when the supervisor doesn't respond.
     pub(super) child_id: AtomicU32,
-    /// Set while a session is connected.
+    /// Set while connected to Soloist.
     link: watch::Sender<Option<mpsc::Sender<Request>>>,
     reply_timeout: Duration,
     pairing_grace: Duration,
 }
 
-/// Bytes received, and the total if the server said.
+/// Bytes received, and the total size if known.
 type InstallProgress = (u64, Option<u64>);
 
-/// Commands to run back to back, stopping at the first failure.
+/// Commands to run in order. Stops at the first one that fails.
 pub(super) struct Request {
     commands: Vec<Command>,
     reply: oneshot::Sender<Result<()>>,
@@ -99,13 +99,13 @@ impl Shared {
         self.update_status(|current, _| *current = status);
     }
 
-    /// Shows `Installing` while `progress` is set, then the real status again.
+    /// Shows the download progress as the status. Pass `None` to show the real status again.
     pub(super) fn set_install_progress(&self, progress: Option<InstallProgress>) {
         self.update_status(|_, current| *current = progress);
     }
 
     fn update_status(&self, change: impl FnOnce(&mut SoloistStatus, &mut Option<InstallProgress>)) {
-        // Held while publishing, so that updates can't arrive out of order.
+        // Keep the lock while publishing, so that updates stay in order.
         let mut parts = self
             .status_parts
             .lock()
@@ -126,7 +126,7 @@ impl Shared {
         });
     }
 
-    /// Forgets what was playing, for when Soloist stops or logs out.
+    /// Clears the playing song and queue after Soloist stops or logs out.
     pub(super) fn clear_playback(&self) {
         self.state.send_replace(PlayerState::default());
         self.queue.send_replace(Queue::default());
@@ -149,7 +149,7 @@ pub(super) async fn connect(address: SocketAddr, limit: Duration) -> tungstenite
     Ok(socket)
 }
 
-/// Serves one connection until it drops or stops answering.
+/// Handles one connection until it closes or stops responding.
 pub(super) async fn run_session(socket: Socket, shared: &Shared) {
     let (sender, requests) = mpsc::channel(16);
     shared.link.send_replace(Some(sender));
@@ -163,7 +163,7 @@ pub(super) async fn run_session(socket: Socket, shared: &Shared) {
     .run(requests)
     .await;
     shared.disconnect();
-    // What was playing is unknown until a new session hears from Soloist.
+    // The playing song is unknown until Soloist reconnects.
     shared.clear_playback();
     shared.set_status(SoloistStatus::Starting);
 }
@@ -200,7 +200,7 @@ impl Session<'_> {
                     }
                 }
                 () = at(reply_due) => {
-                    // A late `error` would look like the next command's, so start over.
+                    // A late error could be mistaken for the next command's answer, so reconnect.
                     self.finish(Err(unavailable("Soloist did not answer in time")));
                     return;
                 }
@@ -221,14 +221,14 @@ impl Session<'_> {
         self.socket.send(Message::text(json)).await
     }
 
-    /// Sends the next command, or reports success when none are left.
+    /// Sends the next command, or reports success if there are none left.
     async fn send_next(
         &mut self,
         commands: &mut std::vec::IntoIter<Command>,
         reply: oneshot::Sender<Result<()>>,
     ) -> tungstenite::Result<()> {
         let Some(command) = commands.next() else {
-            // The caller may have stopped waiting.
+            // This fails if the caller stopped waiting.
             let _ = reply.send(Ok(()));
             return Ok(());
         };
@@ -244,7 +244,7 @@ impl Session<'_> {
 
     fn finish(&mut self, result: Result<()>) {
         if let Some(pending) = self.pending.take() {
-            // The caller may have stopped waiting.
+            // This fails if the caller stopped waiting.
             let _ = pending.reply.send(result);
         }
     }
@@ -296,7 +296,7 @@ impl Session<'_> {
                 self.shared
                     .queue
                     .send_replace(queue_from(previous, upcoming));
-                // `get_queue` has no `command_result`; this event is its answer.
+                // Soloist answers `get_queue` with this event instead of a `command_result`.
                 if self.is_waiting_for(Command::GetQueue.name()) {
                     return self.advance().await;
                 }
@@ -318,7 +318,7 @@ impl Session<'_> {
         let was_logged_in = std::mem::replace(&mut self.logged_in, logged_in);
         if !logged_in {
             self.shared.clear_playback();
-            // A saved session takes a moment to restore.
+            // Wait before asking to pair, because Soloist needs a moment to restore a session.
             self.pairing_due
                 .get_or_insert_with(|| Instant::now() + self.shared.pairing_grace);
             return Ok(());
@@ -646,7 +646,7 @@ mod tests {
 
     #[tokio::test]
     async fn connecting_to_a_silent_server_times_out() {
-        // Accepts the TCP connection through the backlog but never answers.
+        // This server accepts the connection but never answers.
         let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let address = server.local_addr().expect("address");
 

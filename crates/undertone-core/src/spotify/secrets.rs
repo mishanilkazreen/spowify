@@ -1,4 +1,4 @@
-//! Where the sign-in is kept between runs.
+//! Saves the sign-in between runs.
 
 use std::sync::Mutex;
 
@@ -9,7 +9,7 @@ use super::{internal, lock};
 const SERVICE: &str = "undertone";
 const ACCOUNT: &str = "spotify-web-api";
 
-/// Holds one secret. Calls may block.
+/// Stores one secret. Calls can block.
 pub trait SecretStore: Send + Sync + 'static {
     /// # Errors
     ///
@@ -21,7 +21,7 @@ pub trait SecretStore: Send + Sync + 'static {
     /// Fails if the store can't be written.
     fn save(&self, secret: &str) -> Result<()>;
 
-    /// Deleting a missing secret succeeds.
+    /// Deletes the secret. Succeeds if there is none.
     ///
     /// # Errors
     ///
@@ -39,7 +39,7 @@ impl KeyringStore {
     }
 }
 
-// Windows caps a secret at 2560 bytes. Raw bytes take half the room of a UTF-16 password.
+// Windows limits a secret to 2560 bytes. Raw bytes need half the space of a UTF-16 password.
 impl SecretStore for KeyringStore {
     fn load(&self) -> Result<Option<String>> {
         match Self::entry()?.get_secret() {

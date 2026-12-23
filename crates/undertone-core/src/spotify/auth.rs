@@ -1,4 +1,4 @@
-//! Sign-in with PKCE and the life of the tokens.
+//! Handles sign-in with PKCE and refreshes the tokens.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,17 +18,17 @@ const SCOPES: &str = "user-library-read user-library-modify user-follow-read use
     playlist-read-private playlist-read-collaborative playlist-modify-private \
     playlist-modify-public user-read-playback-state user-modify-playback-state \
     user-read-recently-played user-top-read";
-/// Refresh tokens stop working this long after sign-in, however often they are used.
+/// Refresh tokens expire this long after sign-in, even if they are used.
 const SIGN_IN_LIFETIME: Duration = Duration::from_secs(180 * 24 * 60 * 60);
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 
-/// What is known about the stored sign-in.
+/// What the app knows about the saved sign-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignIn {
     /// The credential store hasn't been read yet.
     Unknown,
     SignedOut,
-    /// Unix time in seconds when the user signed in.
+    /// The unix time in seconds when the user signed in.
     Since(u64),
 }
 
@@ -44,7 +44,7 @@ impl From<Option<&StoredSignIn>> for SignIn {
     }
 }
 
-/// The access token lives only in memory.
+/// The current session. The access token is only kept in memory.
 #[derive(Default)]
 pub(super) struct Session {
     access: Option<AccessToken>,
@@ -55,7 +55,7 @@ struct AccessToken {
     expires_at: Instant,
 }
 
-/// What goes in the credential store.
+/// The data saved in the credential store.
 #[derive(Serialize, Deserialize)]
 struct StoredSignIn {
     refresh_token: String,
@@ -90,8 +90,8 @@ enum TokenFailure {
 }
 
 impl SpotifyClient {
-    /// Opens Spotify's consent page with `open_url` and waits for the answer.
-    /// Starting another sign-in, or signing out, cancels this one.
+    /// Opens Spotify's sign-in page with `open_url` and waits for the answer. Signing out or
+    /// starting again cancels it.
     ///
     /// # Errors
     ///
@@ -106,7 +106,7 @@ impl SpotifyClient {
         });
         let mut attempts = self.inner.sign_in_attempt.subscribe();
         let superseded = async move {
-            // The sender lives as long as `self`, so this only ends on a newer attempt.
+            // The sender lives as long as `self`, so this only ends when a newer sign-in starts.
             let _ = attempts.wait_for(|current| *current != attempt).await;
         };
 
@@ -174,7 +174,7 @@ impl SpotifyClient {
         })
     }
 
-    /// Forgets the sign-in and everything cached for it.
+    /// Signs out and clears all cached data.
     ///
     /// # Errors
     ///
@@ -189,7 +189,7 @@ impl SpotifyClient {
         self.delete_sign_in().await
     }
 
-    /// Whether a sign-in is stored and still within its lifetime.
+    /// Checks whether the user is signed in and the sign-in hasn't expired.
     ///
     /// # Errors
     ///
@@ -200,7 +200,7 @@ impl SpotifyClient {
             return Ok(known.is_current());
         }
         let stored = self.load_sign_in().await?;
-        // A sign-in or sign-out that happened while reading knows better.
+        // Don't overwrite a sign-in or sign-out that happened during the read.
         self.inner.signed_in.send_if_modified(|current| {
             let unknown = *current == SignIn::Unknown;
             if unknown {
@@ -211,7 +211,8 @@ impl SpotifyClient {
         Ok(self.inner.signed_in.borrow().is_current())
     }
 
-    /// Changes when the user signs in or out, including when Spotify ends the sign-in.
+    /// Returns a channel that changes when the user signs in or out, or when Spotify ends the
+    /// sign-in.
     #[must_use]
     pub fn sign_in_changes(&self) -> watch::Receiver<SignIn> {
         self.inner.signed_in.subscribe()
@@ -225,7 +226,8 @@ impl SpotifyClient {
         });
     }
 
-    /// A usable access token. Pass the token Spotify just refused as `rejected`.
+    /// Returns a valid access token. Pass a token that Spotify refused as `rejected` to get a new
+    /// one.
     pub(super) async fn access_token(&self, rejected: Option<&str>) -> Result<String> {
         let mut session = self.inner.session.lock().await;
         if let Some(access) = &session.access
@@ -262,7 +264,7 @@ impl SpotifyClient {
             }
             Err(TokenFailure::Other(error)) => return Err(error),
         };
-        // The old refresh token stops working once a new one is issued.
+        // Spotify may send a new refresh token, and the old one then stops working.
         if let Some(refresh_token) = tokens.refresh_token {
             stored.refresh_token = refresh_token;
             self.save_sign_in(&stored).await?;
@@ -309,7 +311,7 @@ impl SpotifyClient {
 
     async fn load_sign_in(&self) -> Result<Option<StoredSignIn>> {
         let secret = self.with_secrets(|store| store.load()).await?;
-        // A value that can't be read counts as signed out, so signing in replaces it.
+        // If the saved data can't be read, treat the user as signed out.
         Ok(secret.and_then(|json| serde_json::from_str(&json).ok()))
     }
 
@@ -348,7 +350,7 @@ impl AccessToken {
     }
 }
 
-/// 43 URL-safe characters, which is the shortest verifier PKCE allows.
+/// Creates a random token of 43 characters, the shortest length PKCE allows.
 fn random_token() -> String {
     let mut bytes = [0_u8; 32];
     rand::fill(&mut bytes);
@@ -391,7 +393,7 @@ mod tests {
             .unwrap()
     }
 
-    /// Plays the browser: follows the redirect back to the app.
+    /// Acts as the browser and follows the redirect back to the app.
     async fn visit(redirect_uri: String, params: String) -> String {
         let url = url::Url::parse(&redirect_uri).unwrap();
         let mut stream = TcpStream::connect(("127.0.0.1", url.port().unwrap()))

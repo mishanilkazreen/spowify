@@ -1,4 +1,4 @@
-//! Spotify Connect devices, for what the local player can't do itself.
+//! Controls Spotify Connect devices, for things the local player can't do.
 
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -8,11 +8,11 @@ use crate::error::Result;
 use super::views::{self, Device, PlayRequest};
 use super::{SpotifyClient, ids, invalid, wire};
 
-/// The most tracks sent in one play request.
+/// The most tracks to send in one play request.
 const MAX_PLAY_URIS: usize = 100;
 
 impl SpotifyClient {
-    /// `this_device_name` marks which device is this app.
+    /// Loads the devices. `this_device_name` is used to mark the one that is this app.
     ///
     /// # Errors
     ///
@@ -82,7 +82,7 @@ fn play_body(request: &PlayRequest) -> Result<Value> {
         PlayRequest::Context { uri, offset_uri } => {
             let kind = ids::uri(uri, &["album", "artist", "playlist"])?;
             let mut body = json!({"context_uri": uri});
-            // Spotify refuses an offset into an artist.
+            // Spotify doesn't allow a starting track for artists.
             if let Some(offset) = offset_uri
                 && kind != "artist"
             {
@@ -92,7 +92,7 @@ fn play_body(request: &PlayRequest) -> Result<Value> {
             Ok(body)
         }
         PlayRequest::Tracks { uris, start_index } => {
-            // An offset is only allowed with a context, so the list starts at the chosen track.
+            // A starting track is only allowed for albums and playlists, so cut the list instead.
             let uris = uris
                 .get(*start_index..)
                 .filter(|rest| !rest.is_empty())

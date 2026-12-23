@@ -1,4 +1,4 @@
-//! Checks on ids and URIs before they go into a request.
+//! Checks ids and URIs before they are used in a request.
 
 use crate::error::Result;
 

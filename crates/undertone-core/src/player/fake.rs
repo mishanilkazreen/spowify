@@ -1,4 +1,4 @@
-//! Stand-ins for Soloist in tests.
+//! Fake versions of Soloist for tests.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use tokio_tungstenite::{WebSocketStream, accept_async};
 use super::client::{Shared, Soloist};
 use super::process::{Config, Control};
 
-/// A handle with no supervisor. The receiver is where its requests would go.
+/// Creates a handle without a supervisor. Its requests go to the receiver.
 pub(super) fn detached(shared: Arc<Shared>) -> (Soloist, mpsc::Receiver<Control>) {
     let (control, messages) = mpsc::channel(8);
     let config = Config {
@@ -34,7 +34,7 @@ pub(super) fn detached(shared: Arc<Shared>) -> (Soloist, mpsc::Receiver<Control>
     (player, messages)
 }
 
-/// A local WebSocket server that says only what the test tells it to.
+/// A local WebSocket server that only sends what the test tells it to.
 pub(super) struct FakeSoloist {
     listener: TcpListener,
 }
@@ -63,7 +63,7 @@ impl FakeSocket {
         serde_json::from_str(message.to_text().expect("text")).expect("json")
     }
 
-    /// The name of the next command received.
+    /// Returns the name of the next command received.
     pub(super) async fn command(&mut self) -> String {
         self.message().await["command"]
             .as_str()
@@ -77,7 +77,7 @@ impl FakeSocket {
     }
 }
 
-/// A folder that is deleted when dropped.
+/// A temporary folder that is deleted when dropped.
 pub(super) struct TempDir(PathBuf);
 
 impl TempDir {
@@ -95,7 +95,7 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        // A leftover temp folder is harmless.
+        // It doesn't matter if a temporary folder is left behind.
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }

@@ -13,8 +13,8 @@ pub enum ErrorKind {
     Internal,
 }
 
-/// The error every command returns to the interface. Messages are shown to the
-/// user, so they must never contain keys, tokens or raw response bodies.
+/// The error that commands return to the interface. Users see the message, so it must never
+/// contain keys, tokens or raw responses.
 #[derive(Debug, Clone, thiserror::Error, Serialize)]
 #[error("{message}")]
 #[serde(rename_all = "camelCase")]

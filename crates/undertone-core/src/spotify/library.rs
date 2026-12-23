@@ -1,4 +1,4 @@
-//! The signed-in user's profile and library.
+//! Loads the user's profile and library.
 
 use reqwest::Method;
 
@@ -71,7 +71,7 @@ impl SpotifyClient {
         }))
     }
 
-    /// Up to 1000 followed artists.
+    /// Loads up to 1000 followed artists.
     ///
     /// # Errors
     ///
@@ -95,7 +95,7 @@ impl SpotifyClient {
         Ok(artists)
     }
 
-    /// Whether each URI is saved or followed, in the order given.
+    /// Checks whether each URI is saved or followed. The answers are in the same order.
     ///
     /// # Errors
     ///
@@ -115,7 +115,7 @@ impl SpotifyClient {
         Ok(saved)
     }
 
-    /// Saves or follows the URIs, or undoes it.
+    /// Saves or follows the URIs, or removes them.
     ///
     /// # Errors
     ///

@@ -1,4 +1,4 @@
-//! Puts the player, the Web API client and the settings together.
+//! Combines the player, the Web API client and the settings.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use crate::settings::{self, Settings};
 use crate::spotify::{PlayRequest, SpotifyClient};
 
 const PLAYER_CACHE_MB: u32 = 1024;
-/// How often to ask the player whether an update is due. It checks once a day at most.
+/// How often to check whether Soloist needs an update. Spotify is asked at most once a day.
 const UPDATE_POLL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -34,7 +34,7 @@ pub struct App {
     settings_path: PathBuf,
     setup_changed: Notify,
     client_id_from_env: bool,
-    /// False when the developer chose their own Soloist, whose folder isn't ours to replace.
+    /// False if the developer uses their own Soloist, which the app must not replace.
     manages_soloist: bool,
 }
 
@@ -71,7 +71,7 @@ async fn save_dev_key(player: Soloist, key: String) {
     }
 }
 
-/// Soloist builds stop working after 90 days, so replace one that is about to.
+/// Updates Soloist before it expires. Each build stops working after 90 days.
 async fn keep_soloist_updated(player: Soloist) {
     loop {
         if let Err(error) = player.update_if_due().await {
@@ -81,7 +81,8 @@ async fn keep_soloist_updated(player: Soloist) {
     }
 }
 
-/// Returns whether `.env` supplies the Client ID, which the interface then can't change.
+/// Sets the Client ID. Returns true if it comes from `.env`, because the interface can't change it
+/// then.
 fn apply_client_id(spotify: &SpotifyClient, env: Option<&str>, saved: Option<&str>) -> bool {
     if let Some(client_id) = env {
         match spotify.set_client_id(client_id) {
@@ -97,7 +98,7 @@ fn apply_client_id(spotify: &SpotifyClient, env: Option<&str>, saved: Option<&st
     false
 }
 
-/// Tokens belong to one Client ID, so changing it signs the user out.
+/// Changes the Client ID and signs the user out, because tokens only work with one Client ID.
 async fn change_client_id(
     spotify: &SpotifyClient,
     settings: &mut Settings,
@@ -117,8 +118,7 @@ async fn change_client_id(
 }
 
 impl App {
-    /// Starts everything. Must run inside a tokio runtime, and the caller has to
-    /// shut the player down before exiting.
+    /// Starts the app. Call it inside a tokio runtime, and shut the player down before exiting.
     ///
     /// # Errors
     ///
@@ -172,8 +172,8 @@ impl App {
         Ok(app)
     }
 
-    /// The setup status now and after every change. `None` until it is first read.
-    /// Call once, inside a tokio runtime.
+    /// Returns the setup status and its updates. It is `None` until first read. Call it only once,
+    /// inside a tokio runtime.
     pub fn setup_updates(self: &Arc<Self>) -> watch::Receiver<Option<SetupStatus>> {
         let (updates, receiver) = watch::channel(None);
         tokio::spawn(send_setup_status(updates, Arc::clone(self)));
@@ -216,8 +216,8 @@ impl App {
         self.player.install().await
     }
 
-    /// Soloist only loads a single URI. Starting partway through an album or
-    /// playlist, or playing a list of tracks, goes through the Web API.
+    /// Plays an album, playlist or list of tracks. Soloist can only load a single URI, so anything
+    /// else goes through the Web API.
     pub async fn play(&self, request: &PlayRequest) -> Result<()> {
         if let Some(uri) = single_uri(request) {
             return self.player.play_uri(uri).await;
@@ -296,7 +296,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("undertone-{:x}", rand::random::<u64>()));
         std::fs::create_dir_all(&folder).expect("folder");
         std::fs::write(folder.join("file"), "").expect("file");
-        // A file where the settings folder should be makes saving fail.
+        // Saving fails because a file is where the folder should be.
         let unwritable = folder.join("file").join("settings.json");
         let client = spotify();
         let mut settings = Settings::default();

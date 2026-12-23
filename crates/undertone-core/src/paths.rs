@@ -1,9 +1,8 @@
-//! Where the app keeps its files.
+//! Finds the folders where the app keeps its files.
 
 use std::path::PathBuf;
 
-/// The folder name under the system's config and data folders. Changing it would
-/// lose users' settings and pairing.
+/// The app's folder name. Changing it would lose users' settings and pairing.
 const IDENTIFIER: &str = "app.undertone.desktop";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,8 +12,8 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// The same folders Tauri's `app_config_dir` and `app_local_data_dir` give.
-    /// `None` if the system reports no home folder.
+    /// Returns the app's folders, which match the ones Tauri uses. Returns `None` if there is no
+    /// home folder.
     #[must_use]
     pub fn standard() -> Option<Self> {
         Some(Self {

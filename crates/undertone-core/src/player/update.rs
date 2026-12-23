@@ -1,4 +1,4 @@
-//! Installing Soloist when the user asks, and replacing a build before it expires.
+//! Installs Soloist and updates it before it expires.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -13,15 +13,15 @@ use crate::error::{AppError, ErrorKind, Result};
 use crate::model::PlayerState;
 
 const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
-/// Records when Spotify was last asked for a newer build.
+/// A file that records when Spotify was last asked for a newer build.
 const CHECK_FILE: &str = "undertone-update-check";
-/// Longer than the gap between two tracks.
+/// How long playback must be stopped before updating. Longer than the gap between two songs.
 const QUIET_TIME: Duration = Duration::from_secs(30);
 const REQUESTED: &str = "staging";
 const BACKGROUND: &str = "update";
 
 impl Soloist {
-    /// Downloads the current Soloist from Spotify, then restarts with it.
+    /// Downloads the latest Soloist from Spotify and restarts with it.
     pub async fn install(&self) -> Result<()> {
         let Ok(_installing) = self.shared.installing.try_lock() else {
             return Err(AppError::new(
@@ -43,10 +43,10 @@ impl Soloist {
         Ok(())
     }
 
-    /// Replaces a build that expires within 14 days, if Spotify has a newer one.
+    /// Updates Soloist if it expires within 14 days and Spotify has a newer build.
     ///
-    /// Asks Spotify at most once a day, keeps the current Soloist running meanwhile,
-    /// and returns only after waiting for a quiet moment to swap.
+    /// Checks at most once a day. Soloist keeps running during the download, and the update waits
+    /// until nothing is playing.
     pub async fn update_if_due(&self) -> Result<()> {
         let executable = &self.config.executable;
         let Some(current) = read_build(executable).await else {
@@ -63,7 +63,7 @@ impl Soloist {
                     return Ok(());
                 }
                 let downloaded = install::prepare(executable, BACKGROUND, |_, _| {}).await;
-                // Being offline doesn't count, so it is tried again soon.
+                // Don't count a failed check while offline, so that it runs again soon.
                 if !matches!(&downloaded, Err(error) if error.kind == ErrorKind::Network) {
                     record_check(&self.config.data_dir, now).await;
                 }
@@ -81,7 +81,7 @@ impl Soloist {
     async fn swap_when_quiet(&self, staged: Staged) -> Result<()> {
         loop {
             wait_until_quiet(self.shared.state.subscribe(), QUIET_TIME).await;
-            // The user may have installed one while this waited.
+            // The user may have installed a build during the wait.
             let current = read_build(&self.config.executable).await;
             if current.is_some_and(|current| current.built_at >= staged.build.built_at) {
                 install::discard(&staged).await;
@@ -105,10 +105,10 @@ impl Soloist {
     }
 }
 
-/// Returns once nothing has played for `settle`.
+/// Waits until nothing has played for `settle`.
 async fn wait_until_quiet(mut state: watch::Receiver<PlayerState>, settle: Duration) {
     loop {
-        // An error means the player is gone, so nothing is playing.
+        // An error means the player has stopped, so nothing is playing.
         if state
             .wait_for(|state| !is_playing(state.status))
             .await
@@ -128,7 +128,7 @@ async fn check_due(data_dir: &Path, now: u64) -> bool {
         .await
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok());
-    // A time in the future means the clock was wrong then.
+    // If the saved time is in the future, the clock was wrong, so check again.
     last.is_none_or(|last| last > now || now - last >= CHECK_INTERVAL_SECS)
 }
 
@@ -190,7 +190,7 @@ mod tests {
             Duration::from_millis(200),
         ));
 
-        // A short stop, as between two tracks.
+        // A short pause, like the one between two songs.
         state.send_replace(playing(PlaybackStatus::Idle));
         tokio::time::sleep(Duration::from_millis(20)).await;
         state.send_replace(playing(PlaybackStatus::Playing));

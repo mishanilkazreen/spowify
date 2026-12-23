@@ -1,17 +1,17 @@
-//! Allows one running copy, because two would fight over one Soloist.
+//! Allows only one running copy, because two can't share one Soloist.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
 
-/// Held for as long as this is the running copy. The system releases it if the app dies.
+/// Held by the running copy. The system releases it if the app crashes.
 #[derive(Debug)]
 pub struct InstanceLock {
     _file: File,
 }
 
 impl InstanceLock {
-    /// Returns `None` if another process holds the lock.
+    /// Takes the lock. Returns `None` if another process has it.
     ///
     /// # Errors
     ///
@@ -31,7 +31,7 @@ impl InstanceLock {
     }
 }
 
-/// The lock that every build of the app with a real player takes.
+/// The lock name used by every version of the app that runs a real player.
 pub const PLAYER_LOCK: &str = "instance.lock";
 
 #[cfg(test)]
