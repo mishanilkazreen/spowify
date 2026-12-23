@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use spowify_core::error::Result;
+use spowify_core::model::Track;
 use spowify_core::spotify::{Page, PlayRequest, TrackRow};
 
 /// The most songs to send to Spotify in one play request.
@@ -32,6 +33,27 @@ impl Default for Pager {
 }
 
 impl Pager {
+    /// Starts a list with its own epoch. Lists that share answers need different ones.
+    pub fn starting_at(epoch: u32) -> Self {
+        Self {
+            epoch,
+            ..Self::default()
+        }
+    }
+
+    /// Forgets the page that is loading, and ignores its answer. Also allows a failed page to be
+    /// tried again.
+    pub fn interrupt(&mut self, epoch: u32) {
+        self.epoch = epoch;
+        self.loading = false;
+        self.failed = false;
+    }
+
+    /// Returns true once the first page has loaded.
+    pub fn has_loaded(&self) -> bool {
+        self.next != Some(0)
+    }
+
     /// Returns the next offset and epoch to load. Returns `None` if a page is loading, the last
     /// one failed, or there are no more.
     pub fn request(&mut self) -> Option<(u32, u32)> {
@@ -113,22 +135,26 @@ impl Pager {
     }
 }
 
+/// Plays songs in order. Returns `None` if none of them can be played.
+pub fn play_tracks<'a>(tracks: impl Iterator<Item = &'a Track>) -> Option<PlayRequest> {
+    let uris: Vec<_> = tracks
+        .filter(|track| track.playable)
+        .take(PLAY_LIMIT)
+        .map(|track| track.uri.clone())
+        .collect();
+    (!uris.is_empty()).then_some(PlayRequest::Tracks {
+        uris,
+        start_index: 0,
+    })
+}
+
 /// Plays the chosen song and the ones after it. Returns `None` if it can't be played.
 pub fn play_from(rows: &[Rc<TrackRow>], index: usize) -> Option<PlayRequest> {
     let chosen = rows.get(index)?;
     if !chosen.track.playable {
         return None;
     }
-    let uris = rows[index..]
-        .iter()
-        .filter(|row| row.track.playable)
-        .take(PLAY_LIMIT)
-        .map(|row| row.track.uri.clone())
-        .collect();
-    Some(PlayRequest::Tracks {
-        uris,
-        start_index: 0,
-    })
+    play_tracks(rows[index..].iter().map(|row| &row.track))
 }
 
 #[cfg(test)]

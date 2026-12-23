@@ -35,6 +35,11 @@ impl<T: PartialEq> History<T> {
         true
     }
 
+    /// Swaps the open page for another one, without remembering it.
+    pub fn replace(&mut self, page: T) {
+        self.current = page;
+    }
+
     /// Goes back one page. Returns false if there is none.
     pub fn go_back(&mut self) -> bool {
         let Some(page) = self.back.pop() else {

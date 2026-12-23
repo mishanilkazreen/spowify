@@ -11,6 +11,9 @@ export component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
     callback edited(string);
     callback accepted(string);
+    // Called when the down arrow is pressed.
+    callback left-down();
+    out property <bool> has-focus: input.has-focus;
 
     public function take-focus() { input.focus(); }
     public function clear() {
@@ -55,6 +58,10 @@ export component Field inherits Rectangle {
                 key-pressed(event) => {
                     if (event.text == Key.Escape && self.text != "") {
                         root.clear();
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow) {
+                        root.left-down();
                         return accept;
                     }
                     reject

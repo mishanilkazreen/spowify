@@ -14,7 +14,8 @@ use spowify_core::model::{
     NamedRef, PlaybackStatus, PlayerState, Queue, QueueEntry, QueueSource, SoloistStatus, Track,
 };
 use spowify_core::spotify::{
-    Card, CardKind, Device, HeardTrack, Page, PlayRequest, PlaylistDetail, Profile, TrackRow,
+    AlbumDetail, AlbumKind, ArtistDetail, Card, CardKind, Device, HeardTrack, Page, PlayRequest,
+    PlaylistAbout, PlaylistDetail, Profile, SearchResults, TrackRow,
 };
 use tokio::sync::watch;
 
@@ -24,7 +25,9 @@ use crate::format::now_ms;
 
 const SONGS: u32 = 230;
 const PLAYLISTS: u32 = 24;
-const SAVED_ALBUMS: u32 = 30;
+const ALBUMS_MADE: u32 = 29;
+const ALBUM_SONGS: u32 = 8;
+const FOUND: usize = 10;
 const HEARD: u32 = 50;
 const PAGE: u32 = 50;
 const DEVICE_NAME: &str = "Spowify (mock)";
@@ -76,6 +79,12 @@ pub enum Scenario {
 
 pub fn track_row(position: u32) -> TrackRow {
     let n = position as usize;
+    let album = album(position / ALBUM_SONGS);
+    let main = artist_of(position / ALBUM_SONGS);
+    let mut artists = vec![named(&artist(main))];
+    if n % 4 == 1 {
+        artists.push(named(&artist((main + 1 + n / 4 % 4) % ARTISTS.len())));
+    }
     TrackRow {
         track: Track {
             id: Some(format!("m{n}")),
@@ -84,21 +93,26 @@ pub fn track_row(position: u32) -> TrackRow {
             duration_ms: 120_000 + (position as u64 * 7_919) % 180_000,
             explicit: n % 5 == 2,
             playable: n % 17 != 13,
-            artists: vec![NamedRef {
-                id: None,
-                uri: None,
-                name: ARTISTS[n % ARTISTS.len()].into(),
-            }],
-            album: Some(NamedRef {
-                id: None,
-                uri: Some(format!("spotify:album:a{}", n % ALBUMS.len())),
-                name: ALBUMS[n % ALBUMS.len()].into(),
-            }),
+            artists,
+            album: Some(named(&album)),
             image_url: Some(format!("https://covers.invalid/{}", n % 40)),
         },
         added_at: None,
         position,
     }
+}
+
+fn named(card: &Card) -> NamedRef {
+    NamedRef {
+        id: Some(card.id.clone()),
+        uri: Some(card.uri.clone()),
+        name: card.name.clone(),
+    }
+}
+
+/// Returns the number of the artist who made an album.
+fn artist_of(album: u32) -> usize {
+    album as usize % ARTISTS.len()
 }
 
 pub fn playlist(n: u32) -> Card {
@@ -115,6 +129,15 @@ pub fn playlist(n: u32) -> Card {
         editable: n % 3 != 2,
         owned: n % 3 != 2,
         song_count: Some(song_count(n)),
+        album_kind: None,
+        release_year: None,
+        artists: Vec::new(),
+        playlist: Some(PlaylistAbout {
+            owner: owner(n).into(),
+            description: "Windows open, something on the stove.".into(),
+            public: n % 3 == 1,
+            snapshot_id: "v1".into(),
+        }),
     }
 }
 
@@ -136,21 +159,28 @@ fn songs_of(playlist: u32) -> Vec<u32> {
         .collect()
 }
 
-fn album(n: u32) -> Card {
+pub fn album(n: u32) -> Card {
     Card {
         kind: CardKind::Album,
         id: format!("a{n}"),
         uri: format!("spotify:album:a{n}"),
         name: format!("{} {}", ALBUMS[n as usize % ALBUMS.len()], n + 1),
-        subtitle: ARTISTS[n as usize % ARTISTS.len()].into(),
+        subtitle: ARTISTS[artist_of(n)].into(),
         image_url: Some(format!("https://covers.invalid/{}", 70 + n)),
         editable: false,
         owned: false,
         song_count: None,
+        album_kind: Some(match n % 3 {
+            2 => AlbumKind::Single,
+            _ => AlbumKind::Album,
+        }),
+        release_year: Some((2025 - n % 9).to_string()),
+        artists: vec![named(&artist(artist_of(n)))],
+        playlist: None,
     }
 }
 
-fn artist(n: usize) -> Card {
+pub fn artist(n: usize) -> Card {
     Card {
         kind: CardKind::Artist,
         id: format!("r{n}"),
@@ -161,7 +191,42 @@ fn artist(n: usize) -> Card {
         editable: false,
         owned: false,
         song_count: None,
+        album_kind: None,
+        release_year: None,
+        artists: Vec::new(),
+        playlist: None,
     }
+}
+
+pub fn album_detail(n: u32) -> AlbumDetail {
+    AlbumDetail {
+        card: album(n),
+        artists: vec![named(&artist(artist_of(n)))],
+        release_date: Some(format!("{}-04-12", 2025 - n % 9)),
+        tracks: page(0, ALBUM_SONGS, |at| track_row(n * ALBUM_SONGS + at).track),
+    }
+}
+
+pub fn artist_detail(n: usize) -> ArtistDetail {
+    ArtistDetail {
+        card: artist(n),
+        albums: albums_by(n, 0),
+    }
+}
+
+fn albums_by(artist: usize, offset: u32) -> Page<Card> {
+    let theirs: Vec<u32> = (0..ALBUMS_MADE)
+        .filter(|n| artist_of(*n) == artist)
+        .collect();
+    let total = u32::try_from(theirs.len()).unwrap_or(u32::MAX);
+    page(offset, total, |at| album(theirs[at as usize]))
+}
+
+/// Reads the number from a made-up id such as `a12`.
+fn made_up(id: &str, kind: char) -> Result<u32> {
+    id.strip_prefix(kind)
+        .and_then(|number| number.parse().ok())
+        .ok_or_else(|| AppError::new(ErrorKind::NotFound, "Spotify couldn't find that."))
 }
 
 /// Reads the song number from a made-up URI.
@@ -182,7 +247,7 @@ fn encode(picture: &RgbImage) -> Vec<u8> {
     bytes.into_inner()
 }
 
-/// Draws a made-up cover for any address. Some are wide, to test that covers aren't cropped.
+/// Draws a made-up cover for any address. Some are wide or tall.
 pub struct Covers;
 
 impl Fetch for Covers {
@@ -191,9 +256,13 @@ impl Fetch for Covers {
         let shade = |step: u32| u8::try_from(50 + (n * step) % 170).unwrap_or(u8::MAX);
         let ground = Rgb([shade(53), shade(97), shade(151)]);
         let disc = Rgb([shade(29), shade(71), shade(113)]);
-        let height = if n % 7 == 3 { 200 } else { 300 };
+        let (width, height) = match n % 7 {
+            3 => (300, 200),
+            4 => (200, 300),
+            _ => (300, 300),
+        };
         let (across, down) = (90 + n * 37 % 130, 90 + n * 59 % 60);
-        let picture = RgbImage::from_fn(300, height, |x, y| {
+        let picture = RgbImage::from_fn(width, height, |x, y| {
             let away = x.abs_diff(across).pow(2) + y.abs_diff(down).pow(2);
             if away < 80 * 80 { disc } else { ground }
         });
@@ -268,8 +337,12 @@ impl Mock {
 
     fn play_context(&self, uri: &str, offset_uri: Option<&str>) {
         let playlist = uri.strip_prefix("spotify:playlist:");
+        let album = uri
+            .strip_prefix("spotify:album:")
+            .and_then(|id| made_up(id, 'a').ok());
         let songs = playlist
             .and_then(|id| lock(&self.contents).get(id).cloned())
+            .or_else(|| album.map(|n| (n * ALBUM_SONGS..(n + 1) * ALBUM_SONGS).collect()))
             .unwrap_or_else(|| (0..12).collect());
         let first = offset_uri.and_then(number);
         *lock(&self.playing) = Playing {
@@ -342,6 +415,9 @@ impl Mock {
         if let (Some(card), Some(songs)) = (card, contents.get_mut(id)) {
             change(card, songs);
             card.song_count = u32::try_from(songs.len()).ok();
+            if let Some(about) = &mut card.playlist {
+                about.snapshot_id.push('+');
+            }
         }
     }
 }
@@ -383,7 +459,7 @@ impl Backend for Mock {
         Ok(Profile {
             id: "robin".into(),
             name: PEOPLE[0].into(),
-            image_url: None,
+            image_url: Some("https://covers.invalid/151".into()),
         })
     }
 
@@ -413,7 +489,7 @@ impl Backend for Mock {
     }
 
     async fn saved_albums(&self, offset: u32) -> Result<Page<Card>> {
-        Ok(page(offset, SAVED_ALBUMS, album))
+        Ok(page(offset, ALBUMS_MADE, album))
     }
 
     async fn followed_artists(&self) -> Result<Vec<Card>> {
@@ -426,12 +502,13 @@ impl Backend for Mock {
 
     async fn playlist(&self, id: &str) -> Result<PlaylistDetail> {
         let card = self.find_playlist(id)?;
+        let about = card.playlist.clone().unwrap_or_default();
         Ok(PlaylistDetail {
-            description: "Windows open, something on the stove.".into(),
-            owner_name: card.subtitle.clone(),
+            description: about.description,
+            owner_name: about.owner,
             editable: card.editable,
-            public: false,
-            snapshot_id: String::new(),
+            public: about.public,
+            snapshot_id: about.snapshot_id,
             tracks: Some(self.playlist_tracks(id, 0).await?),
             card,
         })
@@ -471,13 +548,48 @@ impl Backend for Mock {
         Ok(card)
     }
 
-    async fn find_songs(&self, text: &str) -> Result<Vec<Track>> {
-        let text = text.to_lowercase();
-        let songs = (0..SONGS).map(|n| track_row(n).track);
-        Ok(songs
-            .filter(|song| song.name.to_lowercase().contains(&text))
-            .take(10)
-            .collect())
+    async fn search(&self, text: &str) -> Result<SearchResults> {
+        let text = text.trim().to_lowercase();
+        let matches = |name: &str| name.to_lowercase().contains(&text);
+        let playlists = lock(&self.playlists).clone();
+        let cards = |cards: &mut dyn Iterator<Item = Card>| {
+            cards
+                .filter(|card| matches(&card.name))
+                .take(FOUND)
+                .collect()
+        };
+        Ok(SearchResults {
+            tracks: (0..SONGS)
+                .map(|n| track_row(n).track)
+                .filter(|song| matches(&song.name))
+                .take(FOUND)
+                .collect(),
+            albums: cards(&mut (0..ALBUMS_MADE).map(album)),
+            artists: cards(&mut (0..ARTISTS.len()).map(artist)),
+            playlists: cards(&mut playlists.into_iter()),
+        })
+    }
+
+    async fn album(&self, id: &str) -> Result<AlbumDetail> {
+        let n = made_up(id, 'a')?;
+        Ok(album_detail(n))
+    }
+
+    async fn album_tracks(&self, id: &str, offset: u32) -> Result<Page<Track>> {
+        let n = made_up(id, 'a')?;
+        Ok(page(offset, ALBUM_SONGS, |at| {
+            track_row(n * ALBUM_SONGS + at).track
+        }))
+    }
+
+    async fn artist(&self, id: &str) -> Result<ArtistDetail> {
+        let n = made_up(id, 'r')?;
+        Ok(artist_detail(n as usize))
+    }
+
+    async fn artist_albums(&self, id: &str, offset: u32) -> Result<Page<Card>> {
+        let n = made_up(id, 'r')?;
+        Ok(albums_by(n as usize, offset))
     }
 
     async fn check_saved(&self, uris: &[String]) -> Result<Vec<bool>> {
@@ -544,17 +656,25 @@ impl Backend for Mock {
                     lock(&self.saved).remove(&uri);
                 }
             }
-            Command::AddToPlaylist { playlist, uri } => {
-                self.change_playlist(&playlist, |_, songs| songs.extend(number(&uri)));
+            Command::AddToPlaylist { playlist, uris } => {
+                let added = uris.iter().filter_map(|uri| number(uri));
+                self.change_playlist(&playlist, |_, songs| songs.extend(added));
             }
             Command::RemoveFromPlaylist { playlist, uri } => {
                 self.change_playlist(&playlist, |_, songs| {
                     songs.retain(|n| Some(*n) != number(&uri));
                 });
             }
-            Command::UpdatePlaylist { playlist, name, .. } => {
-                self.change_playlist(&playlist, |card, _| card.name = name);
-            }
+            Command::UpdatePlaylist {
+                playlist,
+                name,
+                description,
+            } => self.change_playlist(&playlist, |card, _| {
+                card.name = name;
+                if let Some(about) = &mut card.playlist {
+                    about.description = description;
+                }
+            }),
             Command::Transfer(_) | Command::OpenInSpotify(_) => {}
         }
         Ok(())

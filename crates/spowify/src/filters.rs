@@ -144,6 +144,10 @@ mod tests {
             editable: owned,
             owned,
             song_count: None,
+            album_kind: None,
+            release_year: None,
+            artists: Vec::new(),
+            playlist: None,
         })
     }
 

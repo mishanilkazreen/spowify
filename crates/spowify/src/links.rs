@@ -22,9 +22,13 @@ pub fn is_liked_songs(context_uri: &str) -> bool {
     context_uri == LIKED || context_uri.ends_with(":collection")
 }
 
-/// Checks whether a song can be saved. Local files can't.
-pub fn can_be_saved(track_uri: &str) -> bool {
-    track_uri.starts_with("spotify:track:") || track_uri.starts_with("spotify:episode:")
+pub fn is_song(uri: &str) -> bool {
+    uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:")
+}
+
+/// Checks whether something can be saved or followed. Local files can't.
+pub fn can_be_saved(uri: &str) -> bool {
+    is_song(uri) || uri.starts_with("spotify:album:") || uri.starts_with("spotify:artist:")
 }
 
 #[cfg(test)]

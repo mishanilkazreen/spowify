@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use spowify_core::error::Result;
 use spowify_core::model::Track;
-use spowify_core::spotify::{Card, Device, HeardTrack, Page, PlaylistDetail, Profile, TrackRow};
+use spowify_core::spotify::{
+    AlbumDetail, ArtistDetail, Card, Device, HeardTrack, Page, PlaylistDetail, Profile,
+    SearchResults, TrackRow,
+};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::backend::{Backend, Command};
@@ -24,6 +27,8 @@ pub enum Source {
     Liked,
     /// Holds the playlist's id.
     Playlist(String),
+    /// Holds the album's id.
+    Album(String),
 }
 
 pub enum Request {
@@ -47,12 +52,38 @@ pub enum Request {
         id: String,
         epoch: u32,
     },
+    /// Loads an album's details and its first page of songs.
+    Album {
+        id: String,
+        epoch: u32,
+    },
+    /// Loads an artist's details and their first page of albums.
+    Artist {
+        id: String,
+        epoch: u32,
+    },
+    /// Loads the playing song's artist for the Now playing panel.
+    NowArtist(String),
+    ArtistAlbums {
+        id: String,
+        offset: u32,
+        epoch: u32,
+    },
+    Search {
+        text: String,
+        epoch: u32,
+    },
     CheckSaved(Vec<String>),
     /// Adds a song to a playlist, or removes it. Doesn't add a song that is already there.
     Place {
         playlist: String,
         uri: String,
         inside: bool,
+    },
+    /// Adds songs to a new playlist, without checking for duplicates.
+    Fill {
+        playlist: String,
+        uris: Vec<String>,
     },
     CreatePlaylist {
         name: String,
@@ -97,6 +128,26 @@ pub enum Event {
         epoch: u32,
         detail: Result<Box<PlaylistDetail>>,
     },
+    Album {
+        epoch: u32,
+        detail: Result<Box<AlbumDetail>>,
+    },
+    Artist {
+        epoch: u32,
+        detail: Result<Box<ArtistDetail>>,
+    },
+    NowArtist {
+        id: String,
+        detail: Result<Box<ArtistDetail>>,
+    },
+    ArtistAlbums {
+        epoch: u32,
+        page: Result<Page<Card>>,
+    },
+    Found {
+        epoch: u32,
+        results: Result<Box<SearchResults>>,
+    },
     Saved {
         uri: String,
         saved: bool,
@@ -109,6 +160,11 @@ pub enum Event {
         playlist: String,
         uri: String,
         outcome: Result<Placed>,
+    },
+    Filled {
+        playlist: String,
+        uris: Vec<String>,
+        result: Result<()>,
     },
     PlaylistCreated(Result<Card>),
     PlaylistUpdated {
@@ -186,11 +242,35 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
             page: match &source {
                 Source::Liked => backend.saved_tracks(offset).await,
                 Source::Playlist(id) => backend.playlist_tracks(id, offset).await,
+                Source::Album(id) => {
+                    let page = backend.album_tracks(id, offset).await;
+                    page.map(|page| album_rows(page, offset))
+                }
             },
         },
         Request::Playlist { id, epoch } => Event::Playlist {
             epoch,
             detail: backend.playlist(&id).await.map(Box::new),
+        },
+        Request::Album { id, epoch } => Event::Album {
+            epoch,
+            detail: backend.album(&id).await.map(Box::new),
+        },
+        Request::Artist { id, epoch } => Event::Artist {
+            epoch,
+            detail: backend.artist(&id).await.map(Box::new),
+        },
+        Request::NowArtist(id) => Event::NowArtist {
+            detail: backend.artist(&id).await.map(Box::new),
+            id,
+        },
+        Request::ArtistAlbums { id, offset, epoch } => Event::ArtistAlbums {
+            epoch,
+            page: backend.artist_albums(&id, offset).await,
+        },
+        Request::Search { text, epoch } => Event::Found {
+            epoch,
+            results: backend.search(&text).await.map(Box::new),
         },
         Request::CheckSaved(uris) => Event::CheckedSaved {
             saved: backend.check_saved(&uris).await,
@@ -205,6 +285,17 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
             playlist,
             uri,
         },
+        Request::Fill { playlist, uris } => {
+            let command = Command::AddToPlaylist {
+                playlist: playlist.clone(),
+                uris: uris.clone(),
+            };
+            Event::Filled {
+                result: backend.run(command).await,
+                playlist,
+                uris,
+            }
+        }
         Request::CreatePlaylist { name, description } => {
             Event::PlaylistCreated(backend.create_playlist(&name, &description).await)
         }
@@ -227,10 +318,26 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
         }
         Request::FindSongs { text, epoch } => Event::FoundSongs {
             epoch,
-            songs: backend.find_songs(&text).await,
+            songs: backend.search(&text).await.map(|found| found.tracks),
         },
         Request::Devices => Event::Devices(backend.devices().await),
     })
+}
+
+/// Turns a page of an album into rows like a playlist's.
+pub fn album_rows(page: Page<Track>, offset: u32) -> Page<TrackRow> {
+    let rows = (offset..)
+        .zip(page.items)
+        .map(|(position, track)| TrackRow {
+            track,
+            added_at: None,
+            position,
+        });
+    Page {
+        items: rows.collect(),
+        total: page.total,
+        next_offset: page.next_offset,
+    }
 }
 
 async fn library_page<B: Backend>(backend: &B, shelf: Shelf, offset: u32) -> Result<Page<Card>> {
@@ -258,7 +365,10 @@ async fn place<B: Backend>(backend: &B, playlist: &str, uri: &str, inside: bool)
     if backend.playlist_contains(&playlist, &uri).await? {
         return Ok(Placed::AlreadyThere);
     }
-    let command = Command::AddToPlaylist { playlist, uri };
+    let command = Command::AddToPlaylist {
+        playlist,
+        uris: vec![uri],
+    };
     backend.run(command).await.map(|()| Placed::Added)
 }
 

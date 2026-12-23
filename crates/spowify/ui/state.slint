@@ -4,11 +4,19 @@ import { Tint } from "theme.slint";
 // Whether a song is in Liked songs. `none` means it can't be saved, such as a local file.
 export enum Saved { unknown, no, yes, none }
 
+// A name that opens a page. The URI is empty if there is none.
+export struct NameLink {
+    name: string,
+    uri: string,
+}
+
 export struct SongRow {
     uri: string,
     title: string,
+    // The names of all artists together.
     artist: string,
-    album: string,
+    artists: [NameLink],
+    album: NameLink,
     // The length, start time or time since it was played, depending on the list.
     time: string,
     cover: image,
@@ -20,6 +28,7 @@ export struct SongRow {
 
 // A playlist, album or artist.
 export struct CardRow {
+    uri: string,
     name: string,
     detail: string,
     cover: image,
@@ -27,8 +36,6 @@ export struct CardRow {
     playing: bool,
     // True while its page is open.
     open: bool,
-    // True if it has its own page. Others can only be played.
-    has-page: bool,
     is-liked-songs: bool,
 }
 
@@ -55,7 +62,7 @@ export enum SoloistStage {
     failed,
 }
 
-export enum Page { home, playlists, songs, settings, about }
+export enum Page { home, playlists, songs, artist, search, settings, about }
 
 export enum Repeat { off, all, one }
 
@@ -71,6 +78,8 @@ export global Nav {
     callback back();
     callback forward();
     callback open(Page);
+    // Opens the page of a playlist, album or artist by its URI.
+    callback open-item(string);
 
     // Opens a panel, or closes it if it is already open.
     public function toggle-side(view: Side) {
@@ -103,9 +112,26 @@ export global Setup {
     callback restart();
 }
 
+// The window's own frame, which the top bar replaces.
+export global Frame {
+    // False where the system draws the window's buttons.
+    in property <bool> own-buttons: true;
+    // The space for the system's buttons on the left.
+    in property <length> left-room;
+    in-out property <bool> maximized;
+    in-out property <bool> minimized;
+    // True while the user works in this window.
+    in property <bool> active;
+    callback close();
+    // Opens the system's window menu at a position in the window.
+    callback show-menu(length, length);
+}
+
 export global Profile {
     in property <string> name;
     in property <string> initial;
+    // Blank until it has loaded, or if there is none.
+    in property <image> picture;
     callback open-in-spotify();
 }
 
@@ -121,8 +147,6 @@ export global Library {
     in property <Kind> kind: all;
     in property <Sort> sort: spotify;
     in property <string> text;
-    // The placeholder in the search field.
-    in property <string> prompt;
 
     callback activate(int);
     callback need-more();
@@ -134,7 +158,6 @@ export global Library {
 
 export global Playlists {
     in property <[CardRow]> rows;
-    callback open(int);
     callback need-more();
 }
 
@@ -151,15 +174,15 @@ export global Home {
     in property <bool> failed;
 
     callback carry-on();
-    callback open-tile(int);
     callback play-heard(int);
     callback retry();
 }
 
 export enum Order { playlist, title, artist, album, added, length }
 
-// The open playlist or Liked songs.
+// The open playlist, album or Liked songs.
 export global Songs {
+    in property <string> uri;
     in property <string> title;
     in property <string> kind;
     in property <string> description;
@@ -169,6 +192,11 @@ export global Songs {
     in property <image> cover;
     in property <Tint> tint;
     in property <bool> is-liked-songs;
+    in property <bool> is-album;
+    // The album's artists.
+    in property <[NameLink]> artists;
+    // Whether the album is in the library.
+    in property <Saved> saved: none;
     in property <bool> editable;
     // True if Spotify doesn't let the app read the songs.
     in property <bool> hidden;
@@ -178,7 +206,16 @@ export global Songs {
     in property <bool> failed;
     in-out property <int> selected: 0;
     in property <Order> order: playlist;
-    in property <string> text;
+    in-out property <string> text;
+    // True while the search field is open.
+    in-out property <bool> searching;
+    in-out property <length> scroll;
+    // The number of songs, or -1 if it isn't known.
+    in property <int> expected: -1;
+    // True if nothing was known about the playlist when it opened.
+    in property <bool> opened-blank;
+    // True once the page has been loading for a while.
+    in property <bool> slow;
 
     callback activate(int);
     callback need-more();
@@ -192,6 +229,53 @@ export global Songs {
     callback current-row() -> int;
 }
 
+export global Artist {
+    in property <string> uri;
+    in property <string> name;
+    in property <string> summary;
+    in property <image> picture;
+    in property <Tint> tint;
+    in property <Saved> followed;
+    in property <bool> playing;
+    in property <[CardRow]> albums;
+    in-out property <length> scroll;
+    // True once the page has been loading for a while.
+    in property <bool> slow;
+    in property <bool> loading;
+    in property <bool> failed;
+
+    callback play();
+    callback open-in-spotify();
+    callback need-more();
+    callback retry();
+}
+
+// The search field at the top and the results page.
+export global Search {
+    in-out property <string> text;
+    in property <string> prompt;
+    // True while the field has keyboard focus.
+    in-out property <bool> typing;
+    in property <string> note;
+    in property <bool> failed;
+    in property <bool> has-best;
+    // True if the best result is a song.
+    in property <bool> best-plays;
+    in property <string> best-name;
+    in property <string> best-detail;
+    in property <image> best-cover;
+    in property <[SongRow]> songs;
+    in property <[CardRow]> artists;
+    in property <[CardRow]> albums;
+    in property <[CardRow]> playlists;
+
+    callback edited(string);
+    callback accepted(string);
+    callback open-best();
+    callback play(int);
+    callback retry();
+}
+
 export global Playback {
     in property <bool> has-track;
     in property <bool> playing;
@@ -203,8 +287,10 @@ export global Playback {
     in property <bool> muted;
     in property <string> title;
     in property <string> artist;
-    // The name of the playlist or album being played, or the artist if unknown.
-    in property <string> source;
+    in property <[NameLink]> artists;
+    in property <NameLink> album;
+    // The playlist or album being played, or the artist's name if unknown.
+    in property <NameLink> source;
     in property <image> cover;
     in property <image> large-cover;
     in property <Tint> tint;
@@ -214,6 +300,8 @@ export global Playback {
     in property <string> duration-text: "0:00";
     in property <float> volume;
 
+    // Returns the first letters of a text.
+    pure callback first-letters(string, int) -> string;
     callback toggle();
     callback next();
     callback previous();
@@ -228,6 +316,24 @@ export global Playback {
 export global Queue {
     in property <[SongRow]> rows;
     in property <string> note;
+}
+
+// An artist of the playing song.
+export struct PersonRow {
+    name: string,
+    uri: string,
+    followed: Saved,
+}
+
+// The cards below the song in the Now playing panel.
+export global NowCards {
+    // The song's first artist.
+    in property <NameLink> artist;
+    in property <image> picture;
+    in property <string> summary;
+    in property <[PersonRow]> people;
+    in property <[CardRow]> more;
+    callback refresh();
 }
 
 export global Activity {
@@ -249,11 +355,39 @@ export global Saving {
     // A short message shown instead of the title.
     in property <string> note;
     in-out property <int> selected: 0;
+    in property <string> uri;
+    in property <bool> in-burrow;
 
     callback like(string);
+    // Saves or removes an album, or follows or unfollows an artist.
+    callback toggle(string);
     callback open(string, string);
     callback pick(int);
     callback new-playlist();
+}
+
+// A tray for songs to keep for later. Its songs are only kept in memory.
+export global Burrow {
+    // The name in the interface. Change it here.
+    out property <string> name: "Burrow";
+    // What is dragged. The app looks at `dragging` instead, so this only marks its own drags.
+    in property <data-transfer> parcel;
+    in property <[SongRow]> songs;
+    in property <string> count;
+    in-out property <bool> open;
+    // True while a song is dragged.
+    in property <bool> dragging;
+    // True if the dragged song is already in the tray.
+    in property <bool> duplicate;
+
+    // Starts dragging a song, or stops if the URI is empty.
+    callback drag(string);
+    callback drop();
+    // Puts a song in, or takes it out if it is already there.
+    callback toggle(string);
+    callback remove(int);
+    callback play-all();
+    callback make-playlist();
 }
 
 export enum DialogKind { new-playlist, details, add-songs }

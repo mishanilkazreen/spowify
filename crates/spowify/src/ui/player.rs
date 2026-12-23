@@ -10,12 +10,13 @@ use spowify_core::model::{PlaybackStatus, PlayerState, Queue, RepeatMode, Track}
 use spowify_core::spotify::{Device, PlayRequest};
 
 use super::Ui;
-use super::shared::{Shared, artists};
+use super::shared::{Shared, artist_links, artists, link};
 use crate::backend::Command;
 use crate::controller::Request;
+use crate::covers::Shape;
 use crate::format::{clock, now_ms, position_ms, start_times, wall_clock};
 use crate::models::Rows;
-use crate::{AppWindow, DeviceRow, Devices, Playback, Repeat, Saved, SongRow, links};
+use crate::{AppWindow, DeviceRow, Devices, NameLink, Playback, Repeat, Saved, SongRow, links};
 
 /// How often to update the position while playing.
 const TICK: Duration = Duration::from_millis(500);
@@ -90,6 +91,10 @@ fn same_time(a: Option<u64>, b: Option<u64>) -> bool {
 impl Ui {
     pub(super) fn connect_player(self: &Rc<Self>, window: &AppWindow) {
         let playback = window.global::<Playback>();
+        playback.on_first_letters(|text, count| {
+            let count = usize::try_from(count).unwrap_or(0);
+            text.chars().take(count).collect::<String>().into()
+        });
         playback.on_toggle(self.on(|ui| ui.toggle()));
         playback.on_next(self.on(|ui| ui.run(Command::Next)));
         playback.on_previous(self.on(|ui| ui.run(Command::Previous)));
@@ -141,6 +146,7 @@ impl Ui {
         self.context_changed(context);
         self.show_playback();
         self.show_page_playing();
+        self.show_artist_playing();
         self.show_queue();
         self.tick();
 
@@ -181,6 +187,7 @@ impl Ui {
                 .any(|uri| uri.as_deref() == Some(other))
         });
         self.check_saved(uri.as_deref().into_iter());
+        self.show_now();
     }
 
     fn context_changed(&self, context: Option<String>) {
@@ -195,6 +202,9 @@ impl Ui {
         };
         self.library.refresh(|card| affected(&card.uri));
         self.home.tiles.refresh(|card| affected(&card.uri));
+        self.search.refresh_cards(|card| affected(&card.uri));
+        self.artist.albums.refresh(|card| affected(&card.uri));
+        self.now.more.refresh(|card| affected(&card.uri));
         self.show_home();
     }
 
@@ -216,6 +226,9 @@ impl Ui {
             playback.set_uri(track.map_or_else(SharedString::default, |t| (&t.uri).into()));
             playback.set_title(track.map_or_else(SharedString::default, |t| (&t.name).into()));
             playback.set_artist(track.map_or_else(SharedString::default, artists));
+            playback.set_artists(track.map(artist_links).unwrap_or_default());
+            let album = track.and_then(|track| track.album.as_ref());
+            playback.set_album(album.map(link).unwrap_or_default());
             playback.set_explicit(track.is_some_and(|track| track.explicit));
             let duration = track.map_or(0, |track| track.duration_ms);
             playback.set_duration_ms(duration as f32);
@@ -241,25 +254,34 @@ impl Ui {
         let known = context
             .as_deref()
             .and_then(|uri| self.library.name_of(uri).or_else(|| self.name_of_page(uri)));
+        let page = context.as_deref().filter(|_| known.is_some());
+        let page = page.unwrap_or_default().into();
         let source = known.unwrap_or_else(|| {
             let state = self.player.borrow();
             let artist = state.track.as_ref().and_then(|track| track.artists.first());
             artist.map(|artist| artist.name.clone()).unwrap_or_default()
         });
-        self.with_window(|window| window.global::<Playback>().set_source(source.into()));
+        self.with_window(|window| {
+            window.global::<Playback>().set_source(NameLink {
+                name: source.into(),
+                uri: page,
+            });
+        });
     }
 
     fn name_of_page(&self, uri: &str) -> Option<String> {
-        let id = self.songs.playlist_id()?;
-        let is_page = uri.strip_prefix("spotify:playlist:") == Some(id.as_str());
+        if let Some(card) = self.find_card(uri) {
+            return Some(card.name.clone());
+        }
+        let is_page = self.songs.uri() == uri;
         is_page.then(|| self.songs.details().0)
     }
 
     pub(super) fn show_player_covers(&self) {
         let state = self.player.borrow();
         let url = state.track.as_ref().and_then(|t| t.image_url.as_deref());
-        let small = self.shared.art(url, |sizes| sizes.bar);
-        let large = self.shared.art(url, |sizes| sizes.panel);
+        let small = self.shared.art(url, |sizes| sizes.bar, Shape::Whole);
+        let large = self.shared.art(url, |sizes| sizes.panel, Shape::Whole);
         self.with_window(|window| {
             let playback = window.global::<Playback>();
             playback.set_cover(small.image);

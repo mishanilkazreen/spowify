@@ -1,5 +1,5 @@
-//! Remembers which songs are in Liked songs and in playlists. Spotify can't list the playlists a
-//! song is in, so the app only remembers the ones it has seen.
+//! Remembers which songs, albums and artists are saved, and which songs are in playlists. Spotify
+//! can't list the playlists a song is in, so the app only remembers the ones it has seen.
 
 use std::collections::{HashMap, HashSet};
 
@@ -7,19 +7,19 @@ use crate::links;
 
 #[derive(Default)]
 pub struct SavedSongs {
-    /// Song URIs. `None` means the request hasn't been answered yet.
+    /// URIs of songs, albums and artists. `None` means the request hasn't been answered yet.
     liked: HashMap<String, Option<bool>>,
     /// Pairs of a playlist id and a song URI.
     placed: HashSet<(String, String)>,
 }
 
 impl SavedSongs {
-    /// Returns whether a song is in Liked songs, or `None` if unknown.
+    /// Returns whether something is saved or followed, or `None` if unknown.
     pub fn is_liked(&self, uri: &str) -> Option<bool> {
         self.liked.get(uri).copied().flatten()
     }
 
-    /// Returns the songs that haven't been checked yet and marks them as requested.
+    /// Returns the URIs that haven't been checked yet and marks them as requested.
     pub fn take_unknown<'a>(&mut self, uris: impl Iterator<Item = &'a str>) -> Vec<String> {
         let mut unknown = Vec::new();
         for uri in uris {

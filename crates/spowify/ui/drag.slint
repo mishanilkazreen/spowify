@@ -1,0 +1,10 @@
+import { Burrow } from "state.slint";
+
+// Lets the song inside be dragged to the tray in the library column.
+export component SongDrag inherits DragArea {
+    in property <string> uri;
+    enabled: uri != "";
+    allow-copy: true;
+    data: Burrow.parcel;
+    changed dragging => { Burrow.drag(self.dragging ? uri : ""); }
+}

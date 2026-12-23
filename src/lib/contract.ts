@@ -40,6 +40,9 @@ export interface Card {
   owned: boolean;
   // Known for most playlists, null for anything else.
   songCount: number | null;
+  // Only known for albums.
+  albumKind?: "album" | "single" | "compilation" | null;
+  releaseYear?: string | null;
 }
 
 export interface Page<T> {

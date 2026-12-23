@@ -1,9 +1,11 @@
 // The library column on the left.
-import { ListView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, Cover, Detail, Icon, IconButton, Label, Press } from "controls.slint";
+import { Button, Cover, Detail, Icon, IconButton, Label, LikedCover, Press } from "controls.slint";
 import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
+import { BurrowTray } from "burrow.slint";
+import { Field } from "field.slint";
 import { KeyList, ListRow } from "list.slint";
 import { CardRow, DialogKind, Dialogs, Kind, Library, Setup, Sort } from "state.slint";
 
@@ -104,13 +106,7 @@ component LibraryRow inherits ListRow {
         padding-right: Theme.gap;
         spacing: 10px;
         cross-axis-alignment: center;
-        if card.is-liked-songs: Rectangle {
-            width: Theme.cover-library;
-            height: Theme.cover-library;
-            border-radius: Theme.radius-cover;
-            background: Theme.raised;
-            Icon { source: Icons.check; size: 20px; tone: Theme.accent-text; }
-        }
+        if card.is-liked-songs: LikedCover { side: Theme.cover-library; }
         if !card.is-liked-songs: Cover { side: Theme.cover-library; source: card.cover; }
         VerticalLayout {
             alignment: center;
@@ -125,6 +121,8 @@ component LibraryRow inherits ListRow {
 }
 
 export component LibraryColumn inherits Rectangle {
+    property <bool> searching: Library.text != "";
+    property <length> tray-room: tray.height + 2 * Theme.gap;
     background: Theme.surface;
 
     VerticalLayout {
@@ -135,9 +133,21 @@ export component LibraryColumn inherits Rectangle {
             height: 34px;
             padding-left: 10px;
             cross-axis-alignment: center;
-            Icon { source: Icons.library; }
-            Rectangle { width: Theme.gap-medium; }
+            // Leaves enough room for the title in small windows.
+            if root.width > 240px: Icon { source: Icons.library; }
+            if root.width > 240px: Rectangle { width: Theme.gap-medium; }
             Label { text: "Your Library"; font-weight: Theme.bold; horizontal-stretch: 1; }
+            IconButton {
+                width: 28px;
+                icon: Icons.search;
+                label: "Search your library";
+                checkable: true;
+                checked: root.searching;
+                clicked => {
+                    root.searching = !root.searching;
+                    if (!root.searching) { Library.search(""); }
+                }
+            }
             FilterButton { width: 28px; }
             IconButton {
                 width: 28px;
@@ -146,6 +156,14 @@ export component LibraryColumn inherits Rectangle {
                 enabled: Setup.signed-in;
                 clicked => { Dialogs.open(DialogKind.new-playlist); }
             }
+        }
+        if root.searching: Field {
+            height: Theme.pill-height;
+            icon: Icons.search;
+            placeholder: "Search your library";
+            text: Library.text;
+            edited(text) => { Library.search(text); }
+            init => { self.take-focus(); }
         }
         Chips { }
         if Library.rows.length == 0 && !Library.loading && !Library.failed && Library.text != "": HorizontalLayout {
@@ -159,34 +177,60 @@ export component LibraryColumn inherits Rectangle {
             selected <=> Library.selected;
             activate(index) => { Library.activate(index); }
             near-end => { Library.need-more(); }
-            scroll <=> list.content-y;
-            view-height: list.visible-height;
+            scroll <=> view.content-y;
+            view-height: view.visible-height - root.tray-room;
 
-            list := ListView {
-                for row[i] in Library.rows: LibraryRow {
-                    card: row;
-                    index: i;
-                    label: row.name + ", " + row.detail + (row.playing ? ", playing" : "") + (row.has-page ? "" : ". Plays when chosen");
-                    selected: keys.selected == i;
-                    lit: row.open || (!row.has-page && keys.selected == i);
-                    ring: keys.focused && keys.selected == i;
+            view := ScrollView {
+                property <length> rows-height: Library.rows.length * Theme.row-height;
+                property <int> first: clamp(floor(-self.content-y / Theme.row-height), 0, Library.rows.length);
+                // Only creates the visible rows and reuses them while scrolling.
+                property <int> in-sight: min(ceil(self.visible-height / Theme.row-height) + 1, Library.rows.length - first);
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                // Leaves room at the end, so that the last rows can be scrolled out from under the tray.
+                content-height: rows-height + (Library.loading || Library.failed ? 42px : 0px) + root.tray-room;
+
+                for slot in view.in-sight: LibraryRow {
+                    property <int> at: view.first + slot;
+                    x: 0px;
+                    y: self.at * Theme.row-height;
+                    width: view.visible-width;
+                    card: Library.rows[self.at];
+                    index: self.at;
+                    label: self.card.name + ", " + self.card.detail + (self.card.playing ? ", playing" : "");
+                    selected: keys.selected == self.at;
+                    lit: self.card.open;
+                    ring: keys.focused && keys.selected == self.at;
                     chosen => {
-                        keys.selected = i;
+                        keys.selected = self.at;
                         keys.take-focus();
-                        if (row.has-page) { Library.activate(i); }
+                        Library.activate(self.at);
                     }
-                    activated => { if (!row.has-page) { Library.activate(i); } }
-                    accessible-action-default => { Library.activate(i); }
+                    activated => { }
+                    accessible-action-default => { Library.activate(self.at); }
+                }
+                HorizontalLayout {
+                    x: 0px;
+                    y: view.rows-height + Theme.gap-small;
+                    height: Theme.pill-height;
+                    padding-left: 10px;
+                    alignment: start;
+                    if Library.loading: Detail { text: "Loading..."; }
+                    if Library.failed: Button { text: "Try loading your library again"; clicked => { Library.retry(); } }
                 }
             }
         }
-        if Library.loading: HorizontalLayout {
-            padding-left: 10px;
-            Detail { height: 28px; text: "Loading..."; }
-        }
-        if Library.failed: HorizontalLayout {
-            padding-bottom: Theme.gap;
-            Button { text: "Try loading your library again"; clicked => { Library.retry(); } }
-        }
+    }
+    // Covers the library below the tray's rounded corners.
+    Rectangle {
+        y: tray.y + Theme.radius-card;
+        height: root.height - self.y;
+        background: Theme.surface;
+    }
+    tray := BurrowTray {
+        x: Theme.gap;
+        y: root.height - self.height - Theme.gap;
+        width: root.width - 2 * Theme.gap;
+        list-room: min(220px, root.height * 35%);
     }
 }

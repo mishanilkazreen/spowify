@@ -1,24 +1,27 @@
-//! Handles the page for playlists and Liked songs.
+//! Handles the page for playlists, albums and Liked songs.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use slint::{ComponentHandle, ModelRc, SharedString};
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, VecModel};
 use spowify_core::error::Result;
-use spowify_core::spotify::{Card, Page, PlayRequest, PlaylistDetail, TrackRow};
+use spowify_core::model::Track;
+use spowify_core::spotify::{AlbumDetail, Card, Page, PlayRequest, PlaylistDetail, TrackRow};
 
-use super::shared::Shared;
+use super::shared::{Shared, album_kind, link};
 use super::{Ui, initial};
 use crate::backend::Command;
-use crate::controller::{Request, Source};
+use crate::controller::{Request, Source, album_rows};
+use crate::covers::Shape;
 use crate::filters::SongFilter;
 use crate::format::{clock, hours_and_minutes, plain_text, songs};
 use crate::library::{Pager, play_from};
 use crate::links;
 use crate::models::Rows;
-use crate::{AppWindow, Order, SongRow, Songs};
+use crate::recent::Recent;
+use crate::{AppWindow, NameLink, Order, Saved, SongRow, Songs};
 
-/// The playlist's details, without its songs.
+/// The details of the playlist or album, without its songs.
 #[derive(Default)]
 struct About {
     uri: String,
@@ -32,15 +35,124 @@ struct About {
     song_count: Option<u32>,
     /// True if Spotify doesn't let the app read the songs.
     hidden: bool,
+    /// The album, once something about it is known.
+    album: Option<Rc<Card>>,
+    artists: Vec<NameLink>,
+    /// True for a playlist of which only the URI was known when it opened. Every line then keeps its
+    /// place, even if it stays empty.
+    opened_blank: bool,
+}
+
+/// An opened playlist, album or Liked songs.
+#[derive(Default)]
+struct List {
+    about: About,
+    /// All loaded songs in their original order.
+    all: Vec<Rc<TrackRow>>,
+    pages: Pager,
+    filter: SongFilter,
+    /// The version of the playlist these songs are from. Empty if unknown.
+    snapshot: String,
+    /// The epoch of the request that checks whether the songs have changed.
+    checking: Option<u32>,
+    /// The changed songs, until as many have loaded as are on show.
+    newer: Option<Newer>,
+    selected: i32,
+    scroll: f32,
+}
+
+struct Newer {
+    all: Vec<Rc<TrackRow>>,
+    pages: Pager,
+    snapshot: String,
+}
+
+impl List {
+    fn is_same(&self, snapshot: &str, page: &Page<TrackRow>) -> bool {
+        if !snapshot.is_empty() {
+            return snapshot == self.snapshot;
+        }
+        page.total == self.pages.total()
+            && page.items.len() <= self.all.len()
+            && page
+                .items
+                .iter()
+                .zip(&self.all)
+                .all(|(new, old)| new.track.uri == old.track.uri)
+    }
+
+    /// Adds a song at the end.
+    fn add(&mut self, track: Option<Track>) {
+        // If more pages are still to load, the new song will arrive with the last one.
+        if !self.pages.has_more()
+            && let Some(track) = track
+        {
+            self.all.push(Rc::new(TrackRow {
+                track,
+                added_at: None,
+                position: self.pages.total(),
+            }));
+        }
+        self.pages.grew(1);
+    }
+
+    fn add_first(&mut self, track: Track) {
+        self.all.insert(
+            0,
+            Rc::new(TrackRow {
+                track,
+                added_at: None,
+                position: 0,
+            }),
+        );
+        self.pages.inserted_at_start();
+    }
+
+    fn remove(&mut self, uri: &str) {
+        let before = self.all.len();
+        self.all.retain(|row| row.track.uri != uri);
+        let removed = u32::try_from(before - self.all.len()).unwrap_or(0);
+        self.pages.shrank(removed);
+    }
+
+    /// Formats the number of songs. Adds the total length once all of them have loaded.
+    fn summary(&self) -> String {
+        let about = &self.about;
+        let total = if self.all.is_empty() {
+            about.song_count
+        } else {
+            Some(self.pages.total())
+        };
+        let mut text = total.map(songs).unwrap_or_default();
+        if !self.pages.has_more() && !self.all.is_empty() {
+            let length = self.all.iter().map(|row| row.track.duration_ms).sum();
+            text = format!("{text}, {}", hours_and_minutes(length));
+        } else if self.filter.needs_everything() {
+            text = format!("{text}, {} loaded", self.all.len());
+        }
+        let year = about.album.as_ref().and_then(|a| a.release_year.clone());
+        if let Some(year) = year {
+            let dot = if text.is_empty() { "" } else { " \u{b7} " };
+            text = format!("{year}{dot}{text}");
+        }
+        let after_name = !about.owner.is_empty() || !about.artists.is_empty();
+        if after_name && !text.is_empty() {
+            format!("\u{b7} {text}")
+        } else {
+            text
+        }
+    }
 }
 
 pub struct SongsState {
     source: RefCell<Option<Source>>,
-    about: RefCell<About>,
-    /// All loaded songs in their original order.
-    all: RefCell<Vec<Rc<TrackRow>>>,
-    pages: RefCell<Pager>,
-    filter: RefCell<SongFilter>,
+    list: RefCell<List>,
+    /// Pages that were open before, with their songs.
+    recent: RefCell<Recent<Source, List>>,
+    /// The last epoch used. All lists share it, so that an answer never reaches the wrong one.
+    epoch: Cell<u32>,
+    /// Shows the placeholders if the songs take long.
+    slow: Timer,
     pub rows: Rc<Rows<TrackRow, SongRow>>,
 }
 
@@ -49,10 +161,10 @@ impl SongsState {
         let shared = Rc::clone(shared);
         Self {
             source: RefCell::default(),
-            about: RefCell::default(),
-            all: RefCell::default(),
-            pages: RefCell::default(),
-            filter: RefCell::default(),
+            list: RefCell::default(),
+            recent: RefCell::default(),
+            epoch: Cell::new(0),
+            slow: Timer::default(),
             rows: Rc::new(Rows::new(move |row: &TrackRow| {
                 shared.song_row(&row.track, clock(row.track.duration_ms))
             })),
@@ -66,40 +178,69 @@ impl SongsState {
     pub fn playlist_id(&self) -> Option<String> {
         match self.source.borrow().as_ref()? {
             Source::Playlist(id) => Some(id.clone()),
-            Source::Liked => None,
+            Source::Liked | Source::Album(_) => None,
         }
     }
 
+    pub fn uri(&self) -> String {
+        self.list.borrow().about.uri.clone()
+    }
+
+    pub fn album(&self, uri: &str) -> Option<Rc<Card>> {
+        let list = self.list.borrow();
+        list.about.album.clone().filter(|card| card.uri == uri)
+    }
+
     pub fn details(&self) -> (String, String) {
-        let about = self.about.borrow();
+        let about = &self.list.borrow().about;
         (about.title.clone(), about.description.clone())
     }
 
     pub fn holds(&self, uri: &str) -> bool {
-        self.all.borrow().iter().any(|row| row.track.uri == uri)
+        let list = self.list.borrow();
+        list.all.iter().any(|row| row.track.uri == uri)
     }
 
-    pub fn track(&self, uri: &str) -> Option<spowify_core::model::Track> {
-        let all = self.all.borrow();
-        let row = all.iter().find(|row| row.track.uri == uri)?;
+    pub fn track(&self, uri: &str) -> Option<Track> {
+        let list = self.list.borrow();
+        let row = list.all.iter().find(|row| row.track.uri == uri)?;
         Some(row.track.clone())
     }
 
     fn show(&self) {
-        self.rows
-            .show(self.filter.borrow().apply(&self.all.borrow()));
+        let list = self.list.borrow();
+        self.rows.show(list.filter.apply(&list.all));
     }
 
-    /// Clears the page, so that it loads again when opened.
+    /// Forgets the open page and the ones before it.
     pub fn clear(&self) {
         self.source.take();
-        self.about.take();
-        self.forget_songs();
+        self.recent.borrow_mut().clear();
+        self.slow.stop();
+        self.list.replace(self.blank_list());
+        self.show();
+    }
+
+    fn next_epoch(&self) -> u32 {
+        self.epoch.set(self.epoch.get() + 1);
+        self.epoch.get()
+    }
+
+    fn blank_list(&self) -> List {
+        List {
+            pages: Pager::starting_at(self.next_epoch()),
+            ..List::default()
+        }
     }
 
     fn forget_songs(&self) {
-        self.all.borrow_mut().clear();
-        self.pages.borrow_mut().reset();
+        let mut list = self.list.borrow_mut();
+        *list = List {
+            about: std::mem::take(&mut list.about),
+            filter: std::mem::take(&mut list.filter),
+            ..self.blank_list()
+        };
+        drop(list);
         self.show();
     }
 }
@@ -111,7 +252,7 @@ impl Ui {
         page.on_activate(self.on_index(|ui, index| ui.play_song(index)));
         page.on_need_more(self.on(|ui| ui.load_songs()));
         page.on_retry(self.on(|ui| {
-            ui.songs.pages.borrow_mut().retry();
+            ui.songs.list.borrow_mut().pages.retry();
             ui.load_songs();
         }));
         page.on_reload(self.on(|ui| {
@@ -120,8 +261,7 @@ impl Ui {
         }));
         page.on_play(self.on(|ui| ui.play_page()));
         page.on_open_in_spotify(self.on(|ui| {
-            let uri = ui.songs.about.borrow().uri.clone();
-            ui.run(Command::OpenInSpotify(uri));
+            ui.run(Command::OpenInSpotify(ui.songs.uri()));
         }));
         page.on_pick_order(self.on_value(|ui, order: Order| {
             ui.change_song_filter(|filter| filter.order = order);
@@ -133,48 +273,106 @@ impl Ui {
         page.on_current_row(move || ui.current_row());
     }
 
-    /// Shows a playlist or Liked songs, and loads it if it isn't already open.
+    /// Shows a playlist, album or Liked songs. One that was open lately appears with its songs at
+    /// once, and is then checked for changes.
     pub(super) fn show_songs_of(&self, source: Source) {
         if self.songs.source().as_ref() == Some(&source) {
-            return;
+            return self.check_songs();
         }
-        self.songs.clear();
-        *self.songs.filter.borrow_mut() = SongFilter::default();
-        *self.songs.about.borrow_mut() = match &source {
-            Source::Liked => About {
-                uri: links::LIKED.into(),
-                title: "Liked songs".into(),
-                owner: self.profile_name(),
-                song_count: self.shared.liked_count.get(),
-                ..About::default()
-            },
-            Source::Playlist(id) => match self.library.playlist(id) {
-                Some(card) => about_card(&card),
-                None => About::default(),
-            },
-        };
-        *self.songs.source.borrow_mut() = Some(source);
-        self.with_window(|window| {
-            let page = window.global::<Songs>();
-            page.set_selected(0);
-            page.set_order(Order::Playlist);
-            page.set_text(SharedString::default());
+        self.keep_songs();
+        let known = self.songs.recent.borrow_mut().take(&source);
+        let was_open = known.is_some();
+        let list = known.unwrap_or_else(|| List {
+            about: self.about(&source),
+            ..self.songs.blank_list()
         });
-        self.load_songs();
+        if let Source::Album(_) = source {
+            self.check_saved(std::iter::once(list.about.uri.as_str()));
+        }
+        *self.songs.source.borrow_mut() = Some(source);
+        *self.songs.list.borrow_mut() = list;
+        self.songs.show();
+        self.with_window(|window| {
+            let list = self.songs.list.borrow();
+            let page = window.global::<Songs>();
+            page.set_selected(list.selected);
+            page.set_scroll(list.scroll);
+            page.set_order(list.filter.order);
+            page.set_text((&list.filter.text).into());
+            page.set_searching(!list.filter.text.is_empty());
+        });
+        if was_open {
+            self.songs.slow.stop();
+            self.check_songs();
+        } else {
+            self.show_when_slow(&self.songs.slow, |window, slow| {
+                window.global::<Songs>().set_slow(slow);
+            });
+            self.load_songs();
+        }
         self.show_songs_page();
     }
 
-    fn change_song_filter(&self, change: impl FnOnce(&mut SongFilter)) {
-        change(&mut self.songs.filter.borrow_mut());
-        self.songs.show();
+    /// Remembers the open page before another one takes its place.
+    fn keep_songs(&self) {
+        let Some(source) = self.songs.source.take() else {
+            return;
+        };
+        let mut list = self.songs.list.take();
+        if !list.pages.has_loaded() {
+            return;
+        }
+        list.pages.interrupt(self.songs.next_epoch());
+        list.checking = None;
+        list.newer = None;
         self.with_window(|window| {
             let page = window.global::<Songs>();
-            let filter = self.songs.filter.borrow();
-            page.set_order(filter.order);
-            page.set_text((&filter.text).into());
-            page.set_selected(0);
+            list.selected = page.get_selected();
+            list.scroll = page.get_scroll();
         });
-        if self.songs.filter.borrow().needs_everything() {
+        self.songs.recent.borrow_mut().put(source, list);
+    }
+
+    /// Returns what is already known about a page before it loads.
+    fn about(&self, source: &Source) -> About {
+        let uri = match source {
+            Source::Liked => {
+                return About {
+                    uri: links::LIKED.into(),
+                    title: "Liked songs".into(),
+                    owner: self.profile_name(),
+                    song_count: self.shared.liked_count.get(),
+                    ..About::default()
+                };
+            }
+            Source::Playlist(id) => format!("spotify:playlist:{id}"),
+            Source::Album(id) => format!("spotify:album:{id}"),
+        };
+        match (self.find_card(&uri), source) {
+            (Some(card), Source::Album(_)) => about_album(card),
+            (Some(card), _) => about_playlist(&card),
+            (None, _) => About {
+                uri,
+                opened_blank: matches!(source, Source::Playlist(_)),
+                ..About::default()
+            },
+        }
+    }
+
+    fn change_song_filter(&self, change: impl FnOnce(&mut SongFilter)) {
+        change(&mut self.songs.list.borrow_mut().filter);
+        self.songs.show();
+        let needs_everything = {
+            let list = self.songs.list.borrow();
+            self.with_window(|window| {
+                let page = window.global::<Songs>();
+                page.set_order(list.filter.order);
+                page.set_text((&list.filter.text).into());
+                page.set_selected(0);
+            });
+            list.filter.needs_everything()
+        };
+        if needs_everything {
             self.load_songs();
         }
         self.show_songs_page();
@@ -187,64 +385,197 @@ impl Ui {
         let Some(source) = self.songs.source() else {
             return;
         };
-        let Some((offset, epoch)) = self.songs.pages.borrow_mut().request() else {
+        let request = self.songs.list.borrow_mut().pages.request();
+        let Some((offset, epoch)) = request else {
             return;
         };
+        self.request_songs(source, offset, epoch);
+        self.show_songs_page();
+    }
+
+    fn request_songs(&self, source: Source, offset: u32, epoch: u32) {
         self.send(match source {
             Source::Playlist(id) if offset == 0 => Request::Playlist { id, epoch },
+            Source::Album(id) if offset == 0 => Request::Album { id, epoch },
             source => Request::Songs {
                 source,
                 offset,
                 epoch,
             },
         });
-        self.show_songs_page();
+    }
+
+    /// Loads the first page again to see whether anything has changed.
+    fn check_songs(&self) {
+        let Some(source) = self.songs.source() else {
+            return;
+        };
+        let mut list = self.songs.list.borrow_mut();
+        let busy = list.checking.is_some() || list.newer.is_some();
+        if !self.is_signed_in() || !list.pages.has_loaded() || busy {
+            return;
+        }
+        let epoch = self.songs.next_epoch();
+        list.checking = Some(epoch);
+        self.request_songs(source, 0, epoch);
     }
 
     pub(super) fn playlist_arrived(&self, epoch: u32, detail: Result<Box<PlaylistDetail>>) {
-        if !self.songs.pages.borrow().is_current(epoch) {
-            return;
-        }
         let page = detail.map(|detail| {
             let detail = *detail;
             let hidden = detail.tracks.is_none();
-            *self.songs.about.borrow_mut() = About {
+            let about = About {
                 description: plain_text(&detail.description),
                 owner: detail.owner_name,
                 editable: detail.editable && !hidden,
                 public: Some(detail.public),
                 hidden,
-                ..about_card(&detail.card)
+                ..about_playlist(&detail.card)
             };
-            detail.tracks.unwrap_or(Page {
+            let tracks = detail.tracks.unwrap_or(Page {
                 items: Vec::new(),
                 total: detail.card.song_count.unwrap_or(0),
                 next_offset: None,
-            })
+            });
+            (about, detail.snapshot_id, tracks)
         });
-        self.songs_arrived(epoch, page);
+        self.first_page_arrived(epoch, page);
+    }
+
+    pub(super) fn album_arrived(&self, epoch: u32, detail: Result<Box<AlbumDetail>>) {
+        let page = detail.map(|detail| {
+            let about = About {
+                artists: detail.artists.iter().map(link).collect(),
+                ..about_album(Rc::new(detail.card))
+            };
+            (about, String::new(), album_rows(detail.tracks, 0))
+        });
+        self.first_page_arrived(epoch, page);
+    }
+
+    fn first_page_arrived(&self, epoch: u32, page: Result<(About, String, Page<TrackRow>)>) {
+        let checking = {
+            let list = self.songs.list.borrow_mut();
+            let checking = list.checking == Some(epoch);
+            if !checking && !list.pages.is_current(epoch) {
+                return;
+            }
+            checking
+        };
+        let page = page.map(|(about, snapshot, page)| {
+            let mut list = self.songs.list.borrow_mut();
+            list.about = About {
+                opened_blank: list.about.opened_blank,
+                ..about
+            };
+            if !checking {
+                list.snapshot.clone_from(&snapshot);
+            }
+            (snapshot, page)
+        });
+        if checking {
+            self.songs_checked(page);
+        } else {
+            self.songs_arrived(epoch, page.map(|(_, page)| page));
+        }
     }
 
     pub(super) fn songs_arrived(&self, epoch: u32, page: Result<Page<TrackRow>>) {
-        let Some(rows) = self.songs.pages.borrow_mut().accept(epoch, page) else {
+        let is_newer = {
+            let list = self.songs.list.borrow();
+            if list.checking == Some(epoch) {
+                drop(list);
+                return self.songs_checked(page.map(|page| (String::new(), page)));
+            }
+            let newer = list.newer.as_ref();
+            newer.is_some_and(|newer| newer.pages.is_current(epoch))
+        };
+        if is_newer {
+            return self.newer_songs_arrived(epoch, page);
+        }
+        let accepted = self.songs.list.borrow_mut().pages.accept(epoch, page);
+        let Some(rows) = accepted else {
             return;
         };
+        self.songs.slow.stop();
         match rows {
             Ok(rows) => {
                 self.learn_saved(&rows);
                 let before = self.songs.rows.items().len();
-                self.songs
-                    .all
-                    .borrow_mut()
-                    .extend(rows.into_iter().map(Rc::new));
+                let needs_everything = {
+                    let mut list = self.songs.list.borrow_mut();
+                    list.all.extend(rows.into_iter().map(Rc::new));
+                    list.filter.needs_everything()
+                };
                 self.songs.show();
                 // The list only asks for more when its length changes, so ask here if it didn't.
                 let same_length = self.songs.rows.items().len() == before;
-                if same_length || self.songs.filter.borrow().needs_everything() {
+                if same_length || needs_everything {
                     self.load_songs();
                 }
             }
             Err(error) => self.show_error(&error.message),
+        }
+        self.show_songs_page();
+    }
+
+    /// Compares the songs on show with the first page of the current ones. An error changes
+    /// nothing, because the page can still be used.
+    fn songs_checked(&self, page: Result<(String, Page<TrackRow>)>) {
+        let mut list = self.songs.list.borrow_mut();
+        list.checking = None;
+        let Ok((snapshot, page)) = page else {
+            return;
+        };
+        if !list.is_same(&snapshot, &page) {
+            let mut pages = Pager::starting_at(self.songs.next_epoch());
+            let request = pages.request();
+            list.newer = Some(Newer {
+                all: Vec::new(),
+                pages,
+                snapshot,
+            });
+            drop(list);
+            if let Some((_, epoch)) = request {
+                self.newer_songs_arrived(epoch, Ok(page));
+            }
+            return;
+        }
+        drop(list);
+        self.show_songs_page();
+    }
+
+    /// Collects the changed songs and shows them once there are enough to fill the page as before.
+    fn newer_songs_arrived(&self, epoch: u32, page: Result<Page<TrackRow>>) {
+        let Some(source) = self.songs.source() else {
+            return;
+        };
+        let mut open = self.songs.list.borrow_mut();
+        let list = &mut *open;
+        let Some(newer) = &mut list.newer else {
+            return;
+        };
+        let Some(Ok(rows)) = newer.pages.accept(epoch, page) else {
+            list.newer = None;
+            return;
+        };
+        self.learn_saved(&rows);
+        newer.all.extend(rows.into_iter().map(Rc::new));
+        if newer.all.len() < list.all.len()
+            && let Some((offset, epoch)) = newer.pages.request()
+        {
+            return self.request_songs(source, offset, epoch);
+        }
+        if let Some(newer) = list.newer.take() {
+            list.all = newer.all;
+            list.pages = newer.pages;
+            list.snapshot = newer.snapshot;
+        }
+        let needs_everything = list.filter.needs_everything();
+        drop(open);
+        self.songs.show();
+        if needs_everything {
+            self.load_songs();
         }
         self.show_songs_page();
     }
@@ -261,9 +592,10 @@ impl Ui {
     }
 
     pub(super) fn show_songs_page(&self) {
-        let about = self.songs.about.borrow();
+        let list = self.songs.list.borrow();
+        let about = &list.about;
         let is_liked = about.uri == links::LIKED;
-        let pages = self.songs.pages.borrow();
+        let is_album = matches!(*self.songs.source.borrow(), Some(Source::Album(_)));
         self.with_window(|window| {
             let page = window.global::<Songs>();
             page.set_title((&about.title).into());
@@ -271,51 +603,51 @@ impl Ui {
                 Some(true) => "Public playlist",
                 Some(false) => "Private playlist",
                 None if is_liked => "Only you can see this",
+                None if is_album => album_kind(about.album.as_ref().and_then(|a| a.album_kind)),
                 None => "Playlist",
             };
             page.set_kind(kind.into());
             page.set_description((&about.description).into());
             page.set_owner((&about.owner).into());
             page.set_owner_initial(initial(&about.owner));
-            page.set_summary(self.summary(&about, &pages).into());
+            page.set_summary(list.summary().into());
+            page.set_uri((&about.uri).into());
+            page.set_artists(ModelRc::new(VecModel::from(about.artists.clone())));
             page.set_is_liked_songs(is_liked);
+            page.set_is_album(is_album);
             page.set_editable(about.editable);
+            page.set_opened_blank(about.opened_blank);
+            page.set_expected(
+                about
+                    .song_count
+                    .map_or(-1, |count| i32::try_from(count).unwrap_or(i32::MAX)),
+            );
             page.set_hidden(about.hidden);
-            page.set_loading(pages.is_loading());
-            page.set_failed(pages.has_failed());
+            page.set_loading(list.pages.is_loading());
+            page.set_failed(list.pages.has_failed());
         });
-        drop((about, pages));
+        drop(list);
         self.show_page_cover();
         self.show_page_playing();
+        self.show_album_saved();
     }
 
-    /// Formats the number of songs. Adds the total length once all of them have loaded.
-    fn summary(&self, about: &About, pages: &Pager) -> String {
-        let all = self.songs.all.borrow();
-        let total = if all.is_empty() {
-            about.song_count
-        } else {
-            Some(pages.total())
+    pub(super) fn show_album_saved(&self) {
+        let saved = match &*self.songs.source.borrow() {
+            Some(Source::Album(_)) => self.shared.saved_state(&self.songs.uri()),
+            _ => Saved::None,
         };
-        let mut text = total.map(songs).unwrap_or_default();
-        if !pages.has_more() && !all.is_empty() {
-            let length = all.iter().map(|row| row.track.duration_ms).sum();
-            text = format!("{text}, {}", hours_and_minutes(length));
-        } else if self.songs.filter.borrow().needs_everything() {
-            text = format!("{text}, {} loaded", all.len());
-        }
-        if about.owner.is_empty() || text.is_empty() {
-            text
-        } else {
-            format!("\u{b7} {text}")
-        }
+        self.with_window(|window| window.global::<Songs>().set_saved(saved));
     }
 
     pub(super) fn show_page_cover(&self) {
-        let about = self.songs.about.borrow();
-        let art = self
-            .shared
-            .art(about.image_url.as_deref(), |sizes| sizes.page);
+        let shape = match *self.songs.source.borrow() {
+            Some(Source::Playlist(_)) => Shape::Square,
+            _ => Shape::Whole,
+        };
+        let list = self.songs.list.borrow();
+        let url = list.about.image_url.as_deref();
+        let art = self.shared.art(url, |sizes| sizes.page, shape);
         self.with_window(|window| {
             let page = window.global::<Songs>();
             page.set_cover(art.image);
@@ -324,8 +656,8 @@ impl Ui {
     }
 
     fn is_page_playing(&self) -> bool {
-        let about = self.songs.about.borrow();
-        !about.uri.is_empty() && self.shared.is_playing_from(&about.uri)
+        let uri = self.songs.uri();
+        !uri.is_empty() && self.shared.is_playing_from(&uri)
     }
 
     pub(super) fn show_page_playing(&self) {
@@ -346,8 +678,9 @@ impl Ui {
         if self.is_page_playing() {
             return self.toggle();
         }
-        let uri = self.songs.about.borrow().uri.clone();
-        if uri != links::LIKED && !self.songs.filter.borrow().needs_everything() {
+        let uri = self.songs.uri();
+        let changed_order = self.songs.list.borrow().filter.needs_everything();
+        if uri != links::LIKED && !changed_order {
             return self.play(PlayRequest::Context {
                 uri,
                 offset_uri: None,
@@ -370,15 +703,15 @@ impl Ui {
         if !row.track.playable {
             return self.show_error("That song isn't available to play.");
         }
-        let about = self.songs.about.borrow();
+        let uri = self.songs.uri();
+        let order = self.songs.list.borrow().filter.order;
         // Playing the playlist itself lets Spotify continue past the loaded songs.
-        if about.uri != links::LIKED && self.songs.filter.borrow().order == Order::Playlist {
+        if uri != links::LIKED && order == Order::Playlist {
             return self.play(PlayRequest::Context {
-                uri: about.uri.clone(),
+                uri,
                 offset_uri: Some(row.track.uri.clone()),
             });
         }
-        drop(about);
         self.play_shown_songs(usize::try_from(index).unwrap_or(0));
     }
 
@@ -391,40 +724,71 @@ impl Ui {
         }
     }
 
-    /// Updates the open playlist after a song was added or removed.
-    pub(super) fn open_playlist_changed(&self, uri: &str, inside: bool) {
-        if inside {
-            let track = self.find_track(uri);
-            let mut pages = self.songs.pages.borrow_mut();
-            // If more pages are still to load, the new song will arrive with the last one.
-            if !pages.has_more()
-                && let Some(track) = track
-            {
-                self.songs.all.borrow_mut().push(Rc::new(TrackRow {
-                    track,
-                    added_at: None,
-                    position: pages.total(),
-                }));
-            }
-            pages.grew(1);
-        } else {
-            let mut all = self.songs.all.borrow_mut();
-            let before = all.len();
-            all.retain(|row| row.track.uri != uri);
-            let removed = u32::try_from(before - all.len()).unwrap_or(0);
-            self.songs.pages.borrow_mut().shrank(removed);
+    /// Changes an opened page, whether it is on show or only remembered.
+    fn change_list(&self, source: &Source, change: impl FnOnce(&mut List)) {
+        if self.songs.source().as_ref() == Some(source) {
+            change(&mut self.songs.list.borrow_mut());
+            self.songs.show();
+            self.show_songs_page();
+        } else if let Some(list) = self.songs.recent.borrow_mut().get_mut(source) {
+            change(list);
         }
-        self.songs.show();
-        self.show_songs_page();
     }
 
-    pub(super) fn rename_open_playlist(&self, name: &str, description: &str) {
-        {
-            let mut about = self.songs.about.borrow_mut();
-            about.title = name.to_owned();
-            about.description = description.to_owned();
+    /// Updates a playlist's songs after one was added or removed.
+    pub(super) fn playlist_songs_changed(&self, id: &str, uri: &str, inside: bool) {
+        let track = if inside { self.find_track(uri) } else { None };
+        self.change_list(&Source::Playlist(id.to_owned()), |list| {
+            if inside {
+                list.add(track);
+            } else {
+                list.remove(uri);
+            }
+        });
+    }
+
+    /// Updates the Liked songs page while it isn't on show. While it is, unliked songs stay, so
+    /// that they can be liked again.
+    pub(super) fn liked_songs_changed(&self, uri: &str, liked: bool) {
+        if self.shared.page.borrow().as_deref() == Some(links::LIKED) {
+            return;
         }
-        self.show_songs_page();
+        let track = if liked { self.find_track(uri) } else { None };
+        self.change_list(&Source::Liked, |list| {
+            if !list.pages.has_loaded() {
+                return;
+            }
+            match track {
+                Some(track) => list.add_first(track),
+                None => list.remove(uri),
+            }
+        });
+    }
+
+    pub(super) fn rename_opened_playlist(&self, id: &str, name: &str, description: &str) {
+        self.change_list(&Source::Playlist(id.to_owned()), |list| {
+            list.about.title = name.to_owned();
+            list.about.description = description.to_owned();
+        });
+    }
+}
+
+fn about_album(card: Rc<Card>) -> About {
+    About {
+        artists: card.artists.iter().map(link).collect(),
+        album: Some(Rc::clone(&card)),
+        ..about_card(&card)
+    }
+}
+
+fn about_playlist(card: &Card) -> About {
+    let known = card.playlist.as_ref();
+    About {
+        description: known.map_or_else(String::new, |about| plain_text(&about.description)),
+        owner: known.map_or_else(String::new, |about| about.owner.clone()),
+        editable: card.editable,
+        public: known.map(|about| about.public),
+        ..about_card(card)
     }
 }
 

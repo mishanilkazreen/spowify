@@ -27,8 +27,8 @@ use crate::error::{AppError, ErrorKind, Result};
 pub use auth::SignIn;
 pub use secrets::{KeyringStore, MemoryStore, SecretStore};
 pub use views::{
-    AlbumDetail, ArtistDetail, Card, CardKind, Device, HeardTrack, HomeFeed, Page, PlayRequest,
-    PlaylistDetail, Profile, SearchResults, TrackRow,
+    AlbumDetail, AlbumKind, ArtistDetail, Card, CardKind, Device, HeardTrack, HomeFeed, Page,
+    PlayRequest, PlaylistAbout, PlaylistDetail, Profile, SearchResults, TrackRow,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);

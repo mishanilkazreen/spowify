@@ -9,8 +9,10 @@ use spowify_core::error::Result;
 use spowify_core::spotify::Card;
 
 use super::Ui;
+use super::dialogs::FirstSongs;
 use crate::backend::Command;
-use crate::controller::{Placed, Request, Source};
+use crate::controller::{Placed, Request};
+use crate::links;
 use crate::{AppWindow, DialogKind, PlaceRow, Saving};
 
 #[derive(Default)]
@@ -43,16 +45,24 @@ impl Ui {
                 saved: true,
             });
         }));
+        saving.on_toggle(self.on_value(|ui, uri: SharedString| ui.toggle_saved(uri.into())));
         let ui = Rc::clone(self);
         saving.on_open(move |uri, title| ui.open_save_menu(uri.into(), title));
         saving.on_pick(self.on_index(|ui, index| ui.pick_place(index)));
         saving.on_new_playlist(self.on(|ui| {
             let uri = ui.saving.uri.borrow().clone();
-            ui.open_dialog(DialogKind::NewPlaylist, Some(uri));
+            ui.open_dialog(DialogKind::NewPlaylist, FirstSongs::One(uri));
         }));
     }
 
-    /// Checks which songs are in Liked songs. Each song is only checked once.
+    /// Saves an album or follows an artist, or the opposite.
+    fn toggle_saved(&self, uri: String) {
+        if let Some(saved) = self.shared.saved.borrow().is_liked(&uri) {
+            self.run(Command::SetSaved { uri, saved: !saved });
+        }
+    }
+
+    /// Checks which songs, albums and artists are saved. Each one is only checked once.
     pub(super) fn check_saved<'a>(&self, uris: impl Iterator<Item = &'a str>) {
         if !self.is_signed_in() {
             return;
@@ -74,6 +84,7 @@ impl Ui {
                     }
                 }
                 self.refresh_songs(|uri| changed.contains(uri));
+                self.show_saved_pages();
             }
             Err(error) => {
                 self.shared.saved.borrow_mut().forget_unanswered(&uris);
@@ -82,7 +93,23 @@ impl Ui {
         }
     }
 
-    pub(super) fn liked_changed(&self, uri: String, liked: bool) {
+    pub(super) fn saved_changed(&self, uri: String, saved: bool) {
+        if links::is_song(&uri) {
+            return self.liked_changed(uri, saved);
+        }
+        self.shared.saved.borrow_mut().set_liked(uri.clone(), saved);
+        self.shelve(&uri, saved);
+        self.show_saved_pages();
+    }
+
+    /// Updates the save button on the album page and the follow buttons.
+    pub(super) fn show_saved_pages(&self) {
+        self.show_album_saved();
+        self.show_followed();
+        self.show_people_followed();
+    }
+
+    fn liked_changed(&self, uri: String, liked: bool) {
         let before = self.shared.saved.borrow().is_liked(&uri);
         if before != Some(liked)
             && let Some(count) = self.shared.liked_count.get()
@@ -95,19 +122,23 @@ impl Ui {
             self.show_liked_count(count);
         }
         self.shared.saved.borrow_mut().set_liked(uri.clone(), liked);
-        self.forget_hidden_liked_page();
+        if before != Some(liked) {
+            self.liked_songs_changed(&uri, liked);
+        }
         self.refresh_songs(|other| other == uri);
         self.show_save_menu();
     }
 
     fn open_save_menu(&self, uri: String, title: SharedString) {
-        *self.saving.uri.borrow_mut() = uri;
         self.with_window(|window| {
             let saving = window.global::<Saving>();
+            saving.set_uri((&uri).into());
+            saving.set_in_burrow(self.burrow.holds(&uri));
             saving.set_title(title);
             saving.set_note(SharedString::default());
             saving.set_selected(0);
         });
+        *self.saving.uri.borrow_mut() = uri;
         self.load_all_playlists();
         self.show_save_menu();
     }
@@ -198,9 +229,7 @@ impl Ui {
                 if outcome == Placed::AlreadyThere {
                     self.note_already_there(&playlist);
                 } else {
-                    if self.songs.playlist_id().as_deref() == Some(playlist.as_str()) {
-                        self.open_playlist_changed(&uri, inside);
-                    }
+                    self.playlist_songs_changed(&playlist, &uri, inside);
                     self.change_playlist(&playlist, |card| {
                         card.song_count = card.song_count.map(|count| {
                             if inside {
@@ -230,14 +259,6 @@ impl Ui {
 
     pub(super) fn show_liked_count(&self, count: u32) {
         self.shared.liked_count.set(Some(count));
-        self.library.refresh(|card| card.uri == crate::links::LIKED);
-    }
-
-    /// Clears the Liked songs page if it isn't open, so that it reloads next time.
-    fn forget_hidden_liked_page(&self) {
-        let on_show = self.shared.page.borrow().as_deref() == Some(crate::links::LIKED);
-        if self.songs.source() == Some(Source::Liked) && !on_show {
-            self.songs.clear();
-        }
+        self.library.refresh(|card| card.uri == links::LIKED);
     }
 }

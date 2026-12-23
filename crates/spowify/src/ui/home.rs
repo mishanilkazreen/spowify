@@ -6,11 +6,13 @@ use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, ModelRc};
 use spowify_core::error::Result;
+use spowify_core::model::Track;
 use spowify_core::spotify::{Card, HeardTrack, PlayRequest};
 
-use super::shared::Shared;
-use super::{Place, Ui};
+use super::Ui;
+use super::shared::{Shared, shape_of};
 use crate::controller::Request;
+use crate::covers::Shape;
 use crate::format::{ago, clock};
 use crate::home::{CarryOn, carry_on, heard_lately, tiles};
 use crate::models::Rows;
@@ -56,7 +58,7 @@ impl HomeState {
         }
     }
 
-    pub fn track(&self, uri: &str) -> Option<spowify_core::model::Track> {
+    pub fn track(&self, uri: &str) -> Option<Track> {
         let history = self.history.borrow();
         let heard = history.iter().find(|heard| heard.track.uri == uri)?;
         Some(heard.track.clone())
@@ -90,14 +92,9 @@ impl Ui {
                 ui.play(request);
             }
         }));
-        home.on_open_tile(self.on_index(|ui, index| {
-            if let Some(card) = ui.home.tiles.get(index) {
-                ui.open_page(Place::Playlist(card.id.clone()));
-            }
-        }));
         home.on_play_heard(self.on_index(|ui, index| {
             if let Some(heard) = ui.home.heard.get(index) {
-                ui.play_again(&heard);
+                ui.play_in_album(&heard.track, heard.context_uri.as_deref());
             }
         }));
         home.on_retry(self.on(|ui| ui.load_history()));
@@ -107,7 +104,7 @@ impl Ui {
         activity.on_refresh(self.on(|ui| ui.load_history()));
         activity.on_play(self.on_index(|ui, index| {
             if let Some(heard) = ui.home.activity.get(index) {
-                ui.play_again(&heard);
+                ui.play_in_album(&heard.track, heard.context_uri.as_deref());
             }
         }));
     }
@@ -178,7 +175,8 @@ impl Ui {
     pub(super) fn show_carry_cover(&self) {
         let carry_on = self.home.carry_on.borrow();
         let url = carry_on.as_ref().and_then(|c| c.image_url.as_deref());
-        let art = self.shared.art(url, |sizes| sizes.hero);
+        let shape = carry_on.as_ref().map_or(Shape::Whole, |c| shape_of(c.kind));
+        let art = self.shared.art(url, |sizes| sizes.hero, shape);
         self.with_window(|window| {
             let home = window.global::<Home>();
             home.set_carry_cover(art.image);
@@ -186,10 +184,9 @@ impl Ui {
         });
     }
 
-    /// Plays a song from the history in its playlist or album.
-    fn play_again(&self, heard: &HeardTrack) {
-        let track = &heard.track;
-        let context = heard.context_uri.as_deref().filter(|uri| {
+    /// Plays a song in the playlist it was heard in, or else in its album.
+    pub(super) fn play_in_album(&self, track: &Track, context: Option<&str>) {
+        let context = context.filter(|uri| {
             uri.starts_with("spotify:playlist:") || uri.starts_with("spotify:album:")
         });
         let album = track.album.as_ref().and_then(|album| album.uri.as_deref());

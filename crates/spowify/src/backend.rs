@@ -7,7 +7,8 @@ use spowify_core::error::{AppError, ErrorKind, Result};
 use spowify_core::model::{PlayerState, Queue, RepeatMode, Track};
 use spowify_core::player::Player;
 use spowify_core::spotify::{
-    Card, Device, HeardTrack, Page, PlayRequest, PlaylistDetail, Profile, TrackRow,
+    AlbumDetail, ArtistDetail, Card, Device, HeardTrack, Page, PlayRequest, PlaylistDetail,
+    Profile, SearchResults, TrackRow,
 };
 use spowify_core::{App, SetupStatus};
 use tokio::sync::watch;
@@ -37,7 +38,7 @@ pub enum Command {
     },
     AddToPlaylist {
         playlist: String,
-        uri: String,
+        uris: Vec<String>,
     },
     RemoveFromPlaylist {
         playlist: String,
@@ -77,8 +78,23 @@ pub trait Backend: Send + Sync + 'static {
         name: &str,
         description: &str,
     ) -> impl Future<Output = Result<Card>> + Send;
-    fn find_songs(&self, text: &str) -> impl Future<Output = Result<Vec<Track>>> + Send;
-    /// Checks whether each URI is in Liked songs. The answers are in the same order.
+    /// Finds up to ten songs, artists, albums and playlists each.
+    fn search(&self, text: &str) -> impl Future<Output = Result<SearchResults>> + Send;
+    /// Loads an album and its first page of songs.
+    fn album(&self, id: &str) -> impl Future<Output = Result<AlbumDetail>> + Send;
+    fn album_tracks(
+        &self,
+        id: &str,
+        offset: u32,
+    ) -> impl Future<Output = Result<Page<Track>>> + Send;
+    /// Loads an artist and their first page of albums.
+    fn artist(&self, id: &str) -> impl Future<Output = Result<ArtistDetail>> + Send;
+    fn artist_albums(
+        &self,
+        id: &str,
+        offset: u32,
+    ) -> impl Future<Output = Result<Page<Card>>> + Send;
+    /// Checks whether each song or album is saved, or each artist followed. The answers are in the same order.
     fn check_saved(&self, uris: &[String]) -> impl Future<Output = Result<Vec<bool>>> + Send;
     fn devices(&self) -> impl Future<Output = Result<Vec<Device>>> + Send;
     fn run(&self, command: Command) -> impl Future<Output = Result<()>> + Send;
@@ -149,8 +165,24 @@ impl Backend for Live {
         self.0.spotify.create_playlist(name, description).await
     }
 
-    async fn find_songs(&self, text: &str) -> Result<Vec<Track>> {
-        Ok(self.0.spotify.search(text).await?.tracks)
+    async fn search(&self, text: &str) -> Result<SearchResults> {
+        self.0.spotify.search(text).await
+    }
+
+    async fn album(&self, id: &str) -> Result<AlbumDetail> {
+        self.0.spotify.album(id).await
+    }
+
+    async fn album_tracks(&self, id: &str, offset: u32) -> Result<Page<Track>> {
+        self.0.spotify.album_tracks(id, offset).await
+    }
+
+    async fn artist(&self, id: &str) -> Result<ArtistDetail> {
+        self.0.spotify.artist(id).await
+    }
+
+    async fn artist_albums(&self, id: &str, offset: u32) -> Result<Page<Card>> {
+        self.0.spotify.artist_albums(id, offset).await
     }
 
     async fn check_saved(&self, uris: &[String]) -> Result<Vec<bool>> {
@@ -181,8 +213,8 @@ impl Backend for Live {
             Command::Shuffle(enabled) => app.player.set_shuffle(enabled).await,
             Command::Repeat(mode) => app.player.set_repeat(mode).await,
             Command::SetSaved { uri, saved } => app.spotify.set_saved(&[uri], saved).await,
-            Command::AddToPlaylist { playlist, uri } => {
-                app.spotify.add_to_playlist(&playlist, &[uri]).await
+            Command::AddToPlaylist { playlist, uris } => {
+                app.spotify.add_to_playlist(&playlist, &uris).await
             }
             Command::RemoveFromPlaylist { playlist, uri } => {
                 app.spotify.remove_from_playlist(&playlist, &[uri]).await

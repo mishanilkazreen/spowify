@@ -1,0 +1,71 @@
+// The results of a search on Spotify.
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Button, Cover, Detail, Label, Press } from "controls.slint";
+import { CardShelf } from "cards.slint";
+import { SongGrid } from "song_row.slint";
+import { Search } from "state.slint";
+
+component Heading inherits Label {
+    height: 36px;
+    font-size: Theme.text-heading;
+    font-weight: Theme.bold;
+}
+
+component BestMatch inherits Press {
+    label: (Search.best-plays ? "Play " : "Open ") + Search.best-name;
+    height: Theme.cover-portrait + 2 * Theme.gap-medium;
+    border-radius: Theme.radius-card;
+    background: root.hovered ? Theme.selected : Theme.surface;
+    clicked => { Search.open-best(); }
+    HorizontalLayout {
+        padding: Theme.gap-medium;
+        padding-right: Theme.gap-large;
+        spacing: Theme.gap-large;
+        cross-axis-alignment: center;
+        Cover { side: Theme.cover-portrait; large: true; source: Search.best-cover; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: Theme.gap-tiny;
+            Label { text: Search.best-name; font-size: Theme.text-title; font-weight: Theme.bold; }
+            Detail { text: Search.best-detail; }
+        }
+        Detail { text: Search.best-plays ? "Enter to play" : "Enter to open"; }
+    }
+}
+
+export component SearchPage inherits Rectangle {
+    scroll := ScrollView {
+        property <string> searched: Search.text;
+        changed searched => { self.content-y = 0px; }
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: page.preferred-height;
+        page := VerticalLayout {
+            width: scroll.visible-width;
+            padding: Theme.gap-large;
+            padding-top: Theme.gap-medium;
+            spacing: Theme.gap-section;
+            alignment: start;
+            if Search.note != "": Detail { text: Search.note; font-size: Theme.text-size; }
+            if Search.failed: HorizontalLayout {
+                alignment: start;
+                Button { text: "Try searching again"; clicked => { Search.retry(); } }
+            }
+            if Search.has-best: VerticalLayout {
+                spacing: 6px;
+                Heading { text: "Best match"; }
+                BestMatch { }
+            }
+            if Search.songs.length > 0: VerticalLayout {
+                spacing: 2px;
+                Heading { text: "Songs"; }
+                SongGrid { label: "Songs"; songs: Search.songs; play(index) => { Search.play(index); } }
+            }
+            if Search.artists.length > 0: CardShelf { topic: Search.text; title: "Artists"; kind: "artists"; cards: Search.artists; }
+            if Search.albums.length > 0: CardShelf { topic: Search.text; title: "Albums"; kind: "albums"; cards: Search.albums; }
+            if Search.playlists.length > 0: CardShelf { topic: Search.text; title: "Playlists"; kind: "playlists"; cards: Search.playlists; }
+        }
+    }
+}

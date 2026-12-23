@@ -6,8 +6,10 @@
 mod backend;
 mod controller;
 mod covers;
+mod ears;
 mod filters;
 mod format;
+mod frame;
 mod history;
 mod home;
 mod library;
@@ -15,6 +17,7 @@ mod links;
 #[cfg(any(debug_assertions, feature = "mock", test))]
 mod mock;
 mod models;
+mod recent;
 mod saved;
 mod single;
 #[cfg(test)]
@@ -71,6 +74,7 @@ fn run_live(runtime: &Runtime) -> Result<(), Box<dyn Error>> {
     let Some(primary) = single::claim(&paths.local_data_dir, PLAYER_LOCK)? else {
         return Ok(());
     };
+    frame::prepare()?;
     let window = AppWindow::new()?;
     show_on_second_start(&primary, &window)?;
     quit_on_signal(runtime)?;
@@ -135,6 +139,7 @@ fn run_mock(runtime: &Runtime, options: MockOptions) -> Result<(), Box<dyn Error
     let Some(primary) = single::claim(&folder, "mock.lock")? else {
         return Ok(());
     };
+    frame::prepare()?;
     let window = AppWindow::new()?;
     show_on_second_start(&primary, &window)?;
     quit_on_signal(runtime)?;

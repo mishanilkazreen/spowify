@@ -1,8 +1,10 @@
 import { Theme } from "theme.slint";
-import { Nav, Page } from "state.slint";
+import { Nav, Page, Search } from "state.slint";
 import { HomePage } from "home.slint";
 import { PlaylistsPage } from "cards.slint";
 import { SongsPage } from "songs.slint";
+import { ArtistPage } from "artist.slint";
+import { SearchPage } from "search.slint";
 import { SetupPage } from "setup.slint";
 import { About } from "about.slint";
 
@@ -11,12 +13,15 @@ export component Content inherits FocusScope {
     focus-on-click: false;
     focus-on-tab-navigation: false;
     // Moves keyboard focus to the new page, because the focused control may no longer exist.
-    changed page => { self.focus(); }
+    // Results appear while the user is still typing, so leave the focus in the search field then.
+    changed page => { if (page != Page.search || !Search.typing) { self.focus(); } }
 
     Rectangle { background: Theme.background; }
     if Nav.page == Page.home: HomePage { }
     if Nav.page == Page.playlists: PlaylistsPage { }
     if Nav.page == Page.songs: SongsPage { }
+    if Nav.page == Page.artist: ArtistPage { }
+    if Nav.page == Page.search: SearchPage { }
     if Nav.page == Page.settings: SetupPage { }
     if Nav.page == Page.about: About { }
 }

@@ -10,20 +10,20 @@ use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, LogicalSize, Model, SharedString};
 use spowify_core::SetupStatus;
 use spowify_core::error::{AppError, ErrorKind};
-use spowify_core::model::{PlaybackStatus, PlayerState, SoloistStatus};
+use spowify_core::model::{NamedRef, PlaybackStatus, PlayerState, SoloistStatus};
 use spowify_core::model::{Queue, QueueEntry, QueueSource};
-use spowify_core::spotify::{Card, Page, PlayRequest, PlaylistDetail, TrackRow};
+use spowify_core::spotify::{Card, Page, PlayRequest, PlaylistDetail, SearchResults, TrackRow};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use crate::backend::Command;
 use crate::controller::{Event, Placed, Request, Shelf};
 use crate::covers::Loader;
-use crate::mock::{self, playlist, track_row};
+use crate::mock::{self, album, album_detail, artist, artist_detail, playlist, track_row};
 use crate::ui::Ui;
 use crate::{
-    AppWindow, DialogKind, Dialogs, Home, Kind, Library, Nav, Notice, Order, Playback, Playlists,
-    Saved, Saving, Side, Songs,
+    AppWindow, Artist, Burrow, DialogKind, Dialogs, Frame, Home, Kind, Library, Nav, Notice, Order,
+    Playback, Playlists, Saved, Saving, Search, Side, Songs,
 };
 
 struct Harness {
@@ -91,13 +91,78 @@ impl Harness {
     /// Opens a playlist with `count` songs.
     fn load_playlist(&self, count: u32) {
         self.load_library();
-        self.window.global::<Playlists>().invoke_open(0);
+        self.open(&playlist(0).uri);
         let epoch = self.epoch();
         self.ui.event(Event::Playlist {
             epoch,
             detail: Ok(Box::new(detail(playlist(0), count))),
         });
         self.sent();
+    }
+
+    fn playlist_arrives(&self, epoch: u32, detail: PlaylistDetail) {
+        self.ui.event(Event::Playlist {
+            epoch,
+            detail: Ok(Box::new(detail)),
+        });
+    }
+
+    /// Returns where parts of the open page are, to check that nothing moves.
+    fn places(&self) -> Vec<(f32, f32)> {
+        let title = self.window.global::<Songs>().get_title();
+        [
+            format!("Play {title}"),
+            "Open in Spotify".into(),
+            "Order: Playlist order".into(),
+        ]
+        .iter()
+        .map(|label| {
+            let at = self.element(label).absolute_position();
+            (at.x, at.y)
+        })
+        .collect()
+    }
+
+    /// Lets time pass in small steps, so that timers can start each other.
+    fn wait(&self, milliseconds: u64) {
+        for _ in 0..milliseconds / 10 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(10));
+        }
+    }
+
+    /// Opens a playlist, album or artist.
+    fn open(&self, uri: &str) {
+        self.window.global::<Nav>().invoke_open_item(uri.into());
+    }
+
+    fn page(&self) -> crate::Page {
+        self.window.global::<Nav>().get_page()
+    }
+
+    /// Types into the focused control.
+    fn type_text(&self, text: &str) {
+        for letter in text.chars() {
+            self.press(SharedString::from(letter.to_string()));
+        }
+    }
+
+    /// Lets the search start after a pause in typing, and returns what it searches for.
+    fn searched(&self) -> Vec<(String, u32)> {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(400));
+        self.sent()
+            .into_iter()
+            .filter_map(|request| match request {
+                Request::Search { text, epoch } => Some((text, epoch)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn found(&self, epoch: u32, results: SearchResults) {
+        self.ui.event(Event::Found {
+            epoch,
+            results: Ok(Box::new(results)),
+        });
     }
 
     fn songs_arrive(&self, page: Page<TrackRow>) {
@@ -114,7 +179,9 @@ impl Harness {
             .iter()
             .rev()
             .find_map(|request| match request {
-                Request::Songs { epoch, .. } | Request::Playlist { epoch, .. } => Some(*epoch),
+                Request::Songs { epoch, .. }
+                | Request::Playlist { epoch, .. }
+                | Request::Album { epoch, .. } => Some(*epoch),
                 _ => None,
             })
             .expect("songs were asked for")
@@ -146,7 +213,11 @@ impl Harness {
     }
 
     fn song(&self, index: u32) -> ElementHandle {
-        let start = format!("{} by ", track_row(index).track.name);
+        self.element_starting(&format!("{} by ", track_row(index).track.name))
+    }
+
+    fn element_starting(&self, start: &str) -> ElementHandle {
+        let start = start.to_owned();
         i_slint_backend_testing::ElementQuery::from_root(&self.window)
             .match_predicate(move |element| {
                 element
@@ -154,7 +225,7 @@ impl Harness {
                     .is_some_and(|label| label.starts_with(&start))
             })
             .find_first()
-            .expect("the song's row")
+            .expect("an element with that label")
     }
 
     fn press(&self, key: impl Into<SharedString>) {
@@ -164,14 +235,52 @@ impl Harness {
         window.dispatch_event(WindowEvent::KeyReleased { text });
     }
 
+    /// Presses on a song and moves to the Burrow, without letting go.
+    fn drag_to_burrow(&self, song: &ElementHandle) {
+        let window = self.window.window();
+        let button = PointerEventButton::Left;
+        let from = centre(song);
+        let to = centre(&self.element_starting("Burrow, "));
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: from,
+            button,
+        });
+        for part in [0.3, 0.6, 1.0] {
+            window.dispatch_event(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(
+                    from.x + (to.x - from.x) * part,
+                    from.y + (to.y - from.y) * part,
+                ),
+            });
+        }
+        self.settle();
+    }
+
+    fn drop_in_burrow(&self) {
+        let position = centre(&self.element_starting("Burrow, "));
+        let button = PointerEventButton::Left;
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        self.settle();
+    }
+
+    /// Runs the handlers that Slint calls later.
+    fn settle(&self) {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(10));
+    }
+
     fn click(&self, element: &ElementHandle) {
-        let (at, size) = (element.absolute_position(), element.size());
-        let position = LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        let position = centre(element);
         let button = PointerEventButton::Left;
         let window = self.window.window();
         window.dispatch_event(WindowEvent::PointerPressed { position, button });
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
     }
+}
+
+fn centre(element: &ElementHandle) -> LogicalPosition {
+    let (at, size) = (element.absolute_position(), element.size());
+    LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0)
 }
 
 fn liked_page(songs: std::ops::Range<u32>, next_offset: Option<u32>) -> Page<TrackRow> {
@@ -282,6 +391,8 @@ fn the_transport_follows_the_player() {
 #[test]
 fn a_new_song_is_marked_and_checked_for_being_saved() {
     let app = harness();
+    // Now playing also checks the artists.
+    app.window.global::<Nav>().set_side(Side::Closed);
     app.load_songs();
 
     app.ui.player(playing(PlaybackStatus::Playing));
@@ -394,7 +505,7 @@ fn back_and_forward_step_through_the_pages() {
     let nav = app.window.global::<Nav>();
     assert!(!nav.get_can_go_back());
 
-    app.window.global::<Playlists>().invoke_open(0);
+    app.open(&playlist(0).uri);
     app.element("About Spowify")
         .invoke_accessible_default_action();
     assert_eq!(nav.get_page(), crate::Page::About);
@@ -473,7 +584,7 @@ fn searching_a_playlist_loads_the_rest_of_it() {
 }
 
 #[test]
-fn the_search_field_filters_the_library() {
+fn the_library_can_be_searched_by_itself() {
     let app = harness();
     app.load_library();
     let library = app.window.global::<Library>();
@@ -642,4 +753,813 @@ fn signing_out_empties_the_lists_and_drops_late_pages() {
     assert_eq!(app.window.global::<Playlists>().get_rows().row_count(), 0);
     assert!(!app.window.global::<Home>().get_can_carry_on());
     assert_eq!(app.window.global::<Nav>().get_page(), crate::Page::Home);
+}
+
+#[test]
+fn typing_searches_spotify_once_and_drops_late_answers() {
+    let app = harness();
+    app.load_library();
+    app.click(&app.element("Search Spotify"));
+
+    app.type_text("low");
+    let first = app.searched();
+    assert_eq!(first[..], [("low".to_owned(), first[0].1)]);
+    assert_eq!(app.page(), crate::Page::Search);
+
+    // The field keeps the focus while results appear.
+    app.type_text(" water");
+    app.found(
+        first[0].1,
+        SearchResults {
+            tracks: vec![track_row(1).track],
+            ..SearchResults::default()
+        },
+    );
+    let search = app.window.global::<Search>();
+    assert_eq!(search.get_songs().row_count(), 0);
+
+    let second = app.searched();
+    assert_eq!(second[0].0, "low water");
+    app.found(
+        second[0].1,
+        SearchResults {
+            albums: vec![album(0)],
+            ..SearchResults::default()
+        },
+    );
+    assert_eq!(search.get_albums().row_count(), 1);
+
+    // Typing more changes the open page and adds nothing to the history.
+    app.element("Back").invoke_accessible_default_action();
+    assert_eq!(app.page(), crate::Page::Home);
+}
+
+#[test]
+fn enter_opens_the_best_match_once_it_is_on_show() {
+    let app = harness();
+    app.load_library();
+    app.click(&app.element("Search Spotify"));
+    app.type_text("oru & pine");
+    app.press(Key::Return);
+    let searched = app.searched();
+    assert_eq!(searched.len(), 1);
+
+    app.found(
+        searched[0].1,
+        SearchResults {
+            tracks: vec![track_row(1).track],
+            artists: vec![artist(4)],
+            ..SearchResults::default()
+        },
+    );
+    assert_eq!(app.page(), crate::Page::Search);
+    app.press(Key::Return);
+    assert_eq!(app.page(), crate::Page::Artist);
+
+    app.element("Back").invoke_accessible_default_action();
+    let song = track_row(1).track;
+    app.element(&format!("Play {}", song.name))
+        .invoke_accessible_default_action();
+    let expected = PlayRequest::Context {
+        uri: song.album.and_then(|album| album.uri).expect("an album"),
+        offset_uri: Some(song.uri),
+    };
+    assert!(matches!(&app.commands()[..], [Command::Play(request)] if *request == expected));
+}
+
+#[test]
+fn a_failed_search_can_be_tried_again() {
+    let app = harness();
+    app.load_library();
+    app.window.global::<Search>().invoke_accepted("moss".into());
+    let searched = app.searched();
+
+    app.ui.event(Event::Found {
+        epoch: searched[0].1,
+        results: Err(AppError::new(
+            ErrorKind::RateLimited,
+            "Spotify is busy. Try again in 30 seconds.",
+        )),
+    });
+    app.element("Try searching again")
+        .invoke_accessible_default_action();
+
+    assert_eq!(app.searched()[0].0, "moss");
+}
+
+#[test]
+fn an_album_can_be_played_and_saved() {
+    let app = harness();
+    app.load_library();
+    app.open(&album(2).uri);
+    let sent = app.sent();
+    let uri = album(2).uri;
+    assert!(matches!(&sent[0], Request::CheckSaved(uris) if *uris == [uri.clone()]));
+    let Request::Album { id, epoch } = &sent[1] else {
+        panic!("the album was asked for");
+    };
+    assert_eq!(*id, album(2).id);
+    app.ui.event(Event::Album {
+        epoch: *epoch,
+        detail: Ok(Box::new(album_detail(2))),
+    });
+
+    let page = app.window.global::<Songs>();
+    assert_eq!(page.get_title(), album(2).name.as_str());
+    assert_eq!(page.get_kind(), "Single");
+    assert!(page.get_summary().contains("2023 \u{b7} 8 songs"));
+    app.sent();
+    app.song(17).invoke_accessible_default_action();
+    let expected = PlayRequest::Context {
+        uri: uri.clone(),
+        offset_uri: Some(track_row(17).track.uri),
+    };
+    assert!(matches!(&app.commands()[..], [Command::Play(request)] if *request == expected));
+
+    app.ui.event(Event::CheckedSaved {
+        uris: vec![uri.clone()],
+        saved: Ok(vec![false]),
+    });
+    app.element("Save to your library")
+        .invoke_accessible_default_action();
+    assert!(matches!(
+        &app.commands()[..],
+        [Command::SetSaved { saved: true, .. }]
+    ));
+    app.ui.event(Event::Saved { uri, saved: true });
+    app.element("Remove from your library");
+    let library = app.window.global::<Library>().get_rows();
+    assert!(library.iter().any(|row| row.name == album(2).name.as_str()));
+}
+
+#[test]
+fn following_an_artist_adds_them_to_the_library() {
+    let app = harness();
+    app.load_library();
+    let liked_before = app.window.global::<Library>().get_rows().row_data(0);
+    app.open(&artist(1).uri);
+    let epoch = app
+        .sent()
+        .iter()
+        .find_map(|request| match request {
+            Request::Artist { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .expect("the artist was asked for");
+    app.ui.event(Event::Artist {
+        epoch,
+        detail: Ok(Box::new(artist_detail(1))),
+    });
+    let page = app.window.global::<Artist>();
+    assert_eq!(page.get_name(), artist(1).name.as_str());
+    let first = page.get_albums().row_data(0).expect("an album");
+    assert_eq!(first.detail, "Album \u{b7} 2024");
+
+    let uri = artist(1).uri;
+    app.ui.event(Event::CheckedSaved {
+        uris: vec![uri.clone()],
+        saved: Ok(vec![false]),
+    });
+    let library = app.window.global::<Library>().get_rows();
+    let listed = || library.iter().any(|row| row.uri == uri.as_str());
+    app.element(&format!("Follow {}", artist(1).name))
+        .invoke_accessible_default_action();
+    app.ui.event(Event::Saved {
+        uri: uri.clone(),
+        saved: true,
+    });
+    assert!(listed());
+    // Following someone doesn't change the number of Liked songs.
+    assert_eq!(
+        library.row_data(0).map(|row| row.detail),
+        liked_before.map(|row| row.detail)
+    );
+    app.ui.event(Event::Saved {
+        uri: uri.clone(),
+        saved: false,
+    });
+    assert!(!listed());
+}
+
+#[test]
+fn names_in_song_rows_open_their_pages() {
+    let app = harness();
+    app.load_playlist(3);
+    let track = track_row(1).track;
+    assert_eq!(track.artists.len(), 2);
+
+    app.click(&app.element(&format!("Open {}", track.artists[1].name)));
+    assert_eq!(app.page(), crate::Page::Artist);
+    app.element("Back").invoke_accessible_default_action();
+    app.click(&app.element(&format!("Open {}", album(0).name)));
+    assert_eq!(
+        app.window.global::<Songs>().get_uri(),
+        album(0).uri.as_str()
+    );
+    // Clicking a name doesn't play the song.
+    assert!(app.commands().is_empty());
+}
+
+#[test]
+fn songs_can_be_dragged_into_the_burrow_once() {
+    let app = harness();
+    app.load_playlist(3);
+    let burrow = app.window.global::<Burrow>();
+    app.element("Burrow, Drag songs here");
+
+    app.drag_to_burrow(&app.song(1));
+    assert!(burrow.get_dragging());
+    app.element("Burrow, Let go to add");
+    app.drop_in_burrow();
+    assert!(!burrow.get_dragging());
+    assert_eq!(burrow.get_songs().row_count(), 1);
+    app.element("Burrow, 1 song");
+
+    app.drag_to_burrow(&app.song(1));
+    app.element("Burrow, Already in here");
+    app.drop_in_burrow();
+    assert_eq!(burrow.get_songs().row_count(), 1);
+    // Dragging doesn't play or select anything.
+    assert!(app.commands().is_empty());
+}
+
+#[test]
+fn the_burrow_works_with_the_keyboard() {
+    let app = harness();
+    app.load_playlist(3);
+    let burrow = app.window.global::<Burrow>();
+    let title = track_row(0).track.name;
+    app.ui.event(Event::CheckedSaved {
+        uris: vec![track_row(0).track.uri],
+        saved: Ok(vec![false]),
+    });
+    let save = app.element(&format!("Add {title} to Liked songs"));
+    save.invoke_accessible_default_action();
+    app.sent();
+
+    // The menu key opens the save menu for songs that aren't saved yet.
+    app.click(&save);
+    app.sent();
+    app.press(Key::Menu);
+    app.element("Put in the Burrow")
+        .invoke_accessible_default_action();
+    assert_eq!(burrow.get_songs().row_count(), 1);
+
+    app.click(&app.element("Burrow, 1 song"));
+    assert!(burrow.get_open());
+    app.press(Key::Return);
+    assert!(!burrow.get_open());
+    app.press(Key::Return);
+    app.element(&format!("Take {title} out"))
+        .invoke_accessible_default_action();
+    assert_eq!(burrow.get_songs().row_count(), 0);
+}
+
+#[test]
+fn a_playlist_made_from_the_burrow_empties_it_once_spotify_confirms() {
+    let app = harness();
+    app.load_playlist(5);
+    let burrow = app.window.global::<Burrow>();
+    let uris: Vec<_> = [3, 1].map(|n| track_row(n).track.uri).into();
+    for uri in &uris {
+        burrow.invoke_toggle(uri.into());
+    }
+    burrow.set_open(true);
+    app.element("Play all").invoke_accessible_default_action();
+    let expected = PlayRequest::Tracks {
+        uris: uris.clone(),
+        start_index: 0,
+    };
+    assert!(matches!(&app.commands()[..], [Command::Play(request)] if *request == expected));
+
+    app.element("Make a playlist")
+        .invoke_accessible_default_action();
+    app.window
+        .global::<Dialogs>()
+        .invoke_submit("Later".into(), "".into());
+    app.sent();
+    app.ui.event(Event::PlaylistCreated(Ok(playlist(30))));
+    assert!(matches!(
+        &app.sent()[..],
+        [Request::Fill { playlist, uris: sent }] if playlist == "p30" && *sent == uris
+    ));
+    let filled = |result| Event::Filled {
+        playlist: "p30".into(),
+        uris: uris.clone(),
+        result,
+    };
+    app.ui.event(filled(Err(AppError::new(
+        ErrorKind::Network,
+        "Couldn't reach Spotify.",
+    ))));
+    assert_eq!(burrow.get_songs().row_count(), 2);
+
+    app.ui.event(filled(Ok(())));
+    assert_eq!(burrow.get_songs().row_count(), 0);
+    assert!(!burrow.get_open());
+    assert_eq!(
+        app.window.global::<Songs>().get_uri(),
+        "spotify:playlist:p30"
+    );
+}
+
+/// Returns a playlist as Spotify sends it, with the version `snapshot`.
+fn versioned(n: u32, songs: std::ops::Range<u32>, snapshot: &str) -> PlaylistDetail {
+    let card = playlist(n);
+    let about = card.playlist.clone().unwrap_or_default();
+    PlaylistDetail {
+        description: about.description,
+        owner_name: about.owner,
+        editable: card.editable,
+        public: about.public,
+        snapshot_id: snapshot.into(),
+        tracks: Some(Page {
+            total: songs.end - songs.start,
+            items: songs.map(track_row).collect(),
+            next_offset: None,
+        }),
+        card,
+    }
+}
+
+#[test]
+fn a_playlist_header_is_complete_before_the_reply_arrives() {
+    let app = harness();
+    app.load_library();
+    app.open(&playlist(0).uri);
+    let epoch = app.epoch();
+    let page = app.window.global::<Songs>();
+    let header = || {
+        (
+            page.get_title(),
+            page.get_kind(),
+            page.get_description(),
+            page.get_owner(),
+            page.get_editable(),
+        )
+    };
+    let (before, places) = (header(), app.places());
+    assert_eq!(before.1, "Private playlist");
+    assert_eq!(before.3, "Robin");
+    assert!(before.4 && !before.2.is_empty());
+    assert!(page.get_summary().contains("12 songs"));
+    app.element("Add songs");
+
+    app.playlist_arrives(epoch, versioned(0, 0..12, "v1"));
+
+    assert_eq!(header(), before);
+    assert_eq!(app.places(), places);
+    assert!(page.get_summary().contains("12 songs, "));
+}
+
+#[test]
+fn an_unknown_playlist_loads_without_moving_anything() {
+    opens_in_place(0);
+}
+
+#[test]
+fn an_unknown_playlist_by_someone_else_loads_without_moving_anything() {
+    assert!(!playlist(2).editable);
+    opens_in_place(2);
+}
+
+/// Opens a playlist that isn't in the library, and checks that its header stays in place.
+fn opens_in_place(n: u32) {
+    let app = harness();
+    app.sign_in();
+    app.sent();
+    app.open(&playlist(n).uri);
+    let epoch = app.epoch();
+    let page = app.window.global::<Songs>();
+    let play = |title: &str| app.element(&format!("Play {title}")).absolute_position();
+    let before = play("");
+    app.wait(100);
+    assert!(!page.get_slow(), "placeholders would only flash");
+    app.wait(100);
+    assert!(page.get_slow());
+    assert_eq!(play("").y, before.y);
+    let head = app.places();
+
+    app.playlist_arrives(epoch, versioned(n, 0..3, "v1"));
+
+    assert_eq!(app.places(), head);
+    assert_eq!(page.get_editable(), playlist(n).editable);
+}
+
+#[test]
+fn switching_playlists_leaves_nothing_of_the_last_one() {
+    let app = harness();
+    app.load_library();
+    app.open(&playlist(0).uri);
+    let first = app.epoch();
+    app.playlist_arrives(first, versioned(0, 0..12, "v1"));
+    let page = app.window.global::<Songs>();
+    page.set_scroll(-200.0);
+    page.invoke_search("harbour".into());
+    app.sent();
+
+    app.open(&playlist(1).uri);
+
+    assert_eq!(page.get_title(), playlist(1).name.as_str());
+    assert_eq!(page.get_owner(), playlist(1).subtitle.as_str());
+    assert!(page.get_summary().contains("15 songs"));
+    assert_eq!(page.get_rows().row_count(), 0);
+    assert_eq!(page.get_scroll(), 0.0);
+    assert_eq!(page.get_text(), "");
+    assert_eq!(page.get_cover().size().width, 0);
+    assert!(page.get_tint() == crate::Tint::default());
+
+    // A late reply for a page that was left changes nothing.
+    app.open(&playlist(3).uri);
+    let left = app.epoch();
+    app.open(&playlist(1).uri);
+    app.playlist_arrives(left, versioned(3, 0..5, "v1"));
+    assert_eq!(page.get_title(), playlist(1).name.as_str());
+    assert_eq!(page.get_rows().row_count(), 0);
+}
+
+#[test]
+fn a_reopened_playlist_shows_its_songs_at_once() {
+    let app = harness();
+    app.load_library();
+    app.open(&playlist(0).uri);
+    let epoch = app.epoch();
+    app.playlist_arrives(epoch, versioned(0, 0..12, "v1"));
+    let page = app.window.global::<Songs>();
+    page.set_scroll(-120.0);
+    app.open(&playlist(1).uri);
+    app.sent();
+
+    app.open(&playlist(0).uri);
+
+    assert_eq!(app.titles().len(), 12);
+    assert_eq!(page.get_scroll(), -120.0);
+    assert!(!page.get_loading());
+    // The same version changes nothing.
+    let epoch = app.epoch();
+    app.playlist_arrives(epoch, versioned(0, 5..7, "v1"));
+    assert_eq!(app.titles().len(), 12);
+
+    // A new version replaces the songs.
+    app.open(&playlist(1).uri);
+    app.sent();
+    app.open(&playlist(0).uri);
+    let epoch = app.epoch();
+    app.playlist_arrives(epoch, versioned(0, 5..18, "v2"));
+    assert_eq!(app.titles().len(), 13);
+    assert_eq!(app.titles()[0], track_row(5).track.name.as_str());
+
+    // A failed check keeps them, without an error.
+    app.element("Home").invoke_accessible_default_action();
+    app.sent();
+    app.open(&playlist(0).uri);
+    let epoch = app.epoch();
+    app.ui.event(Event::Playlist {
+        epoch,
+        detail: Err(AppError::new(ErrorKind::Network, "Offline.")),
+    });
+    assert_eq!(app.titles().len(), 13);
+    assert_eq!(app.window.global::<Notice>().get_error(), "");
+}
+
+#[test]
+fn a_changed_long_playlist_is_swapped_once_enough_has_loaded() {
+    let app = harness();
+    app.load_songs();
+    app.window.global::<Songs>().invoke_need_more();
+    app.songs_arrive(liked_page(50..100, Some(100)));
+    assert_eq!(app.titles().len(), 100);
+    app.element("Home").invoke_accessible_default_action();
+    app.sent();
+
+    app.window.global::<Library>().invoke_activate(0);
+    app.songs_arrive(liked_page(3..53, Some(50)));
+    assert_eq!(app.titles().len(), 100);
+    assert_eq!(app.titles()[0], track_row(0).track.name.as_str());
+    app.songs_arrive(liked_page(53..103, Some(100)));
+
+    assert_eq!(app.titles().len(), 100);
+    assert_eq!(app.titles()[0], track_row(3).track.name.as_str());
+}
+
+#[test]
+fn changes_reach_remembered_pages_until_the_user_signs_out() {
+    let app = harness();
+    app.load_library();
+    app.open(&playlist(0).uri);
+    let epoch = app.epoch();
+    app.playlist_arrives(epoch, versioned(0, 0..5, "v1"));
+    app.open(&playlist(1).uri);
+    let placed = |uri, outcome| {
+        app.ui.event(Event::Placed {
+            playlist: "p0".into(),
+            uri,
+            outcome: Ok(outcome),
+        });
+    };
+    placed(track_row(2).track.uri, Placed::Removed);
+    app.ui.event(Event::PlaylistUpdated {
+        playlist: "p0".into(),
+        name: "Renamed".into(),
+        description: "New".into(),
+        result: Ok(()),
+    });
+
+    app.open(&playlist(0).uri);
+    let page = app.window.global::<Songs>();
+    assert_eq!(app.titles().len(), 4);
+    assert_eq!(page.get_title(), "Renamed");
+    assert_eq!(page.get_description(), "New");
+
+    app.open(&playlist(1).uri);
+    app.ui.setup(&SetupStatus {
+        has_client_id: true,
+        signed_in: false,
+        soloist: SoloistStatus::NotInstalled,
+    });
+    app.sign_in();
+    app.open(&playlist(0).uri);
+    assert!(app.titles().is_empty());
+    assert_eq!(page.get_title(), "");
+}
+
+#[test]
+fn liking_a_song_updates_the_liked_songs_page_behind_the_scenes() {
+    let app = harness();
+    app.load_songs();
+    app.open(&playlist(0).uri);
+    app.sent();
+
+    app.ui.event(Event::Saved {
+        uri: track_row(0).track.uri,
+        saved: false,
+    });
+
+    app.window.global::<Library>().invoke_activate(0);
+    assert_eq!(app.titles().len(), 49);
+    assert_eq!(app.titles()[0], track_row(1).track.name.as_str());
+}
+
+#[test]
+fn a_reopened_artist_shows_their_albums_at_once() {
+    let app = harness();
+    app.load_library();
+    let page = app.window.global::<Artist>();
+    let epoch = || {
+        app.sent()
+            .iter()
+            .find_map(|request| match request {
+                Request::Artist { epoch, .. } => Some(*epoch),
+                _ => None,
+            })
+            .expect("the artist was asked for")
+    };
+    let arrives = |epoch, albums: std::ops::Range<usize>| {
+        let mut detail = artist_detail(1);
+        detail.albums.items = detail.albums.items[albums].to_vec();
+        app.ui.event(Event::Artist {
+            epoch,
+            detail: Ok(Box::new(detail)),
+        });
+    };
+    app.open(&artist(1).uri);
+    arrives(epoch(), 1..3);
+    page.set_scroll(-50.0);
+
+    app.open(&artist(2).uri);
+    assert_eq!(page.get_albums().row_count(), 0);
+    assert_eq!(page.get_scroll(), 0.0);
+    app.sent();
+    app.open(&artist(1).uri);
+
+    assert_eq!(page.get_name(), artist(1).name.as_str());
+    assert_eq!(page.get_albums().row_count(), 2);
+    assert_eq!(page.get_scroll(), -50.0);
+    arrives(epoch(), 0..3);
+    assert_eq!(page.get_albums().row_count(), 3);
+}
+
+/// Returns a paused song by many artists. The last one has no page.
+fn crowded() -> PlayerState {
+    let mut state = playing(PlaybackStatus::Paused);
+    let track = state.track.as_mut().expect("a song");
+    track.artists = (0..12)
+        .map(|n| NamedRef {
+            id: (n < 11).then(|| format!("r{n}")),
+            uri: (n < 11).then(|| format!("spotify:artist:r{n}")),
+            name: format!("Artist {n}"),
+        })
+        .collect();
+    state
+}
+
+#[test]
+fn many_artists_scroll_only_when_it_is_wanted() {
+    let app = harness();
+    app.window.global::<Nav>().set_side(Side::Closed);
+    app.ui.player(crowded());
+    app.wait(1_000);
+    let left = || app.element("Open Artist 0").absolute_position().x;
+    let start = left();
+    let no_timer = || slint::platform::duration_until_next_timer_update().is_none();
+    let frame = app.window.global::<Frame>();
+    app.wait(5_000);
+    assert_eq!(left(), start, "the window isn't active");
+    assert!(no_timer());
+
+    frame.set_active(true);
+    app.wait(1_900);
+    assert_eq!(left(), start, "it waits at the start");
+    app.wait(200);
+    let one = left();
+    assert!(
+        one < start && one > start - 12.0,
+        "one letter, not {}",
+        start - one
+    );
+    app.wait(250);
+    assert!(left() < one);
+
+    let names = app.element("Artist 0, Artist 1, Artist 2, Artist 3, Artist 4, Artist 5, Artist 6, Artist 7, Artist 8, Artist 9, Artist 10, Artist 11");
+    assert!(names.size().width <= 210.0);
+    let window = app.window.window();
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: centre(&names),
+    });
+    app.wait(10);
+    let held = left();
+    app.wait(3_000);
+    assert_eq!(left(), held, "the pointer is over the names");
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(600.0, 300.0),
+    });
+    app.wait(30_000);
+    assert!(!no_timer());
+
+    app.element("Open Artist 3")
+        .invoke_accessible_default_action();
+    assert_eq!(app.page(), crate::Page::Artist);
+    // The names scroll on to the last one, which has no page.
+    let last = (0..400)
+        .find_map(|_| {
+            app.wait(250);
+            ElementHandle::find_by_accessible_label(&app.window, "Artist 11").next()
+        })
+        .expect("the last name comes into view");
+    assert_eq!(last.accessible_enabled(), Some(false));
+
+    // Names that fit don't need a timer.
+    app.ui.player(playing(PlaybackStatus::Paused));
+    app.wait(1_000);
+    assert!(no_timer());
+}
+
+#[test]
+fn many_artists_stay_still_if_the_system_asks_for_less_motion() {
+    let app = harness();
+    i_slint_backend_testing::set_motion_preference(
+        i_slint_backend_testing::MotionPreference::Reduced,
+    );
+    app.ui.player(crowded());
+    app.window.global::<Frame>().set_active(true);
+    app.wait(1_000);
+    let left = || app.element("Open Artist 0").absolute_position().x;
+    let start = left();
+    for _ in 0..20 {
+        app.wait(500);
+        assert_eq!(left(), start);
+    }
+    assert!(slint::platform::duration_until_next_timer_update().is_none());
+}
+
+#[test]
+fn the_side_panel_opens_from_the_cover_and_the_edge() {
+    let app = harness();
+    app.ui.player(playing(PlaybackStatus::Paused));
+    let nav = app.window.global::<Nav>();
+    assert_eq!(nav.get_side(), Side::NowPlaying);
+
+    app.click(&app.element("Close Now playing"));
+    assert_eq!(nav.get_side(), Side::Closed);
+    let edge = ElementHandle::find_by_accessible_label(&app.window, "Open Now playing")
+        .find(|button| button.absolute_position().x > 1_000.0)
+        .expect("a button at the edge");
+    app.click(&edge);
+    assert_eq!(nav.get_side(), Side::NowPlaying);
+}
+
+#[test]
+fn the_top_bar_works_as_a_title_bar() {
+    let app = harness();
+    let window = app.window.window();
+    let double_click = |position| {
+        let button = PointerEventButton::Left;
+        for _ in 0..2 {
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        }
+        app.wait(1_000);
+    };
+    // The search field, the logo and disabled buttons don't move or resize the window.
+    for label in ["Search Spotify", "Back", "Home", "About Spowify"] {
+        double_click(centre(&app.element(label)));
+        assert!(!window.is_maximized(), "{label}");
+    }
+
+    double_click(LogicalPosition::new(200.0, 28.0));
+    assert!(window.is_maximized());
+    app.click(&app.element("Restore"));
+    assert!(!window.is_maximized());
+    app.click(&app.element("Maximise"));
+    assert!(window.is_maximized());
+    app.click(&app.element("Minimise"));
+    assert!(window.is_minimized());
+
+    // Closing goes through the same handler as the system's own close button.
+    let asked = Rc::new(std::cell::Cell::new(false));
+    let seen = Rc::clone(&asked);
+    window.on_close_requested(move || {
+        seen.set(true);
+        slint::CloseRequestResponse::HideWindow
+    });
+    app.click(&app.element("Close"));
+    assert!(asked.get());
+}
+
+#[test]
+fn now_playing_shows_the_artists_and_their_other_albums() {
+    let app = harness();
+    app.sign_in();
+    app.sent();
+    let mut state = playing(PlaybackStatus::Paused);
+    let track = state.track.as_mut().expect("a song");
+    let detail = artist_detail(1);
+    let lead = NamedRef {
+        id: Some("r1".into()),
+        uri: Some(artist(1).uri),
+        name: artist(1).name,
+    };
+    track.artists = vec![lead.clone(), track.artists[0].clone()];
+    track.album = Some(NamedRef {
+        id: None,
+        uri: Some(detail.albums.items[0].uri.clone()),
+        name: detail.albums.items[0].name.clone(),
+    });
+    let cards = app.window.global::<crate::NowCards>();
+    let nav = app.window.global::<Nav>();
+    let asked = || {
+        let sent = app.sent();
+        let of_artist =
+            |request: &&Request| matches!(request, Request::NowArtist(id) if id == "r1");
+        sent.iter().filter(of_artist).count()
+    };
+
+    // Nothing is loaded for a closed panel.
+    nav.set_side(Side::Closed);
+    app.ui.player(state.clone());
+    app.wait(20);
+    assert_eq!(asked(), 0);
+
+    nav.set_side(Side::NowPlaying);
+    app.wait(20);
+    app.ui.player(state.clone());
+    assert_eq!(asked(), 1);
+    assert_eq!(cards.get_people().row_count(), 2);
+    app.element("On this track");
+
+    let second = detail.albums.items[1].uri.clone();
+    app.ui.event(Event::NowArtist {
+        id: "r1".into(),
+        detail: Ok(Box::new(detail)),
+    });
+    assert_eq!(cards.get_summary(), "6 albums and singles");
+    let more = cards.get_more();
+    assert_eq!(more.row_count(), 4);
+    assert_eq!(more.row_data(0).expect("an album").uri, second.as_str());
+
+    app.ui.event(Event::Saved {
+        uri: artist(1).uri,
+        saved: true,
+    });
+    let label = format!("Unfollow {}", artist(1).name);
+    let window = app.window.window();
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(1_300.0, 400.0),
+        delta_x: 0.0,
+        delta_y: -250.0,
+    });
+    app.element(&label).invoke_accessible_default_action();
+    assert!(app.commands().iter().any(
+        |command| matches!(command, Command::SetSaved { uri, saved: false } if *uri == artist(1).uri)
+    ));
+
+    // The same artist isn't loaded again for their next song.
+    state.track = Some(track_row(4).track);
+    state.track.as_mut().expect("a song").artists = vec![lead];
+    app.ui.player(state);
+    assert_eq!(asked(), 0);
+    assert_eq!(cards.get_people().row_count(), 1);
+
+    app.element("Open queue").invoke_accessible_default_action();
+    assert_eq!(nav.get_side(), Side::ComingUp);
 }

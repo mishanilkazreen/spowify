@@ -1,10 +1,11 @@
-// The bar at the top: app icon, Home, search, activity, notifications, settings and profile.
+// The bar at the top. It is also the window's title bar.
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Badge, Detail, Icon, IconButton, Label, Line, Press } from "controls.slint";
 import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
 import { Field } from "field.slint";
-import { Library, Nav, Notice, Page, Profile, Setup, Side } from "state.slint";
+import { Logo } from "logo.slint";
+import { Frame, Nav, Notice, Page, Playback, Profile, Search, Setup, Side } from "state.slint";
 
 component HomeButton inherits Press {
     label: "Home";
@@ -67,7 +68,7 @@ component ProfileButton inherits Press {
     height: Theme.control-height;
     border-radius: self.width / 2;
     clicked => { popup.show(); }
-    if Profile.initial != "": Badge { size: Theme.control-height; initial: Profile.initial; }
+    if Profile.initial != "": Badge { size: Theme.control-height; initial: Profile.initial; picture: Profile.picture; }
     if Profile.initial == "": Icon { source: Icons.user; tone: Theme.muted; }
 
     popup := PopupWindow {
@@ -100,14 +101,46 @@ component ProfileButton inherits Press {
     }
 }
 
+// Closes, minimises or maximises the window.
+component WindowButton inherits Press {
+    in property <image> icon;
+    in property <bool> closes;
+    width: 44px;
+    height: Theme.top-height;
+    background: !root.hovered ? transparent : closes ? Theme.close : Theme.selected;
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.icon;
+        size: Theme.icon-small;
+        tone: root.hovered && root.closes ? white : Theme.text;
+    }
+}
+
+// The empty parts of the bar move the window.
+component DragBar inherits WindowMoveArea {
+    touch := TouchArea {
+        double-clicked => { Frame.maximized = !Frame.maximized; }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                Frame.show-menu(self.mouse-x, self.mouse-y);
+            }
+        }
+    }
+}
+
 export component TopBar inherits Rectangle {
-    property <length> side-room: 184px;
+    // Called when the user leaves the search field with the down arrow.
+    callback into-page();
+    property <length> left-room: Frame.left-room + 2 * Theme.gap-medium + Theme.play-small;
+    property <length> right-room: tools.preferred-width + 2 * Theme.gap-medium;
     background: Theme.background;
     height: Theme.top-height;
 
+    DragBar { }
     HorizontalLayout {
-        x: Theme.gap-medium;
-        width: root.side-room;
+        x: Theme.gap-medium + Frame.left-room;
+        width: self.preferred-width;
         cross-axis-alignment: center;
         alignment: start;
         about := Press {
@@ -118,19 +151,16 @@ export component TopBar inherits Rectangle {
             border-radius: Theme.radius;
             background: self.hovered ? Theme.selected : transparent;
             clicked => { Nav.open(Page.about); }
-            Image {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
+            Logo {
                 width: 32px;
                 height: 32px;
-                source: @image-url("../../../assets/icon.svg");
-                accessible-role: none;
+                playing: Playback.playing;
             }
         }
     }
     HorizontalLayout {
-        width: min(Theme.search-width, root.width - 2 * root.side-room);
-        x: (root.width - self.width) / 2;
+        width: min(Theme.search-width, root.width - root.left-room - root.right-room);
+        x: clamp((root.width - self.width) / 2, root.left-room, root.width - root.right-room - self.width);
         cross-axis-alignment: center;
         spacing: Theme.gap-tiny;
         HomeButton { }
@@ -139,17 +169,30 @@ export component TopBar inherits Rectangle {
             horizontal-stretch: 1;
             round: true;
             icon: Icons.search;
-            placeholder: Library.prompt;
-            label: "Search your library";
-            edited(text) => { Library.search(text); }
+            placeholder: Search.prompt;
+            label: "Search Spotify";
+            text <=> Search.text;
+            edited(text) => { Search.edited(text); }
+            accepted(text) => { Search.accepted(text); }
+            left-down => { root.into-page(); }
+            changed has-focus => { Search.typing = self.has-focus; }
         }
         Rectangle { width: 6px; }
-        IconButton { icon: Icons.left; size: 20px; label: "Back"; tone: Theme.text; enabled: Nav.can-go-back; clicked => { Nav.back(); } }
-        IconButton { icon: Icons.right; size: 20px; label: "Forward"; tone: Theme.text; enabled: Nav.can-go-forward; clicked => { Nav.forward(); } }
+        Rectangle {
+            horizontal-stretch: 0;
+            // Stops the window from moving while a button is disabled.
+            TouchArea { }
+            HorizontalLayout {
+                cross-axis-alignment: center;
+                spacing: Theme.gap-tiny;
+                IconButton { icon: Icons.left; size: 20px; label: "Back"; tone: Theme.text; enabled: Nav.can-go-back; clicked => { Nav.back(); } }
+                IconButton { icon: Icons.right; size: 20px; label: "Forward"; tone: Theme.text; enabled: Nav.can-go-forward; clicked => { Nav.forward(); } }
+            }
+        }
     }
-    HorizontalLayout {
-        x: root.width - self.width - Theme.gap-medium;
-        width: root.side-room;
+    tools := HorizontalLayout {
+        x: root.width - self.width - (Frame.own-buttons ? 0px : Theme.gap-medium);
+        width: self.preferred-width;
         cross-axis-alignment: center;
         alignment: end;
         spacing: Theme.gap-small;
@@ -170,6 +213,12 @@ export component TopBar inherits Rectangle {
         }
         Rectangle { width: Theme.gap-tiny; }
         ProfileButton { }
+        if Frame.own-buttons: HorizontalLayout {
+            padding-left: Theme.gap;
+            WindowButton { icon: Icons.minimize; label: "Minimise"; clicked => { Frame.minimized = true; } }
+            WindowButton { icon: Frame.maximized ? Icons.restore : Icons.maximize; label: Frame.maximized ? "Restore" : "Maximise"; clicked => { Frame.maximized = !Frame.maximized; } }
+            WindowButton { icon: Icons.close; label: "Close"; closes: true; clicked => { Frame.close(); } }
+        }
     }
     Line { y: root.height - 1px; }
 }

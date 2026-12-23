@@ -1,7 +1,7 @@
 // Lays out the main parts of the window.
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { IconButton } from "controls.slint";
+import { Icon, IconButton, Press } from "controls.slint";
 import { Nav, Notice, Side } from "state.slint";
 import { TopBar } from "topbar.slint";
 import { LibraryColumn } from "library.slint";
@@ -29,13 +29,30 @@ component ErrorBar inherits Rectangle {
     }
 }
 
+// Opens the side panel. It has its own column, so that it never covers the page.
+component PanelEdge inherits Press {
+    label: "Open Now playing";
+    tip: "Now playing";
+    background: root.hovered ? Theme.selected : Theme.surface;
+    clicked => { Nav.toggle-side(Side.now-playing); }
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: Icons.left;
+        size: Theme.icon-small;
+        tone: root.hovered ? Theme.text : Theme.muted;
+    }
+}
+
 // Sets the column widths by hand, so that they can depend on the window's width.
 component Columns inherits Rectangle {
     property <length> library-width: clamp(self.width * 20.5%, 216px, 296px);
-    property <length> panel-width: Nav.side == Side.closed ? 0px : clamp(self.width * 21%, 240px, 300px);
+    property <length> panel-width: Nav.side == Side.closed ? Theme.edge-width : clamp(self.width * 21%, 240px, 300px);
     vertical-stretch: 1;
     LibraryColumn { x: 0px; width: root.library-width; }
-    Content { x: root.library-width; width: root.width - root.library-width - root.panel-width; }
+    public function focus-content() { content.focus(); }
+    content := Content { x: root.library-width; width: root.width - root.library-width - root.panel-width; }
+    if Nav.side == Side.closed: PanelEdge { x: root.width - self.width; width: root.panel-width; height: 100%; }
     if Nav.side != Side.closed: SidePanel { x: root.width - root.panel-width; width: root.panel-width; }
 }
 
@@ -55,9 +72,9 @@ export component Shell inherits FocusScope {
     }
 
     VerticalLayout {
-        TopBar { }
+        TopBar { into-page => { columns.focus-content(); } }
         if Notice.error != "": ErrorBar { }
-        Columns { }
+        columns := Columns { }
         Player { }
     }
     DialogHost { }

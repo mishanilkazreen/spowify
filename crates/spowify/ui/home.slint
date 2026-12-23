@@ -1,8 +1,8 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Button, Cover, Detail, Label, PlayButton, Press, TextButton } from "controls.slint";
-import { PlaylistShelf } from "cards.slint";
-import { CompactSong } from "song_row.slint";
+import { CardShelf } from "cards.slint";
+import { SongGrid } from "song_row.slint";
 import { CardRow, Home, Nav, Page, Playlists, Setup, Side } from "state.slint";
 
 component CarryOn inherits Rectangle {
@@ -59,13 +59,11 @@ component Tiles inherits Rectangle {
         y: floor(i / root.columns) * 68px;
         width: root.tile-width;
         card: card;
-        clicked => { Home.open-tile(i); }
+        clicked => { Nav.open-item(card.uri); }
     }
 }
 
 component HeardLately inherits VerticalLayout {
-    property <int> columns: root.width > 580px ? 2 : 1;
-    property <length> column-width: (root.width - (columns - 1) * 24px) / columns;
     spacing: 2px;
     HorizontalLayout {
         height: 36px;
@@ -73,20 +71,7 @@ component HeardLately inherits VerticalLayout {
         Label { text: "Heard lately"; font-size: Theme.text-heading; font-weight: Theme.bold; horizontal-stretch: 1; }
         TextButton { text: "Full history"; clicked => { Nav.side = Side.activity; } }
     }
-    Rectangle {
-        height: ceil(Home.heard.length / root.columns) * Theme.row-height;
-        accessible-role: list;
-        accessible-label: "Heard lately";
-        for heard[i] in Home.heard: CompactSong {
-            x: mod(i, root.columns) * (root.column-width + 24px);
-            y: floor(i / root.columns) * Theme.row-height;
-            width: root.column-width;
-            song: heard;
-            index: i;
-            can-play: true;
-            play => { Home.play-heard(i); }
-        }
-    }
+    SongGrid { label: "Heard lately"; songs: Home.heard; play(index) => { Home.play-heard(index); } }
 }
 
 export component HomePage inherits Rectangle {
@@ -117,7 +102,14 @@ export component HomePage inherits Rectangle {
                 if Home.can-carry-on: CarryOn { }
                 if Home.tiles.length > 0: Tiles { }
             }
-            if Playlists.rows.length > 0: PlaylistShelf { }
+            if Playlists.rows.length > 0: CardShelf {
+                title: "Your playlists";
+                kind: "playlists";
+                cards: Playlists.rows;
+                can-show-all: true;
+                show-all => { Nav.open(Page.playlists); }
+                near-end => { Playlists.need-more(); }
+            }
             if Home.heard.length > 0: HeardLately { }
             if Home.loading && Home.heard.length == 0: Detail { text: "Loading what you heard lately..."; }
             if Home.failed: HorizontalLayout {

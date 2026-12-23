@@ -1,9 +1,10 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Shell } from "shell.slint";
-import { CoverSizes } from "state.slint";
+import { CoverSizes, Frame } from "state.slint";
+import { Ears } from "logo.slint";
 
-export { Theme }
+export { Theme, Ears }
 export * from "state.slint";
 
 export component AppWindow inherits Window {
@@ -14,6 +15,11 @@ export component AppWindow inherits Window {
     min-width: 860px;
     min-height: 560px;
     background: Theme.background;
+    no-frame: Frame.own-buttons;
+    resize-border-width: root.maximized || root.full-screen ? 0px : Theme.resize-width;
+    maximized <=> Frame.maximized;
+    minimized <=> Frame.minimized;
+    default-font-family: Theme.font;
     default-font-size: Theme.text-size;
 
     // Sets the theme for the app and for the standard widgets, which use their own palette.

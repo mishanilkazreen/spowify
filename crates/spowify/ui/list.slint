@@ -1,5 +1,6 @@
 // Keyboard control and scrolling for long lists.
 import { Theme } from "theme.slint";
+import { SongDrag } from "drag.slint";
 
 export component KeyList inherits Rectangle {
     in property <int> count;
@@ -85,6 +86,8 @@ export component ListRow inherits Rectangle {
     in property <bool> lit: selected;
     in property <string> label;
     in property <int> index;
+    // Set this to let the song in the row be dragged.
+    in property <string> drag-uri;
     out property <bool> hovered: touch.has-hover;
     callback chosen();
     callback activated();
@@ -102,9 +105,12 @@ export component ListRow inherits Rectangle {
     accessible-item-selected: selected;
     accessible-action-default => { activated(); }
 
-    touch := TouchArea {
-        clicked => { root.chosen(); }
-        double-clicked => { root.activated(); }
+    SongDrag {
+        uri: root.drag-uri;
+        touch := TouchArea {
+            clicked => { root.chosen(); }
+            double-clicked => { root.activated(); }
+        }
+        @children
     }
-    @children
 }

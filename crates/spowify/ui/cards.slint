@@ -1,17 +1,18 @@
-// Shows playlists as cards, in a row on Home or on their own page.
+// Shows playlists, albums and artists as cards, in a row or on their own page.
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Cover, Detail, IconButton, Label, Press, TextButton } from "controls.slint";
 import { CardRow, CoverSizes, Nav, Page, Playlists } from "state.slint";
 
-export component PlaylistCard inherits Press {
+export component ItemCard inherits Press {
     in property <CardRow> card;
     in property <length> side;
     label: "Open " + card.name;
     width: side;
     height: side + 46px;
     border-radius: Theme.radius-cover-large;
+    clicked => { Nav.open-item(card.uri); }
     VerticalLayout {
         alignment: start;
         spacing: 1px;
@@ -23,7 +24,7 @@ export component PlaylistCard inherits Press {
 }
 
 // Calculates how many cards fit in a row and how wide they are.
-component Fitting {
+export component Fitting {
     in property <length> space;
     out property <int> columns: max(1, floor((space + Theme.gap-medium) / (Theme.card-min + Theme.gap-medium)));
     out property <length> side: floor((space - (columns - 1) * Theme.gap-medium) / columns / 1px) * 1px;
@@ -37,8 +38,19 @@ component Fitting {
     }
 }
 
-export component PlaylistShelf inherits VerticalLayout {
+// One row of cards with arrows for the rest.
+export component CardShelf inherits VerticalLayout {
+    in property <string> title;
+    // What the cards are, for the labels of the arrows.
+    in property <string> kind;
+    in property <[CardRow]> cards;
+    in property <bool> can-show-all;
+    callback show-all();
+    callback near-end();
     property <int> first;
+    // Goes back to the first card when this changes.
+    in property <string> topic;
+    changed topic => { first = 0; }
     spacing: 6px;
 
     HorizontalLayout {
@@ -46,36 +58,35 @@ export component PlaylistShelf inherits VerticalLayout {
         cross-axis-alignment: center;
         fit := Fitting { space: root.width; width: 0px; height: 0px; }
         Label {
-            text: "Your playlists";
+            text: root.title;
             font-size: Theme.text-heading;
             font-weight: Theme.bold;
             horizontal-stretch: 1;
             accessible-role: text;
         }
-        TextButton { text: "Show all"; label: "Show all playlists"; clicked => { Nav.open(Page.playlists); } }
+        if root.can-show-all: TextButton { text: "Show all"; label: "Show all " + root.kind; clicked => { root.show-all(); } }
         IconButton {
             icon: Icons.left;
-            label: "Earlier playlists";
+            label: "Earlier " + root.kind;
             enabled: root.first > 0;
             clicked => { root.first = max(0, root.first - fit.columns); }
         }
         IconButton {
             icon: Icons.right;
-            label: "More playlists";
-            enabled: root.first + fit.columns < Playlists.rows.length;
+            label: "More " + root.kind;
+            enabled: root.first + fit.columns < root.cards.length;
             clicked => {
                 root.first = root.first + fit.columns;
-                if (root.first + 2 * fit.columns > Playlists.rows.length) { Playlists.need-more(); }
+                if (root.first + 2 * fit.columns > root.cards.length) { root.near-end(); }
             }
         }
     }
     HorizontalLayout {
         spacing: Theme.gap-medium;
         alignment: start;
-        for i in min(fit.columns, max(0, Playlists.rows.length - root.first)): PlaylistCard {
-            card: Playlists.rows[root.first + i];
+        for i in min(fit.columns, max(0, root.cards.length - root.first)): ItemCard {
+            card: root.cards[root.first + i];
             side: fit.side;
-            clicked => { Playlists.open(root.first + i); }
         }
     }
 }
@@ -101,10 +112,9 @@ export component PlaylistsPage inherits VerticalLayout {
                 padding-bottom: Theme.gap-large;
                 spacing: Theme.gap-medium;
                 alignment: start;
-                for i in min(fit.columns, Playlists.rows.length - line * fit.columns): PlaylistCard {
+                for i in min(fit.columns, Playlists.rows.length - line * fit.columns): ItemCard {
                     card: Playlists.rows[line * fit.columns + i];
                     side: fit.side;
-                    clicked => { Playlists.open(line * fit.columns + i); }
                 }
             }
         }

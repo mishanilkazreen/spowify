@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use image::imageops::FilterType;
-use image::{ImageReader, Limits};
+use image::{DynamicImage, ImageReader, Limits};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
@@ -32,11 +32,21 @@ pub struct Picture {
     pub tint: Option<CoverTint>,
 }
 
-/// Identifies a cover by its address and its longest side in pixels.
+/// How to fit a picture into a square.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Shape {
+    /// Keeps the whole picture. Spotify forbids cropping album covers and artist pictures.
+    Whole,
+    /// Cuts the edges off, for playlist and profile pictures.
+    Square,
+}
+
+/// Identifies a loaded cover. `side` is its longest side in pixels.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CoverKey {
     pub url: String,
     pub side: u32,
+    pub shape: Shape,
 }
 
 pub trait Fetch: Send + Sync + 'static {
@@ -78,9 +88,9 @@ impl Fetch for Https {
     }
 }
 
-/// Decodes a cover and resizes it to fit `side` without cropping. Slint's software renderer scales
-/// images badly, so covers must already be the right size.
-pub fn decode(bytes: &[u8], side: u32) -> Option<Pixels> {
+/// Decodes a cover and resizes it to fit `side`. Slint's software renderer scales images badly, so
+/// covers must already be the right size.
+pub fn decode(bytes: &[u8], side: u32, shape: Shape) -> Option<Pixels> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -90,6 +100,9 @@ pub fn decode(bytes: &[u8], side: u32) -> Option<Pixels> {
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     reader.limits(limits);
     let mut decoded = reader.decode().ok()?;
+    if shape == Shape::Square {
+        decoded = middle_square(&decoded);
+    }
     if decoded.width() > side || decoded.height() > side {
         decoded = decoded.thumbnail(side, side);
     } else if decoded.width() < side && decoded.height() < side {
@@ -103,8 +116,14 @@ pub fn decode(bytes: &[u8], side: u32) -> Option<Pixels> {
     ))
 }
 
-fn picture(bytes: &[u8], side: u32) -> Option<Picture> {
-    let pixels = decode(bytes, side)?;
+fn middle_square(picture: &DynamicImage) -> DynamicImage {
+    let (width, height) = (picture.width(), picture.height());
+    let side = width.min(height);
+    picture.crop_imm((width - side) / 2, (height - side) / 2, side, side)
+}
+
+fn picture(bytes: &[u8], side: u32, shape: Shape) -> Option<Picture> {
+    let pixels = decode(bytes, side, shape)?;
     let tint = tint::from_pixels(pixels.as_slice());
     Some(Picture { pixels, tint })
 }
@@ -175,9 +194,9 @@ impl Loader {
             let Some(key) = self.lock().pop() else {
                 continue;
             };
-            let side = key.side;
+            let (side, shape) = (key.side, key.shape);
             let picture = match fetcher.fetch(&key.url).await {
-                Some(bytes) => tokio::task::spawn_blocking(move || picture(&bytes, side))
+                Some(bytes) => tokio::task::spawn_blocking(move || picture(&bytes, side, shape))
                     .await
                     .ok()
                     .flatten(),
@@ -295,11 +314,13 @@ mod tests {
         CoverKey {
             url: format!("https://covers.invalid/{n}"),
             side: 96,
+            shape: Shape::Whole,
         }
     }
 
     #[test]
     fn fits_the_size_asked_for_without_cropping() {
+        let decode = |bytes: &[u8], side| decode(bytes, side, Shape::Whole);
         let wide = decode(&png(300, 200, [1, 2, 3]), 96).expect("decodes");
         assert_eq!((wide.width(), wide.height()), (96, 64));
 
@@ -313,7 +334,31 @@ mod tests {
     fn refuses_an_image_that_would_be_huge() {
         let too_wide = png(MAX_SOURCE_SIDE + 1, 1, [0, 0, 0]);
 
-        assert!(decode(&too_wide, 96).is_none());
+        assert!(decode(&too_wide, 96, Shape::Whole).is_none());
+    }
+
+    #[test]
+    fn a_square_shape_keeps_the_middle() {
+        // A black picture with a white square in the middle.
+        let picture = |width: u32, height: u32| {
+            let side = width.min(height);
+            let (left, top) = ((width - side) / 2, (height - side) / 2);
+            let image = image::RgbImage::from_fn(width, height, |x, y| {
+                let inside = (left..left + side).contains(&x) && (top..top + side).contains(&y);
+                image::Rgb([if inside { 255 } else { 0 }; 3])
+            });
+            let mut bytes = Cursor::new(Vec::new());
+            image
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .expect("encodes");
+            bytes.into_inner()
+        };
+
+        for (width, height) in [(300, 100), (100, 300), (40, 20), (200, 200)] {
+            let square = decode(&picture(width, height), 64, Shape::Square).expect("decodes");
+            assert_eq!((square.width(), square.height()), (64, 64));
+            assert!(square.as_slice().iter().all(|pixel| pixel.r == 255));
+        }
     }
 
     #[test]

@@ -1,5 +1,8 @@
 // All colours and sizes. Change the look of the app here.
 import { Palette } from "std-widgets.slint";
+import "fonts/Figtree-Regular.ttf";
+import "fonts/Figtree-SemiBold.ttf";
+import "fonts/Figtree-Bold.ttf";
 
 // A cover's background colour for each theme.
 export struct Tint {
@@ -27,6 +30,11 @@ export global Theme {
     // Used for the profile badge and the focus ring.
     out property <color> highlight: dark ? #9cc3ff : #2457a6;
     out property <color> danger: dark ? #ff9b8f : #a3180a;
+    // The gradient behind the white heart of Liked songs.
+    out property <color> liked-start: accent;
+    out property <color> liked-end: #0b4a55;
+    // Behind the window's close button when the pointer is over it.
+    out property <color> close: #c42b1c;
     // The end colour of the "Carry on" gradient.
     out property <color> card-end: dark ? #2d2730 : #ebe8ee;
 
@@ -61,6 +69,8 @@ export global Theme {
     out property <length> icon-size: 18px;
     out property <length> icon-large: 22px;
 
+    // Text that Figtree can't show, such as Japanese or emoji, uses the system's fonts.
+    out property <string> font: "Figtree";
     out property <length> text-tiny: 11px;
     out property <length> text-small: 13px;
     out property <length> text-size: 14px;
@@ -81,6 +91,7 @@ export global Theme {
     out property <length> cover-tile: 48px;
     out property <length> cover-bar: 56px;
     out property <length> cover-hero: 124px;
+    out property <length> cover-portrait: 72px;
     out property <length> cover-page: 176px;
     out property <length> cover-page-narrow: 112px;
     out property <length> card-min: 112px;
@@ -88,11 +99,19 @@ export global Theme {
 
     out property <length> top-height: 56px;
     out property <length> player-height: 76px;
+    // The bar on the right that opens the side panel.
+    out property <length> edge-width: 24px;
+    // Room for about 32 characters.
+    out property <length> artists-width: 210px;
+    // How close to the window's edge the pointer can resize it.
+    out property <length> resize-width: 5px;
     out property <length> search-width: 510px;
     out property <length> menu-width: 250px;
     out property <length> dialog-width: 380px;
     // The height of the gradient on playlist pages.
     out property <length> page-glow: 480px;
+    // Trays narrower than this shorten their texts.
+    out property <length> tray-narrow: 230px;
     // Pages narrower than this hide less important parts.
     out property <length> narrow: 560px;
 }

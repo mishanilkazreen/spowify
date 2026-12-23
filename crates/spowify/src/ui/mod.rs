@@ -1,11 +1,15 @@
 //! Updates the window when the app changes, and turns user actions into requests. Runs on the
 //! interface thread.
 
+mod artist;
+mod burrow;
 mod dialogs;
 mod home;
 mod library;
+mod now;
 mod player;
 mod saving;
+mod search;
 mod shared;
 mod songs;
 
@@ -17,24 +21,30 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, Vec
 use spowify_core::SetupStatus;
 use spowify_core::error::Result;
 use spowify_core::model::{PlayerState, SoloistStatus, Track};
-use spowify_core::spotify::{Device, Profile};
+use spowify_core::spotify::{Card, Device, Profile};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::backend::Command;
 use crate::controller::{Event, Request, Source};
-use crate::covers::{CoverKey, Loader, Picture};
+use crate::covers::{CoverKey, Loader, Picture, Shape};
+use crate::ears::ear_path;
 use crate::format::{now_ms, wall_clock};
+use crate::frame;
 use crate::history::History;
 use crate::links;
 use crate::{
-    AppWindow, CoverSizes, Library, MessageRow, Nav, Notice, Page, Saving, Setup, SoloistStage,
-    Theme,
+    AppWindow, CoverSizes, Ears, Library, MessageRow, Nav, Notice, Page, Saving, Search, Setup,
+    SoloistStage, Theme,
 };
+use artist::ArtistState;
+use burrow::BurrowState;
 use dialogs::DialogState;
 use home::HomeState;
 use library::LibraryState;
+use now::NowState;
 use player::QueueState;
 use saving::SavingState;
+use search::SearchState;
 use shared::{Shared, Sizes};
 use songs::SongsState;
 
@@ -42,6 +52,8 @@ const DEFAULT_VOLUME: u8 = 50;
 const MESSAGE_LIMIT: usize = 20;
 /// How long to wait after a resize before loading covers in the new size.
 const RESIZE_PAUSE: Duration = Duration::from_millis(200);
+/// How long a page can load before it shows placeholders. Shorter waits would only flash.
+const SLOW: Duration = Duration::from_millis(150);
 /// Endings for "What do you want to ...?" in the search field. One is picked at each start.
 const PROMPTS: [&str; 5] = ["play", "listen to", "hear", "put on", "sing along to"];
 
@@ -53,6 +65,12 @@ pub enum Place {
     Liked,
     /// Holds the playlist's id.
     Playlist(String),
+    /// Holds the album's id.
+    Album(String),
+    /// Holds the artist's id.
+    Artist(String),
+    /// Holds the text to search for.
+    Search(String),
     Settings,
     About,
 }
@@ -64,6 +82,10 @@ pub struct Ui {
     places: RefCell<History<Place>>,
     library: LibraryState,
     songs: SongsState,
+    artist: ArtistState,
+    search: SearchState,
+    burrow: BurrowState,
+    now: NowState,
     home: HomeState,
     saving: SavingState,
     dialogs: DialogState,
@@ -92,6 +114,10 @@ impl Ui {
             places: RefCell::new(History::new(Place::Home)),
             library: LibraryState::new(&shared),
             songs: SongsState::new(&shared),
+            artist: ArtistState::new(&shared),
+            search: SearchState::new(&shared),
+            burrow: BurrowState::new(&shared),
+            now: NowState::new(&shared),
             home: HomeState::new(&shared),
             saving: SavingState::default(),
             dialogs: DialogState::new(&shared),
@@ -124,9 +150,10 @@ impl Ui {
             Page::Playlists => ui.open_page(Place::Playlists),
             Page::Settings => ui.open_page(Place::Settings),
             Page::About => ui.open_page(Place::About),
-            // Playlist pages are opened with their id instead.
-            Page::Songs => {}
+            // These need to know what to show, so `open_item` or a search opens them.
+            Page::Songs | Page::Artist | Page::Search => {}
         }));
+        nav.on_open_item(self.on_value(|ui, uri: SharedString| ui.open_item(&uri)));
 
         let setup = window.global::<Setup>();
         setup.on_save_client_id(self.on_value(|ui, id: SharedString| {
@@ -170,11 +197,19 @@ impl Ui {
 
         let prompt = PROMPTS[usize::try_from(now_ms()).unwrap_or(0) % PROMPTS.len()];
         window
-            .global::<Library>()
+            .global::<Search>()
             .set_prompt(format!("What do you want to {prompt}?").into());
 
         self.connect_library(window);
         self.connect_songs(window);
+        self.connect_artist(window);
+        self.connect_search(window);
+        self.connect_burrow(window);
+        self.connect_now(window);
+        frame::connect(window);
+        window
+            .global::<Ears>()
+            .on_shape(|bend, left| ear_path(bend, left).into());
         self.connect_home(window);
         self.connect_saving(window);
         self.connect_dialogs(window);
@@ -239,6 +274,24 @@ impl Ui {
         }
     }
 
+    /// Opens the page of a playlist, album or artist.
+    fn open_item(&self, uri: &str) {
+        if let Some(place) = place_of(uri) {
+            self.open_page(place);
+        }
+    }
+
+    /// Shows a page's placeholders if it is still loading after a short while.
+    fn show_when_slow(&self, timer: &Timer, show: fn(&AppWindow, bool)) {
+        self.with_window(|window| show(window, false));
+        let window = self.window.clone();
+        timer.start(TimerMode::SingleShot, SLOW, move || {
+            if let Some(window) = window.upgrade() {
+                show(&window, true);
+            }
+        });
+    }
+
     fn step(&self, step: fn(&mut History<Place>) -> bool) {
         if step(&mut self.places.borrow_mut()) {
             self.show_place();
@@ -247,22 +300,30 @@ impl Ui {
 
     fn show_place(&self) {
         let place = self.places.borrow().current().clone();
+        self.search.stop_typing();
         let page = match &place {
             Place::Home => Page::Home,
             Place::Playlists => Page::Playlists,
-            Place::Liked | Place::Playlist(_) => Page::Songs,
+            Place::Liked | Place::Playlist(_) | Place::Album(_) => Page::Songs,
+            Place::Artist(_) => Page::Artist,
+            Place::Search(_) => Page::Search,
             Place::Settings => Page::Settings,
             Place::About => Page::About,
         };
         self.mark_open(match &place {
             Place::Liked => Some(links::LIKED.to_owned()),
             Place::Playlist(id) => Some(format!("spotify:playlist:{id}")),
+            Place::Album(id) => Some(format!("spotify:album:{id}")),
+            Place::Artist(id) => Some(format!("spotify:artist:{id}")),
             _ => None,
         });
         match place {
             Place::Home => self.load_history(),
             Place::Liked => self.show_songs_of(Source::Liked),
             Place::Playlist(id) => self.show_songs_of(Source::Playlist(id)),
+            Place::Album(id) => self.show_songs_of(Source::Album(id)),
+            Place::Artist(id) => self.show_artist(id),
+            Place::Search(text) => self.show_search(text),
             Place::Playlists | Place::Settings | Place::About => {}
         }
         self.with_window(|window| {
@@ -274,7 +335,7 @@ impl Ui {
         });
     }
 
-    /// Highlights the open playlist in the library.
+    /// Highlights the open playlist, album or artist in the library.
     fn mark_open(&self, uri: Option<String>) {
         let previous = self.shared.page.replace(uri.clone());
         if previous != uri {
@@ -350,12 +411,17 @@ impl Ui {
         self.load_history();
         self.load_songs();
         self.check_saved(self.shared.song.borrow().as_deref().into_iter());
+        self.show_now();
     }
 
     fn forget_account(&self) {
         self.shared.clear();
         self.library.clear();
         self.songs.clear();
+        self.artist.clear();
+        self.search.clear();
+        self.empty_burrow();
+        self.now.clear();
         self.home.clear();
         self.saving.clear();
         self.dialogs.found.show(Vec::new());
@@ -371,6 +437,7 @@ impl Ui {
         self.show_place();
         self.with_window(|window| {
             window.global::<Library>().set_selected(0);
+            window.global::<Search>().set_text(SharedString::default());
             window.global::<Saving>().set_selected(0);
         });
         self.show_profile();
@@ -379,6 +446,8 @@ impl Ui {
         self.show_songs_page();
         self.show_playing_saved();
         self.show_player_covers();
+        self.show_artist_page();
+        self.show_lead();
     }
 
     fn show_profile(&self) {
@@ -387,6 +456,16 @@ impl Ui {
             let profile = window.global::<crate::Profile>();
             profile.set_initial(initial(&name));
             profile.set_name(name.into());
+        });
+        self.show_profile_picture();
+    }
+
+    fn show_profile_picture(&self) {
+        let profile = self.profile.borrow();
+        let url = profile.as_ref().and_then(|p| p.image_url.as_deref());
+        let art = self.shared.art(url, |sizes| sizes.profile, Shape::Square);
+        self.with_window(|window| {
+            window.global::<crate::Profile>().set_picture(art.image);
         });
     }
 
@@ -412,13 +491,23 @@ impl Ui {
             Event::Library { shelf, epoch, page } => self.library_arrived(shelf, epoch, page),
             Event::Songs { epoch, page } => self.songs_arrived(epoch, page),
             Event::Playlist { epoch, detail } => self.playlist_arrived(epoch, detail),
-            Event::Saved { uri, saved } => self.liked_changed(uri, saved),
+            Event::Album { epoch, detail } => self.album_arrived(epoch, detail),
+            Event::Artist { epoch, detail } => self.artist_arrived(epoch, detail),
+            Event::NowArtist { id, detail } => self.now_artist_arrived(id, detail),
+            Event::ArtistAlbums { epoch, page } => self.artist_albums_arrived(epoch, page),
+            Event::Found { epoch, results } => self.search_arrived(epoch, results),
+            Event::Saved { uri, saved } => self.saved_changed(uri, saved),
             Event::CheckedSaved { uris, saved } => self.saved_checked(uris, saved),
             Event::Placed {
                 playlist,
                 uri,
                 outcome,
             } => self.placed(playlist, uri, outcome),
+            Event::Filled {
+                playlist,
+                uris,
+                result,
+            } => self.playlist_filled(playlist, &uris, result),
             Event::PlaylistCreated(card) => self.playlist_created(card),
             Event::PlaylistUpdated {
                 playlist,
@@ -440,14 +529,27 @@ impl Ui {
         };
         found()
             .or_else(|| self.songs.track(uri))
+            .or_else(|| self.search.track(uri))
             .or_else(playing)
             .or_else(|| self.queue.track(uri))
             .or_else(|| self.home.track(uri))
+            .or_else(|| self.burrow.track(uri))
+    }
+
+    /// Finds a playlist, album or artist in any of the loaded lists.
+    fn find_card(&self, uri: &str) -> Option<Rc<Card>> {
+        self.library
+            .card(uri)
+            .or_else(|| self.search.card(uri))
+            .or_else(|| self.artist.card(uri))
+            .or_else(|| self.songs.album(uri))
     }
 
     /// Redraws matching songs in every list.
     fn refresh_songs(&self, matches: impl Fn(&str) -> bool) {
         self.songs.rows.refresh(|row| matches(&row.track.uri));
+        self.search.songs.refresh(|track| matches(&track.uri));
+        self.burrow.songs.refresh(|track| matches(&track.uri));
         self.home.heard.refresh(|heard| matches(&heard.track.uri));
         self.home
             .activity
@@ -479,14 +581,21 @@ impl Ui {
         self.home.activity.refresh(|heard| of_track(&heard.track));
         self.queue.rows.refresh(|next| of_track(&next.track));
         self.dialogs.found.refresh(|track| of_track(track));
-        self.library
-            .refresh(|card| matches(card.image_url.as_deref()));
-        self.home
-            .tiles
-            .refresh(|card| matches(card.image_url.as_deref()));
+        self.search.songs.refresh(|track| of_track(track));
+        self.burrow.songs.refresh(|track| of_track(track));
+        let of_card = |card: &Card| matches(card.image_url.as_deref());
+        self.library.refresh(of_card);
+        self.home.tiles.refresh(of_card);
+        self.search.refresh_cards(of_card);
+        self.artist.albums.refresh(of_card);
+        self.now.more.refresh(of_card);
+        self.show_lead();
+        self.show_best();
+        self.show_artist_picture();
         self.show_page_cover();
         self.show_carry_cover();
         self.show_player_covers();
+        self.show_profile_picture();
     }
 }
 
@@ -500,9 +609,25 @@ fn cover_sizes(window: &AppWindow) -> Sizes {
         tile: theme.get_cover_tile(),
         bar: theme.get_cover_bar(),
         hero: theme.get_cover_hero(),
+        portrait: theme.get_cover_portrait(),
         card: following.get_card(),
         page: following.get_page(),
         panel: following.get_panel(),
+        profile: theme.get_control_height(),
+    }
+}
+
+/// Returns the page for a playlist, album or artist, or `None` for anything else.
+fn place_of(uri: &str) -> Option<Place> {
+    if links::is_liked_songs(uri) {
+        return Some(Place::Liked);
+    }
+    let (kind, id) = uri.strip_prefix("spotify:")?.split_once(':')?;
+    match kind {
+        "playlist" => Some(Place::Playlist(id.to_owned())),
+        "album" => Some(Place::Album(id.to_owned())),
+        "artist" => Some(Place::Artist(id.to_owned())),
+        _ => None,
     }
 }
 

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use spowify_core::spotify::{Card, HeardTrack, PlayRequest};
+use spowify_core::spotify::{Card, CardKind, HeardTrack, PlayRequest};
 
 const TILES: usize = 6;
 pub const HEARD_LATELY: usize = 6;
@@ -11,6 +11,7 @@ pub const HEARD_LATELY: usize = 6;
 /// The album or playlist shown in the "Carry on" card, and how to play it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CarryOn {
+    pub kind: CardKind,
     pub title: String,
     pub detail: String,
     /// The last song played from it. Spotify doesn't say how much of the song was played.
@@ -40,6 +41,7 @@ pub fn carry_on(
                 .find(|card| Some(card.uri.as_str()) == from)
             {
                 return Some(CarryOn {
+                    kind: CardKind::Playlist,
                     title: card.name.clone(),
                     detail: "Playlist".into(),
                     last_song: track.name.clone(),
@@ -53,6 +55,7 @@ pub fn carry_on(
                 return None;
             }
             Some(CarryOn {
+                kind: CardKind::Album,
                 title: album.name.clone(),
                 detail: track.artists.first()?.name.clone(),
                 last_song: track.name.clone(),

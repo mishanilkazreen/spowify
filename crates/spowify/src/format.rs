@@ -27,6 +27,14 @@ pub fn hours_and_minutes(ms: u64) -> String {
 }
 
 /// Formats a number of songs.
+/// Formats the number of albums and singles an artist has.
+pub fn releases(count: u32) -> String {
+    match count {
+        1 => "1 album or single".into(),
+        count => format!("{count} albums and singles"),
+    }
+}
+
 pub fn songs(count: u32) -> String {
     if count == 1 {
         return "1 song".into();

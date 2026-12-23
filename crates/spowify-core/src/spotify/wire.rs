@@ -47,6 +47,7 @@ pub(super) struct Album {
     pub name: Option<String>,
     pub images: Option<Vec<Image>>,
     pub artists: Option<Vec<Option<Artist>>>,
+    pub album_type: Option<String>,
     pub release_date: Option<String>,
     pub tracks: Option<Paging<Track>>,
 }

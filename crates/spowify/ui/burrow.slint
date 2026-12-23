@@ -1,0 +1,98 @@
+// The tray for songs at the bottom of the library column.
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, Cover, Detail, Icon, IconButton, Label, Press } from "controls.slint";
+import { SongNames } from "song_row.slint";
+import { Burrow } from "state.slint";
+
+component Tab inherits Press {
+    in property <bool> hovering;
+    property <string> status: Burrow.dragging
+        ? (Burrow.duplicate ? "Already in here" : hovering ? "Let go to add" : "Drop it here")
+        : Burrow.songs.length > 0 ? Burrow.count : root.width < Theme.tray-narrow ? "Empty" : "Drag songs here";
+    label: Burrow.name + ", " + status;
+    height: 44px;
+    border-radius: Theme.radius-card;
+    accessible-expandable: true;
+    accessible-expanded: Burrow.open;
+    clicked => { Burrow.open = !Burrow.open; }
+    HorizontalLayout {
+        padding-left: Theme.gap-medium;
+        padding-right: Theme.gap-medium;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        Icon {
+            source: Icons.tray;
+            size: 17px;
+            tone: Burrow.dragging || Burrow.songs.length > 0 ? Theme.accent-text : Theme.muted;
+        }
+        Label { text: Burrow.name; font-weight: Theme.strong; }
+        Detail { text: root.status; horizontal-stretch: 1; horizontal-alignment: right; }
+        Icon { source: Burrow.open ? Icons.down : Icons.up; size: Theme.icon-small; tone: Theme.muted; }
+    }
+}
+
+export component BurrowTray inherits Rectangle {
+    // The most room for the list of songs.
+    in property <length> list-room;
+    height: content.preferred-height;
+    background: Theme.raised;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Burrow.dragging ? Theme.accent-text : Theme.border;
+
+    // Stops clicks from reaching the library behind.
+    TouchArea { }
+    area := DropArea {
+        can-drop(event) => { Burrow.dragging && !Burrow.duplicate ? DragAction.copy : DragAction.none }
+        dropped(event) => {
+            Burrow.drop();
+            DragAction.copy
+        }
+        content := VerticalLayout {
+            Tab { hovering: area.has-drag; }
+            if Burrow.open && Burrow.songs.length == 0: HorizontalLayout {
+                padding: Theme.gap-medium;
+                padding-top: 0px;
+                Detail { text: "Drag songs here to keep them for later."; wrap: word-wrap; }
+            }
+            if Burrow.open && Burrow.songs.length > 0: VerticalLayout {
+                padding-left: Theme.gap;
+                padding-right: Theme.gap;
+                padding-bottom: Theme.gap-medium;
+                spacing: Theme.gap;
+                ListView {
+                    height: min(root.list-room, Burrow.songs.length * Theme.compact-height);
+                    accessible-role: list;
+                    accessible-label: Burrow.name;
+                    for song[i] in Burrow.songs: HorizontalLayout {
+                        height: Theme.compact-height;
+                        padding-left: Theme.gap-small;
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+                        accessible-role: list-item;
+                        accessible-label: song.title + " by " + song.artist;
+                        accessible-item-index: i;
+                        Cover { side: Theme.cover-row; source: song.cover; }
+                        SongNames { song: song; }
+                        IconButton {
+                            width: 28px;
+                            icon: Icons.close;
+                            size: Theme.icon-small;
+                            label: "Take " + song.title + " out";
+                            clicked => { Burrow.remove(i); }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: Theme.gap-small;
+                    spacing: Theme.gap;
+                    alignment: start;
+                    Button { height: Theme.control-height; border-radius: self.height / 2; text: "Play all"; primary: true; clicked => { Burrow.play-all(); } }
+                    Button { height: Theme.control-height; border-radius: self.height / 2; text: root.width < Theme.tray-narrow ? "Playlist" : self.label; label: "Make a playlist"; outlined: true; clicked => { Burrow.make-playlist(); } }
+                }
+            }
+        }
+    }
+}

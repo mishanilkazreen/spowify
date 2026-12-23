@@ -5,7 +5,7 @@ import { Icons } from "icons.slint";
 import { Detail, Icon, Label, Press } from "controls.slint";
 import { MenuFrame, MenuHeading, MenuItem, TickBox } from "menu.slint";
 import { KeyList, ListRow } from "list.slint";
-import { Saved, Saving } from "state.slint";
+import { Burrow, Saved, Saving } from "state.slint";
 
 component SaveMenu inherits MenuFrame {
     callback done();
@@ -55,6 +55,11 @@ component SaveMenu inherits MenuFrame {
         icon: Icons.plus;
         clicked => { root.done(); Saving.new-playlist(); }
     }
+    MenuItem {
+        text: (Saving.in-burrow ? "Take out of the " : "Put in the ") + Burrow.name;
+        icon: Icons.tray;
+        clicked => { root.done(); Burrow.toggle(Saving.uri); }
+    }
     init => { keys.take-focus(); }
 }
 
@@ -70,13 +75,17 @@ export component SaveButton inherits Press {
     background: root.hovered ? Theme.selected : transparent;
     visible: saved != Saved.none;
     enabled: saved != Saved.none;
-    tip: saved == Saved.yes ? "Change where it's saved" : "Add to Liked songs";
+    tip: saved == Saved.yes ? "Change where it's saved" : "Add to Liked songs. Right-click for more";
     label: saved == Saved.yes ? "Change where " + title + " is saved" : "Add " + title + " to Liked songs";
 
+    function open-menu() {
+        Saving.open(uri, title);
+        popup.show();
+    }
+    menu-asked => { open-menu(); }
     clicked => {
         if (saved == Saved.yes) {
-            Saving.open(uri, title);
-            popup.show();
+            open-menu();
         } else {
             Saving.like(uri);
         }

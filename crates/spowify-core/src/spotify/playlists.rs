@@ -25,15 +25,7 @@ impl SpotifyClient {
         let (mut playlist, me) =
             tokio::try_join!(self.get::<wire::Playlist>(&path, &query), self.profile())?;
 
-        let owner_name = playlist
-            .owner
-            .as_ref()
-            .and_then(|o| o.display_name.clone())
-            .unwrap_or_default();
-        let description = playlist.description.take().unwrap_or_default();
-        let public = playlist.public.unwrap_or(false);
-        let snapshot_id = playlist.snapshot_id.take().unwrap_or_default();
-        self.remember_snapshot(id, Some(snapshot_id.clone()));
+        self.remember_snapshot(id, playlist.snapshot_id.clone());
         let song_count = playlist.items.as_ref().and_then(|items| items.total);
         let tracks = playlist
             .items
@@ -42,14 +34,15 @@ impl SpotifyClient {
             .map(|paging| views::positioned_page(paging, 0, views::playlist_row));
         let card = views::playlist_card(playlist, Some(&me.id))
             .ok_or_else(|| internal("Spotify sent an unexpected response."))?;
+        let about = card.playlist.clone().unwrap_or_default();
 
         Ok(PlaylistDetail {
             editable: card.editable,
             card: Card { song_count, ..card },
-            description,
-            owner_name,
-            public,
-            snapshot_id,
+            description: about.description,
+            owner_name: about.owner,
+            public: about.public,
+            snapshot_id: about.snapshot_id,
             tracks,
         })
     }

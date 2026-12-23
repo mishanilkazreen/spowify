@@ -1,0 +1,114 @@
+// The page for an artist.
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, Cover, Detail, FollowButton, IconButton, Label, Placeholder, PlayButton } from "controls.slint";
+import { Fitting, ItemCard } from "cards.slint";
+import { Artist, CoverSizes } from "state.slint";
+
+export component ArtistPage inherits Rectangle {
+    property <color> tint: Theme.tinted(Artist.tint);
+    property <bool> narrow: self.width < Theme.narrow;
+    property <length> picture-side: narrow ? Theme.cover-page-narrow : Theme.cover-page;
+    property <length> line-height: fit.side + 46px + Theme.gap-large;
+    property <int> lines: ceil(Artist.albums.length / fit.columns);
+    property <bool> waiting: Artist.slow && Artist.loading && Artist.albums.length == 0;
+
+    function size-picture() {
+        CoverSizes.page = picture-side;
+        CoverSizes.changed-size();
+    }
+    changed picture-side => { size-picture(); }
+    init => { size-picture(); }
+
+    fit := Fitting { space: root.width - 2 * Theme.gap-large; width: 0px; height: 0px; }
+    view := ScrollView {
+        function check-end() {
+            if (-self.content-y + 2 * self.visible-height > self.content-height) { Artist.need-more(); }
+        }
+        changed content-y => { self.check-end(); }
+        changed content-height => { self.check-end(); }
+        horizontal-scrollbar-policy: always-off;
+        content-y <=> Artist.scroll;
+        content-width: self.visible-width;
+        content-height: top.preferred-height + root.lines * root.line-height + 48px;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: view.visible-width;
+            height: Theme.page-glow;
+            background: @linear-gradient(180deg, root.tint 0%, root.tint.mix(Theme.background, 62%) 40%, root.tint.mix(Theme.background, 25%) 69%, Theme.background 100%);
+        }
+        top := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: view.visible-width;
+            height: self.preferred-height;
+            padding-left: Theme.gap-large;
+            padding-right: Theme.gap-large;
+            HorizontalLayout {
+                padding-top: 28px;
+                padding-bottom: Theme.gap-large;
+                spacing: Theme.gap-heading;
+                cross-axis-alignment: end;
+                Cover { side: root.picture-side; large: true; source: Artist.picture; }
+                VerticalLayout {
+                    alignment: end;
+                    horizontal-stretch: 1;
+                    spacing: Theme.gap-small;
+                    Label { text: "Artist"; font-size: Theme.text-small; font-weight: Theme.strong; }
+                    Label {
+                        text: Artist.name;
+                        font-size: root.narrow ? Theme.text-page-narrow : Theme.text-page;
+                        font-weight: Theme.bold;
+                        letter-spacing: root.narrow ? -0.5px : -2px;
+                        if root.waiting && Artist.name == "": Placeholder { x: 0px; y: parent.height * 20%; width: min(320px, parent.width); height: parent.height * 60%; }
+                    }
+                    Label { height: 24px; text: Artist.summary; }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.gap-medium;
+                padding-top: Theme.gap-small;
+                padding-bottom: Theme.gap-medium;
+                alignment: start;
+                cross-axis-alignment: center;
+                PlayButton {
+                    playing: Artist.playing;
+                    label: (Artist.playing ? "Pause " : "Play ") + Artist.name;
+                    clicked => { Artist.play(); }
+                }
+                FollowButton { uri: Artist.uri; name: Artist.name; followed: Artist.followed; }
+                IconButton { icon: Icons.open; size: 20px; label: "Open in Spotify"; tone: Theme.text; clicked => { Artist.open-in-spotify(); } }
+            }
+            Label { height: 36px; text: "Albums and singles"; font-size: Theme.text-heading; font-weight: Theme.bold; }
+        }
+        for i in root.waiting ? fit.columns : 0: Placeholder {
+            x: Theme.gap-large + i * (fit.side + Theme.gap-medium);
+            y: top.preferred-height;
+            width: fit.side;
+            height: fit.side;
+        }
+        for line in root.lines: HorizontalLayout {
+            x: Theme.gap-large;
+            y: top.preferred-height + line * root.line-height;
+            height: root.line-height;
+            padding-bottom: Theme.gap-large;
+            spacing: Theme.gap-medium;
+            alignment: start;
+            for i in min(fit.columns, Artist.albums.length - line * fit.columns): ItemCard {
+                card: Artist.albums[line * fit.columns + i];
+                side: fit.side;
+            }
+        }
+        HorizontalLayout {
+            x: Theme.gap-large;
+            y: top.preferred-height + root.lines * root.line-height;
+            height: Theme.pill-height;
+            alignment: start;
+            if Artist.loading && Artist.albums.length > 0: Detail { text: "Loading..."; }
+            if Artist.failed: Button { text: "Try loading this artist again"; clicked => { Artist.retry(); } }
+        }
+    }
+}

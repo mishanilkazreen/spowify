@@ -2,25 +2,112 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Cover, Detail, ExplicitMark, IconButton, Label, Line, PlayButton, Slider } from "controls.slint";
+import { ArtistLinks, Cover, Detail, ExplicitMark, IconButton, Label, Line, PageLink, PlayButton, Press, Slider } from "controls.slint";
 import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
 import { SaveButton } from "saving.slint";
-import { Devices, Nav, Playback, Repeat, Side } from "state.slint";
+import { Devices, Frame, Nav, Playback, Repeat, Side } from "state.slint";
+
+// Tells whether the system asks for less motion. Slint only skips animations then, so this checks
+// whether one is skipped.
+component MotionCheck inherits Rectangle {
+    property <bool> flip;
+    property <float> value: flip ? 1 : 0;
+    animate value { duration: 1ms; }
+    width: 0px;
+    height: 0px;
+    public function is-reduced() -> bool {
+        // Reading the value first gives the animation something to start from.
+        let before = value;
+        flip = !flip;
+        value != before && value == (flip ? 1 : 0)
+    }
+}
+
+// The artists of the playing song. If the names don't fit, they scroll one character at a time.
+component ScrollingArtists inherits Rectangle {
+    property <int> step;
+    property <length> overflow: max(0px, names.width - self.width);
+    property <length> scrolled: step == 0 ? 0px : min(overflow, passed.preferred-width);
+    property <bool> at-end: scrolled >= overflow;
+    // Set when the system asks for less motion. Checked again when the window becomes active.
+    property <bool> still;
+    property <bool> active: Frame.active;
+    changed active => { still = false; }
+    property <string> all: Playback.artist;
+    changed all => { step = 0; }
+
+    min-width: 0px;
+    preferred-width: min(names.width, Theme.artists-width);
+    max-width: Theme.artists-width;
+    height: names.preferred-height;
+    horizontal-stretch: 0;
+    clip: true;
+    accessible-role: groupbox;
+    accessible-label: Playback.artist;
+
+    motion := MotionCheck { }
+    // Measures the letters that have scrolled past.
+    passed := Text {
+        visible: false;
+        text: Playback.first-letters(root.all, root.step);
+        font-size: Theme.text-small;
+        accessible-role: none;
+    }
+    area := TouchArea {
+        x: names.focused >= 0 ? -min(root.overflow, names.focused-x) : -root.scrolled;
+        width: names.width;
+        names := ArtistLinks {
+            width: ceil(self.preferred-width / 1px) * 1px;
+            artists: Playback.artists;
+        }
+    }
+    Timer {
+        // Waits at both ends.
+        interval: root.step == 0 || root.at-end ? 2s : 250ms;
+        running: root.overflow > 0px && root.active && !root.still && !area.has-hover && names.focused < 0;
+        triggered => {
+            if (motion.is-reduced()) {
+                root.still = true;
+                root.step = 0;
+            } else {
+                root.step = root.at-end ? 0 : root.step + 1;
+            }
+        }
+    }
+}
 
 component Song inherits HorizontalLayout {
     spacing: Theme.gap-medium;
     alignment: start;
     cross-axis-alignment: center;
-    Cover { side: Theme.cover-bar; source: Playback.cover; }
+    Press {
+        property <bool> open: Nav.side == Side.now-playing;
+        label: open ? "Close Now playing" : "Open Now playing";
+        tip: self.label;
+        width: Theme.cover-bar;
+        height: Theme.cover-bar;
+        border-radius: Theme.radius-cover;
+        clicked => { Nav.toggle-side(Side.now-playing); }
+        Cover { side: Theme.cover-bar; source: Playback.cover; }
+    }
     VerticalLayout {
         // Leaves room for the cover and the save button.
         max-width: max(0px, root.width - Theme.cover-bar - Theme.control-height - 2 * Theme.gap-medium);
-        Label { text: Playback.has-track ? Playback.title : "Nothing playing"; font-weight: Theme.bold; }
+        HorizontalLayout {
+            alignment: start;
+            PageLink {
+                to: { name: Playback.has-track ? Playback.title : "Nothing playing", uri: Playback.album.uri };
+                label: "Open " + Playback.album.name;
+                tone: Theme.text;
+                font-size: Theme.text-size;
+                font-weight: Theme.bold;
+            }
+        }
         if Playback.has-track: HorizontalLayout {
             spacing: 6px;
             cross-axis-alignment: center;
             if Playback.explicit: ExplicitMark { }
-            Detail { text: Playback.artist; }
+            ScrollingArtists { }
         }
     }
     if Playback.has-track: SaveButton { uri: Playback.uri; title: Playback.title; saved: Playback.saved; }

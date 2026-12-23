@@ -15,9 +15,18 @@ use crate::format::clock;
 use crate::models::Rows;
 use crate::{AppWindow, DialogKind, Dialogs, Saved, SongRow};
 
+/// What to put in a new playlist once it exists.
+#[derive(Default)]
+pub enum FirstSongs {
+    #[default]
+    Nothing,
+    /// Holds the song's URI.
+    One(String),
+    Burrow,
+}
+
 pub struct DialogState {
-    /// A song to add to the new playlist once it exists.
-    first_song: RefCell<Option<String>>,
+    first_songs: RefCell<FirstSongs>,
     /// Increases with every search, so that older results are ignored.
     search: Cell<u32>,
     /// The id of the playlist that songs are added to.
@@ -31,7 +40,7 @@ impl DialogState {
         let playlist: Rc<RefCell<String>> = Rc::default();
         let target = Rc::clone(&playlist);
         Self {
-            first_song: RefCell::default(),
+            first_songs: RefCell::default(),
             search: Cell::new(0),
             playlist,
             found: Rc::new(Rows::new(move |track: &Track| {
@@ -52,7 +61,9 @@ impl Ui {
     pub(super) fn connect_dialogs(self: &Rc<Self>, window: &AppWindow) {
         let dialogs = window.global::<Dialogs>();
         dialogs.set_found(ModelRc::from(Rc::clone(&self.dialogs.found)));
-        dialogs.on_open(self.on_value(|ui, kind: DialogKind| ui.open_dialog(kind, None)));
+        dialogs.on_open(self.on_value(|ui, kind: DialogKind| {
+            ui.open_dialog(kind, FirstSongs::Nothing);
+        }));
         let ui = Rc::clone(self);
         dialogs.on_submit(move |name, description| ui.submit_playlist(name, description));
         dialogs.on_search(self.on_value(|ui, text: SharedString| ui.find_songs(text)));
@@ -64,8 +75,8 @@ impl Ui {
         }));
     }
 
-    pub(super) fn open_dialog(&self, kind: DialogKind, first_song: Option<String>) {
-        *self.dialogs.first_song.borrow_mut() = first_song;
+    pub(super) fn open_dialog(&self, kind: DialogKind, first_songs: FirstSongs) {
+        *self.dialogs.first_songs.borrow_mut() = first_songs;
         *self.dialogs.playlist.borrow_mut() = self.songs.playlist_id().unwrap_or_default();
         self.dialogs.search.set(self.dialogs.search.get() + 1);
         self.dialogs.found.show(Vec::new());
@@ -124,9 +135,10 @@ impl Ui {
         self.dialog_ended(None);
         let id = card.id.clone();
         self.add_playlist(card);
-        match self.dialogs.first_song.take() {
-            Some(uri) => self.place(id, uri, true),
-            None => self.open_page(Place::Playlist(id)),
+        match self.dialogs.first_songs.take() {
+            FirstSongs::Nothing => self.open_page(Place::Playlist(id)),
+            FirstSongs::One(uri) => self.place(id, uri, true),
+            FirstSongs::Burrow => self.fill_playlist(id),
         }
     }
 
@@ -141,10 +153,13 @@ impl Ui {
             return self.dialog_ended(Some(&error.message));
         }
         self.dialog_ended(None);
-        self.change_playlist(id, |card| card.name = name.trim().to_owned());
-        if self.songs.playlist_id().as_deref() == Some(id) {
-            self.rename_open_playlist(name.trim(), description);
-        }
+        self.change_playlist(id, |card| {
+            card.name = name.trim().to_owned();
+            if let Some(about) = &mut card.playlist {
+                about.description = description.to_owned();
+            }
+        });
+        self.rename_opened_playlist(id, name.trim(), description);
     }
 
     fn find_songs(&self, text: SharedString) {

@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use slint::{ComponentHandle, ModelRc, SharedString};
 use spowify_core::error::Result;
-use spowify_core::spotify::{Card, CardKind, Page, PlayRequest};
+use spowify_core::spotify::{Card, CardKind, Page};
 
+use super::Ui;
 use super::shared::Shared;
-use super::{Place, Ui};
 use crate::controller::{Request, Shelf};
 use crate::filters::LibraryFilter;
 use crate::library::Pager;
@@ -55,6 +55,10 @@ impl LibraryState {
                 editable: false,
                 owned: true,
                 song_count: None,
+                album_kind: None,
+                release_year: None,
+                artists: Vec::new(),
+                playlist: None,
             }),
             all_playlists: Cell::new(false),
             rows: Rc::new(Rows::new(move |card| {
@@ -120,12 +124,16 @@ impl LibraryState {
         if links::is_liked_songs(uri) {
             return Some(self.liked_songs.name.clone());
         }
+        self.card(uri).map(|card| card.name.clone())
+    }
+
+    /// Finds a loaded playlist, album or artist.
+    pub fn card(&self, uri: &str) -> Option<Rc<Card>> {
         [&self.playlists, &self.albums, &self.artists]
             .into_iter()
             .find_map(|part| {
                 let cards = part.cards.borrow();
-                let card = cards.iter().find(|card| card.uri == uri)?;
-                Some(card.name.clone())
+                cards.iter().find(|card| card.uri == uri).cloned()
             })
     }
 
@@ -148,7 +156,11 @@ impl Ui {
     pub(super) fn connect_library(self: &Rc<Self>, window: &AppWindow) {
         let library = window.global::<Library>();
         library.set_rows(ModelRc::from(Rc::clone(&self.library.rows)));
-        library.on_activate(self.on_index(|ui, index| ui.open_library_row(index)));
+        library.on_activate(self.on_index(|ui, index| {
+            if let Some(card) = ui.library.rows.get(index) {
+                ui.open_item(&card.uri);
+            }
+        }));
         library.on_need_more(self.on(|ui| ui.load_library()));
         library.on_retry(self.on(|ui| ui.retry_library()));
         library.on_pick_kind(self.on_value(|ui, kind: Kind| {
@@ -164,28 +176,6 @@ impl Ui {
         let playlists = window.global::<Playlists>();
         playlists.set_rows(ModelRc::from(Rc::clone(&self.library.shelf)));
         playlists.on_need_more(self.on(|ui| ui.load_shelf(Shelf::Playlists)));
-        playlists.on_open(self.on_index(|ui, index| {
-            if let Some(card) = ui.library.shelf.get(index) {
-                ui.open_page(Place::Playlist(card.id.clone()));
-            }
-        }));
-    }
-
-    /// Opens a playlist, or plays an album or artist because they have no page yet.
-    fn open_library_row(&self, index: i32) {
-        let Some(card) = self.library.rows.get(index) else {
-            return;
-        };
-        if card.uri == links::LIKED {
-            self.open_page(Place::Liked);
-        } else if card.kind == CardKind::Playlist {
-            self.open_page(Place::Playlist(card.id.clone()));
-        } else {
-            self.play(PlayRequest::Context {
-                uri: card.uri.clone(),
-                offset_uri: None,
-            });
-        }
     }
 
     fn change_filter(&self, change: impl FnOnce(&mut LibraryFilter)) {
@@ -249,6 +239,12 @@ impl Ui {
         };
         match cards {
             Ok(cards) => {
+                if shelf != Shelf::Playlists {
+                    let mut saved = self.shared.saved.borrow_mut();
+                    for card in &cards {
+                        saved.set_liked(card.uri.clone(), true);
+                    }
+                }
                 part.cards
                     .borrow_mut()
                     .extend(cards.into_iter().map(Rc::new));
@@ -290,6 +286,32 @@ impl Ui {
         playlists.pages.borrow_mut().inserted_at_start();
         self.library.show();
         self.playlists_changed();
+    }
+
+    /// Updates the library after an album was saved or an artist followed, or the opposite.
+    pub(super) fn shelve(&self, uri: &str, saved: bool) {
+        let shelf = if uri.starts_with("spotify:album:") {
+            Shelf::Albums
+        } else {
+            Shelf::Artists
+        };
+        let part = self.library.part(shelf);
+        let known = self.library.card(uri).is_some();
+        if known == saved {
+            return;
+        }
+        if !saved {
+            part.cards.borrow_mut().retain(|card| card.uri != uri);
+            part.pages.borrow_mut().shrank(1);
+        } else if let Some(card) = self.find_card(uri) {
+            part.cards.borrow_mut().insert(0, card);
+            part.pages.borrow_mut().inserted_at_start();
+        } else {
+            part.cards.borrow_mut().clear();
+            part.pages.borrow_mut().reset();
+        }
+        self.library.show();
+        self.load_library();
     }
 
     pub(super) fn change_playlist(&self, id: &str, change: impl FnOnce(&mut Card)) {

@@ -2,15 +2,15 @@
 
 use std::cell::{Cell, RefCell};
 
-use slint::{Image, SharedString};
-use spowify_core::model::Track;
-use spowify_core::spotify::{Card, CardKind};
+use slint::{Image, ModelRc, SharedString};
+use spowify_core::model::{NamedRef, Track};
+use spowify_core::spotify::{AlbumKind, Card, CardKind};
 
-use crate::covers::{ByteCache, CoverKey, Loader, Picture};
+use crate::covers::{ByteCache, CoverKey, Loader, Picture, Shape};
 use crate::format::songs;
 use crate::links;
 use crate::saved::SavedSongs;
-use crate::{CardRow, Saved, SongRow, Tint};
+use crate::{CardRow, NameLink, Saved, SongRow, Tint};
 
 const COVER_BYTES: usize = 16 * 1024 * 1024;
 const COVER_ENTRIES: usize = 600;
@@ -31,19 +31,22 @@ struct CoverShelf {
 impl CoverShelf {
     /// Returns a cover, or requests it if it isn't loaded. Until then it returns another size or a
     /// blank image.
-    fn get(&self, url: Option<&str>, side: u32) -> Art {
+    fn get(&self, url: Option<&str>, side: u32, shape: Shape) -> Art {
         let Some(url) = url else {
             return Art::default();
         };
         let key = CoverKey {
             url: url.to_owned(),
             side,
+            shape,
         };
         if let Some(art) = self.loaded.borrow_mut().get(&key) {
             return art.clone();
         }
         let loaded = self.loaded.borrow();
-        let other_size = loaded.find(|other| other.url == key.url).cloned();
+        let other_size = loaded
+            .find(|other| other.url == key.url && other.shape == shape)
+            .cloned();
         self.loader.request(key);
         other_size.unwrap_or_default()
     }
@@ -71,9 +74,12 @@ pub struct Sizes {
     pub tile: f32,
     pub bar: f32,
     pub hero: f32,
+    /// An artist's picture in a panel, or the best search result.
+    pub portrait: f32,
     pub card: f32,
     pub page: f32,
     pub panel: f32,
+    pub profile: f32,
 }
 
 pub struct Shared {
@@ -106,10 +112,10 @@ impl Shared {
     }
 
     /// Returns a cover in the size chosen by `side`.
-    pub fn art(&self, url: Option<&str>, side: fn(&Sizes) -> f32) -> Art {
+    pub fn art(&self, url: Option<&str>, side: fn(&Sizes) -> f32, shape: Shape) -> Art {
         let sizes = self.sizes.get();
         let pixels = (side(&sizes) * sizes.scale).round().max(1.0) as u32;
-        self.covers.get(url, pixels)
+        self.covers.get(url, pixels, shape)
     }
 
     pub fn store_cover(&self, key: CoverKey, picture: Option<Picture>) {
@@ -136,13 +142,11 @@ impl Shared {
             uri: (&track.uri).into(),
             title: (&track.name).into(),
             artist: artists(track),
-            album: track
-                .album
-                .as_ref()
-                .map_or_else(SharedString::default, |album| (&album.name).into()),
+            artists: artist_links(track),
+            album: track.album.as_ref().map(link).unwrap_or_default(),
             time: time.into(),
             cover: self
-                .art(track.image_url.as_deref(), |sizes| sizes.row)
+                .art(track.image_url.as_deref(), |sizes| sizes.row, Shape::Whole)
                 .image,
             explicit: track.explicit,
             playable: track.playable,
@@ -154,23 +158,25 @@ impl Shared {
     pub fn card_row(&self, card: &Card, side: fn(&Sizes) -> f32) -> CardRow {
         let is_liked_songs = card.uri == links::LIKED;
         CardRow {
+            uri: (&card.uri).into(),
             name: (&card.name).into(),
             detail: self.card_detail(card).into(),
-            cover: self.art(card.image_url.as_deref(), side).image,
+            cover: self
+                .art(card.image_url.as_deref(), side, shape_of(card.kind))
+                .image,
             playing: self.is_playing_from(&card.uri),
             open: self.page.borrow().as_deref() == Some(card.uri.as_str()),
-            has_page: card.kind == CardKind::Playlist,
             is_liked_songs,
         }
     }
 
-    fn card_detail(&self, card: &Card) -> String {
+    pub fn card_detail(&self, card: &Card) -> String {
         if card.uri == links::LIKED {
             return self.liked_count.get().map(songs).unwrap_or_default();
         }
         match card.kind {
             CardKind::Playlist => card.song_count.map_or_else(|| card.subtitle.clone(), songs),
-            CardKind::Album => format!("Album \u{b7} {}", card.subtitle),
+            CardKind::Album => format!("{} \u{b7} {}", album_kind(card.album_kind), card.subtitle),
             CardKind::Artist => card.subtitle.clone(),
         }
     }
@@ -182,6 +188,44 @@ impl Shared {
         self.liked_count.set(None);
         *self.page.borrow_mut() = None;
     }
+}
+
+/// Only playlist pictures may be cropped.
+pub fn shape_of(kind: CardKind) -> Shape {
+    match kind {
+        CardKind::Playlist => Shape::Square,
+        CardKind::Album | CardKind::Artist => Shape::Whole,
+    }
+}
+
+pub fn album_kind(kind: Option<AlbumKind>) -> &'static str {
+    match kind {
+        Some(AlbumKind::Single) => "Single",
+        Some(AlbumKind::Compilation) => "Compilation",
+        Some(AlbumKind::Album) | None => "Album",
+    }
+}
+
+/// Describes an album where its artist is already known, such as "Album · 2024".
+pub fn kind_and_year(card: &Card) -> String {
+    let kind = album_kind(card.album_kind);
+    match &card.release_year {
+        Some(year) => format!("{kind} \u{b7} {year}"),
+        None => kind.to_owned(),
+    }
+}
+
+/// Makes a name that opens the page of what it names.
+pub fn link(named: &NamedRef) -> NameLink {
+    NameLink {
+        name: (&named.name).into(),
+        uri: named.uri.as_deref().unwrap_or_default().into(),
+    }
+}
+
+pub fn artist_links(track: &Track) -> ModelRc<NameLink> {
+    let links: Vec<_> = track.artists.iter().map(link).collect();
+    ModelRc::from(links.as_slice())
 }
 
 pub fn artists(track: &Track) -> SharedString {

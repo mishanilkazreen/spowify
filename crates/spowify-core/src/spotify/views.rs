@@ -28,6 +28,15 @@ pub enum CardKind {
     Playlist,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AlbumKind {
+    Album,
+    /// Spotify also calls EPs singles.
+    Single,
+    Compilation,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Card {
@@ -43,6 +52,27 @@ pub struct Card {
     pub owned: bool,
     /// Only known for playlists, and not for all of them.
     pub song_count: Option<u32>,
+    /// Only known for albums.
+    pub album_kind: Option<AlbumKind>,
+    /// Only known for albums.
+    pub release_year: Option<String>,
+    /// The album's artists. Only the native interface uses this.
+    #[serde(skip)]
+    pub artists: Vec<NamedRef>,
+    /// Only known for playlists. Only the native interface uses this.
+    #[serde(skip)]
+    pub playlist: Option<PlaylistAbout>,
+}
+
+/// What Spotify's playlist lists say about a playlist, besides its card.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlaylistAbout {
+    pub owner: String,
+    /// Spotify escapes this like HTML.
+    pub description: String,
+    pub public: bool,
+    /// Changes whenever the playlist does. Empty if unknown.
+    pub snapshot_id: String,
 }
 
 /// A song from the listening history.
@@ -265,32 +295,56 @@ fn card(
         editable: false,
         owned: false,
         song_count: None,
+        album_kind: None,
+        release_year: None,
+        artists: Vec::new(),
+        playlist: None,
     })
 }
 
 pub(super) fn album_card(mut album: wire::Album) -> Option<Card> {
     let artists = artist_refs(album.artists.take());
-    card_by(album, &artists)
+    card_by(album, artists)
 }
 
-fn card_by(album: wire::Album, artists: &[NamedRef]) -> Option<Card> {
+fn card_by(album: wire::Album, artists: Vec<NamedRef>) -> Option<Card> {
     let names: Vec<_> = artists.iter().map(|artist| artist.name.as_str()).collect();
-    card(
+    let album_kind = match album.album_type.as_deref() {
+        Some("single") => AlbumKind::Single,
+        Some("compilation") => AlbumKind::Compilation,
+        _ => AlbumKind::Album,
+    };
+    let release_year = album.release_date.as_deref().and_then(year);
+    let card = card(
         CardKind::Album,
         album.id,
         album.uri,
         album.name,
         names.join(", "),
         album.images,
-    )
+    )?;
+    Some(Card {
+        album_kind: Some(album_kind),
+        release_year,
+        artists,
+        ..card
+    })
+}
+
+/// Returns the year of a release date, which can be a year, a month or a day.
+fn year(release_date: &str) -> Option<String> {
+    let year = release_date.split('-').next()?;
+    // Spotify sends "0000" for unknown dates.
+    let known = year.len() == 4 && year != "0000";
+    known.then(|| year.to_owned())
 }
 
 /// Builds an album with its first page of tracks.
 pub(super) fn album_detail(mut album: wire::Album) -> Option<AlbumDetail> {
     let paging = album.tracks.take().unwrap_or_default();
     let artists = artist_refs(album.artists.take());
-    let release_date = album.release_date.take();
-    let card = card_by(album, &artists)?;
+    let release_date = album.release_date.clone();
+    let card = card_by(album, artists.clone())?;
     Some(AlbumDetail {
         tracks: page(paging, 0, |track| album_track(&card, track)),
         card,
@@ -332,6 +386,12 @@ pub(super) fn playlist_card(playlist: wire::Playlist, me: Option<&str>) -> Optio
     let editable = playlist.collaborative.unwrap_or(false) || owned;
     let song_count = playlist.items.as_ref().and_then(|items| items.total);
     let owner = playlist.owner.and_then(|owner| owner.display_name);
+    let about = PlaylistAbout {
+        owner: owner.clone().unwrap_or_default(),
+        description: playlist.description.unwrap_or_default(),
+        public: playlist.public.unwrap_or(false),
+        snapshot_id: playlist.snapshot_id.unwrap_or_default(),
+    };
     let card = card(
         CardKind::Playlist,
         playlist.id,
@@ -344,6 +404,7 @@ pub(super) fn playlist_card(playlist: wire::Playlist, me: Option<&str>) -> Optio
         editable,
         owned,
         song_count,
+        playlist: Some(about),
         ..card
     })
 }
@@ -559,6 +620,18 @@ mod tests {
                 .expect("card")
                 .editable
         );
+    }
+
+    #[test]
+    fn album_cards_say_their_kind_and_year() {
+        let card = |album: Value| album_card(from_json(album)).expect("card");
+
+        let single = card(json!({"id": "a", "album_type": "single", "release_date": "2023-05-01"}));
+        assert_eq!(single.album_kind, Some(AlbumKind::Single));
+        assert_eq!(single.release_year.as_deref(), Some("2023"));
+        let bare = card(json!({"id": "a", "release_date": "0000"}));
+        assert_eq!(bare.album_kind, Some(AlbumKind::Album));
+        assert_eq!(bare.release_year, None);
     }
 
     #[test]
