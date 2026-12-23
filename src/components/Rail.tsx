@@ -5,7 +5,7 @@ import { IconButton } from "./IconButton";
 
 function Mark() {
   return (
-    <svg className="mark" viewBox="0 0 28 28" aria-label="Undertone">
+    <svg className="mark" viewBox="0 0 28 28" aria-label="Spowify">
       <path className="mark-line" d="M8 6v8a6 6 0 0 0 12 0V6" fill="none" strokeWidth="3" />
       <path className="mark-base" d="M11 24h6" strokeWidth="2" strokeLinecap="round" />
     </svg>

@@ -109,7 +109,7 @@ export default function Settings() {
       </section>
 
       <p className="muted about">
-        Music, artwork and playlists come from Spotify. Undertone is an independent app and is not
+        Music, artwork and playlists come from Spotify. Spowify is an independent app and is not
         made or endorsed by Spotify.
       </p>
     </ScrollPage>

@@ -4,8 +4,8 @@ Follow the setup in [README.md](README.md) first.
 
 ## Layout
 
-- `crates/undertone-core/`: playback, sign-in, Spotify requests and settings, with no interface code
-- `crates/undertone/`: the native app, drawn with [Slint](https://slint.dev)
+- `crates/spowify-core/`: playback, sign-in, Spotify requests and settings, with no interface code
+- `crates/spowify/`: the native app, drawn with [Slint](https://slint.dev)
 - `src-tauri/` and `src/`: the web version, kept until the native app does everything it does
 
 Tokens and playback logic stay in Rust. In the native app, `ui/theme.slint` holds the colours and sizes, and `ui/shell.slint` places the regions of the window.
@@ -13,13 +13,13 @@ Tokens and playback logic stay in Rust. In the native app, `ui/theme.slint` hold
 ## Native app
 
 ```
-cargo run -p undertone-native
-cargo run -p undertone-native -- --mock
+cargo run -p spowify-native
+cargo run -p spowify-native -- --mock
 ```
 
 `--mock` uses invented songs and no account, so use it for interface work and screenshots. It also takes `setup`, `error`, `--about`, `--queue`, `--light` and `--dark`. Release builds need `--features mock` for it. `--features femtovg` adds a GPU renderer, chosen at run time with `SLINT_BACKEND=winit-femtovg`.
 
-To save pictures of the interface without opening a window, set `UNDERTONE_SNAPSHOTS` to a folder and run `cargo test -p undertone-native -- --ignored`.
+To save pictures of the interface without opening a window, set `SPOWIFY_SNAPSHOTS` to a folder and run `cargo test -p spowify-native -- --ignored`.
 
 On Linux, install `libfontconfig-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev`.
 

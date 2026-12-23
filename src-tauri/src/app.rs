@@ -3,12 +3,12 @@
 use std::sync::Arc;
 
 use serde::Serialize;
+use spowify_core::App;
+use spowify_core::instance::{InstanceLock, PLAYER_LOCK};
+use spowify_core::paths::Paths;
+use spowify_core::player::Player;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
-use undertone_core::App;
-use undertone_core::instance::{InstanceLock, PLAYER_LOCK};
-use undertone_core::paths::Paths;
-use undertone_core::player::Player;
 
 /// Starts everything and begins sending events to the interface.
 pub fn start(handle: &AppHandle) -> std::result::Result<Arc<App>, Box<dyn std::error::Error>> {
@@ -18,7 +18,7 @@ pub fn start(handle: &AppHandle) -> std::result::Result<Arc<App>, Box<dyn std::e
     };
     // The native app shares the Soloist folders, so only one of the two may run.
     let lock = InstanceLock::acquire(&paths.local_data_dir, PLAYER_LOCK)?
-        .ok_or("Undertone is already running")?;
+        .ok_or("Spowify is already running")?;
     handle.manage(lock);
 
     let app = tauri::async_runtime::block_on(async {
@@ -26,7 +26,7 @@ pub fn start(handle: &AppHandle) -> std::result::Result<Arc<App>, Box<dyn std::e
         forward(handle, "player://state", app.player.state());
         forward(handle, "player://queue", app.player.queue_updates());
         forward_setup(handle, app.setup_updates());
-        Ok::<_, undertone_core::error::AppError>(app)
+        Ok::<_, spowify_core::error::AppError>(app)
     })?;
     Ok(app)
 }

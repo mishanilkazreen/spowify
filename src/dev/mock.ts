@@ -78,7 +78,7 @@ export function installMock() {
   const fresh = new URLSearchParams(location.search).get("mock") === "setup";
   let setup: SetupStatus = fresh
     ? { hasClientId: false, signedIn: false, soloist: { state: "notInstalled" } }
-    : { hasClientId: true, signedIn: true, soloist: { state: "ready", deviceName: "Undertone" } };
+    : { hasClientId: true, signedIn: true, soloist: { state: "ready", deviceName: "Spowify" } };
   let player: PlayerState = {
     status: "paused",
     track: track(1),
@@ -127,8 +127,8 @@ export function installMock() {
       }, 200);
     },
     save_soloist_key: () => {
-      setSetup({ soloist: { state: "needsPairing", deviceName: "Undertone" } });
-      setTimeout(() => setSetup({ soloist: { state: "ready", deviceName: "Undertone" } }), 3000);
+      setSetup({ soloist: { state: "needsPairing", deviceName: "Spowify" } });
+      setTimeout(() => setSetup({ soloist: { state: "ready", deviceName: "Spowify" } }), 3000);
     },
     restart_soloist: () => {},
     get_profile: () => profile,
@@ -198,7 +198,7 @@ export function installMock() {
     set_repeat: ({ mode }) => setPlayer({ repeat: mode, positionMs: position() }),
     add_to_queue: () => {},
     get_devices: () => [
-      { id: "d1", name: "Undertone", kind: "Computer", active: true, restricted: false, isThisApp: true },
+      { id: "d1", name: "Spowify", kind: "Computer", active: true, restricted: false, isThisApp: true },
       { id: "d2", name: "Kitchen speaker", kind: "Speaker", active: false, restricted: false, isThisApp: false },
       { id: "d3", name: "Living room screen", kind: "TV", active: false, restricted: true, isThisApp: false },
     ],

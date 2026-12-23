@@ -4,16 +4,16 @@ mod commands;
 use std::sync::Arc;
 use std::time::Duration;
 
+use spowify_core::App;
 use tauri::{Manager, RunEvent};
 use tracing_subscriber::EnvFilter;
-use undertone_core::App;
 
 /// Closing the app waits this long for Soloist before killing it.
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 pub fn run() {
     let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "undertone_lib=info,undertone_core=info".into());
+        .unwrap_or_else(|_| "spowify_lib=info,spowify_core=info".into());
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     tauri::Builder::default()
@@ -75,7 +75,7 @@ pub fn run() {
             commands::transfer_playback,
         ])
         .build(tauri::generate_context!())
-        .expect("failed to start Undertone")
+        .expect("failed to start Spowify")
         .run(|handle, event| {
             if let RunEvent::Exit = event
                 && let Some(state) = handle.try_state::<Arc<App>>()

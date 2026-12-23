@@ -1,8 +1,8 @@
-# Undertone
+# Spowify
 
 A lightweight desktop music client built with Rust and Tauri 2. It plays through [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's headless player, and reads your library through the Spotify Web API.
 
-Undertone is an independent project. It is not made or endorsed by Spotify. You need Spotify Premium, your own Client ID and your own Soloist API key.
+Spowify is an independent project. It is not made or endorsed by Spotify. You need Spotify Premium, your own Client ID and your own Soloist API key.
 
 ## Run it locally
 
@@ -19,6 +19,6 @@ The first launch compiles everything and takes longer. After that, interface cha
 
 To build an installer, run `npm run tauri build`.
 
-A native interface that uses much less memory is being built alongside. Run it with `cargo run -p undertone-native`.
+A native interface that uses much less memory is being built alongside. Run it with `cargo run -p spowify-native`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout, checks and pull requests.

@@ -5,7 +5,7 @@ export type Theme = "system" | "light" | "dark";
 export type LibraryKind = "playlists" | "albums" | "artists";
 
 // Only interface preferences are stored. Nothing from Spotify goes here.
-const KEY = "undertone.preferences";
+const KEY = "spowify.preferences";
 
 const defaults = {
   reduceMotion: false,

@@ -6092,6 +6092,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "spowify"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "spowify-core",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "spowify-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dirs",
+ "dotenvy",
+ "flate2",
+ "futures-util",
+ "keyring",
+ "rand",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "thiserror 2.0.24",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "url",
+ "zip",
+]
+
+[[package]]
+name = "spowify-native"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "i-slint-backend-testing",
+ "image",
+ "open",
+ "reqwest",
+ "slint",
+ "slint-build",
+ "spowify-core",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "winresource",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7121,63 +7178,6 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "undertone"
-version = "0.1.0"
-dependencies = [
- "serde",
- "tauri",
- "tauri-build",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "undertone-core",
-]
-
-[[package]]
-name = "undertone-core"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "dirs",
- "dotenvy",
- "flate2",
- "futures-util",
- "keyring",
- "rand",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "thiserror 2.0.24",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "url",
- "zip",
-]
-
-[[package]]
-name = "undertone-native"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "i-slint-backend-testing",
- "image",
- "open",
- "reqwest",
- "slint",
- "slint-build",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "undertone-core",
- "winresource",
 ]
 
 [[package]]

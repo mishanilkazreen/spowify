@@ -1,0 +1,175 @@
+// The bar at the top: app icon, Home, search, activity, notifications, settings and profile.
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Badge, Detail, Icon, IconButton, Label, Line, Press } from "controls.slint";
+import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
+import { Field } from "field.slint";
+import { Library, Nav, Notice, Page, Profile, Setup, Side } from "state.slint";
+
+component HomeButton inherits Press {
+    label: "Home";
+    tip: "Home";
+    checkable: true;
+    checked: Nav.page == Page.home;
+    width: Theme.field-height;
+    height: Theme.field-height;
+    border-radius: self.width / 2;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: root.checked ? Theme.selected : root.hovered ? Theme.raised : Theme.surface;
+    clicked => { Nav.open(Page.home); }
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: Icons.home;
+        tone: root.checked || root.hovered ? Theme.text : Theme.muted;
+    }
+}
+
+component Bell inherits IconButton {
+    icon: Icons.bell;
+    label: Notice.unread > 0 ? "Notifications, " + Notice.unread + " new" : "Notifications";
+    clicked => { popup.show(); Notice.seen(); }
+    if Notice.unread > 0: Rectangle {
+        x: root.width - self.width - 6px;
+        y: 6px;
+        width: 7px;
+        height: 7px;
+        border-radius: self.width / 2;
+        background: Theme.accent;
+    }
+    popup := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + Theme.gap;
+        width: 300px;
+        close-policy: close-on-click-outside;
+        MenuFrame {
+            MenuHeading { text: Notice.messages.length == 0 ? "No notifications" : "Notifications"; }
+            for message in Notice.messages: HorizontalLayout {
+                padding: Theme.gap;
+                spacing: 10px;
+                cross-axis-alignment: start;
+                Icon { source: Icons.alert; size: 17px; tone: Theme.muted; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text { text: message.text; color: Theme.text; font-size: Theme.text-size; wrap: word-wrap; }
+                    Detail { text: message.time; }
+                }
+            }
+        }
+    }
+}
+
+component ProfileButton inherits Press {
+    label: "Your profile";
+    tip: Setup.signed-in ? Profile.name : "Your profile";
+    width: Theme.control-height;
+    height: Theme.control-height;
+    border-radius: self.width / 2;
+    clicked => { popup.show(); }
+    if Profile.initial != "": Badge { size: Theme.control-height; initial: Profile.initial; }
+    if Profile.initial == "": Icon { source: Icons.user; tone: Theme.muted; }
+
+    popup := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + Theme.gap;
+        width: 220px;
+        close-policy: close-on-click-outside;
+        MenuFrame {
+            HorizontalLayout {
+                padding: 10px;
+                padding-top: Theme.gap-small;
+                Label { text: Setup.signed-in ? Profile.name : "Not signed in"; font-size: Theme.text-song; font-weight: Theme.bold; }
+            }
+            if Setup.signed-in: MenuItem {
+                text: "Open profile in Spotify";
+                icon: Icons.user;
+                clicked => { popup.close(); Profile.open-in-spotify(); }
+            }
+            MenuItem {
+                text: "Account and player";
+                icon: Icons.settings;
+                clicked => { popup.close(); Nav.open(Page.settings); }
+            }
+            if Setup.signed-in: MenuItem {
+                text: "Sign out";
+                icon: Icons.sign-out;
+                clicked => { popup.close(); Setup.sign-out(); }
+            }
+        }
+    }
+}
+
+export component TopBar inherits Rectangle {
+    property <length> side-room: 184px;
+    background: Theme.background;
+    height: Theme.top-height;
+
+    HorizontalLayout {
+        x: Theme.gap-medium;
+        width: root.side-room;
+        cross-axis-alignment: center;
+        alignment: start;
+        about := Press {
+            label: "About Spowify";
+            tip: "About Spowify";
+            width: Theme.play-small;
+            height: Theme.play-small;
+            border-radius: Theme.radius;
+            background: self.hovered ? Theme.selected : transparent;
+            clicked => { Nav.open(Page.about); }
+            Image {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 32px;
+                height: 32px;
+                source: @image-url("../../../assets/icon.svg");
+                accessible-role: none;
+            }
+        }
+    }
+    HorizontalLayout {
+        width: min(Theme.search-width, root.width - 2 * root.side-room);
+        x: (root.width - self.width) / 2;
+        cross-axis-alignment: center;
+        spacing: Theme.gap-tiny;
+        HomeButton { }
+        Rectangle { width: 6px; }
+        Field {
+            horizontal-stretch: 1;
+            round: true;
+            icon: Icons.search;
+            placeholder: Library.prompt;
+            label: "Search your library";
+            edited(text) => { Library.search(text); }
+        }
+        Rectangle { width: 6px; }
+        IconButton { icon: Icons.left; size: 20px; label: "Back"; tone: Theme.text; enabled: Nav.can-go-back; clicked => { Nav.back(); } }
+        IconButton { icon: Icons.right; size: 20px; label: "Forward"; tone: Theme.text; enabled: Nav.can-go-forward; clicked => { Nav.forward(); } }
+    }
+    HorizontalLayout {
+        x: root.width - self.width - Theme.gap-medium;
+        width: root.side-room;
+        cross-axis-alignment: center;
+        alignment: end;
+        spacing: Theme.gap-small;
+        IconButton {
+            icon: Icons.history;
+            label: "Your listening activity";
+            checkable: true;
+            checked: Nav.side == Side.activity;
+            clicked => { Nav.toggle-side(Side.activity); }
+        }
+        Bell { }
+        IconButton {
+            icon: Icons.settings;
+            label: "Settings";
+            checkable: true;
+            checked: Nav.page == Page.settings;
+            clicked => { Nav.open(Page.settings); }
+        }
+        Rectangle { width: Theme.gap-tiny; }
+        ProfileButton { }
+    }
+    Line { y: root.height - 1px; }
+}

@@ -31,7 +31,7 @@ function ClientIdStep() {
   return (
     <>
       <p>
-        A Client ID lets Undertone read your library with your own Spotify developer app. Create an
+        A Client ID lets Spowify read your library with your own Spotify developer app. Create an
         app in the <External url={DASHBOARD}>developer dashboard</External>, add this redirect URI,
         then paste the Client ID here.
       </p>
@@ -93,7 +93,7 @@ function InstallStep({ soloist }: { soloist: SoloistStatus }) {
       <p>
         {soloist.state === "expired"
           ? "Soloist builds expire after 90 days. Download the current one to keep playing."
-          : "Soloist is Spotify's own player. Undertone downloads it from Spotify for you."}{" "}
+          : "Soloist is Spotify's own player. Spowify downloads it from Spotify for you."}{" "}
         <External url={SOLOIST_DOWNLOADS}>Official downloads page</External>
       </p>
       <button type="button" className="button primary" onClick={() => attempt(call("install_soloist"))}>
@@ -154,7 +154,7 @@ function StepBody({ step, soloist }: { step: number; soloist: SoloistStatus }) {
       <p>
         Create a key for Soloist as described in{" "}
         <External url={SOLOIST_DOWNLOADS}>Spotify's Soloist guide</External>. It goes straight to the
-        player and Undertone doesn't keep a copy.
+        player and Spowify doesn't keep a copy.
       </p>
       <SoloistKeyForm />
     </>
@@ -172,7 +172,7 @@ export default function Setup() {
 
   return (
     <div className="page scroll setup">
-      <h1>{current === titles.length ? "You're ready to listen" : "Set up Undertone"}</h1>
+      <h1>{current === titles.length ? "You're ready to listen" : "Set up Spowify"}</h1>
       <p className="muted">Playback needs Spotify Premium.</p>
       <ol>
         {titles.map((title, step) => (
