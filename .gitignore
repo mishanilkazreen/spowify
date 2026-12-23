@@ -1,0 +1,16 @@
+node_modules/
+dist/
+target/
+
+# Secrets and Soloist's private data
+.env*
+!.env.example
+credentials.json
+/cache/
+soloist-data/
+
+# Local tooling
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.mcp.json
