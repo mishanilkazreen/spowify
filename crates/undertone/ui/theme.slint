@@ -1,0 +1,39 @@
+// Every colour, size and duration of the interface. Restyle the app here.
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    // 0 follows the system, 1 is light, 2 is dark.
+    in property <int> mode: 0;
+    out property <bool> dark: mode == 2 || (mode == 0 && Palette.color-scheme == ColorScheme.dark);
+
+    out property <color> background: dark ? #161616 : #fafafa;
+    out property <color> surface: dark ? #1f1f1f : #f0f0f0;
+    out property <color> raised: dark ? #2b2b2b : #e4e4e4;
+    out property <color> selected: dark ? #353028 : #f3e3cf;
+    out property <color> text: dark ? #ececec : #1b1b1b;
+    out property <color> muted: dark ? #a6a6a6 : #555555;
+    out property <color> border: dark ? #3a3a3a : #cfcfcf;
+    out property <color> accent: dark ? #f2a65a : #9a5200;
+    out property <color> on-accent: dark ? #161616 : #ffffff;
+    out property <color> danger: dark ? #ff9b8f : #a3180a;
+
+    out property <length> gap-small: 4px;
+    out property <length> gap: 8px;
+    out property <length> gap-large: 16px;
+    out property <length> radius: 6px;
+    out property <length> control-height: 30px;
+
+    out property <length> text-small: 12px;
+    out property <length> text-size: 14px;
+    out property <length> text-title: 20px;
+
+    out property <duration> quick: 120ms;
+
+    out property <length> row-height: 52px;
+    out property <length> cover-small: 40px;
+    out property <length> cover-bar: 56px;
+    out property <length> tabs-height: 52px;
+    out property <length> player-height: 96px;
+    out property <length> library-width: 232px;
+    out property <length> panel-width: 260px;
+}

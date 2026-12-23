@@ -1,0 +1,108 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Button, Label } from "controls.slint";
+import { Setup, SoloistStage } from "state.slint";
+
+component Heading inherits Label {
+    font-size: Theme.text-title;
+}
+
+component Explain inherits Text {
+    color: Theme.muted;
+    font-size: Theme.text-size;
+    wrap: word-wrap;
+}
+
+export component SetupPage inherits ScrollView {
+    VerticalLayout {
+        alignment: start;
+        padding: Theme.gap-large;
+        spacing: Theme.gap;
+
+        Heading { text: "Spotify account"; }
+        if !Setup.known: Explain { text: "Checking..."; }
+        if Setup.known && Setup.signed-in: HorizontalLayout {
+            alignment: start;
+            spacing: Theme.gap-large;
+            Label { text: "You're signed in."; }
+            Button { text: "Sign out"; clicked => { Setup.sign-out(); } }
+        }
+        if Setup.known && !Setup.signed-in: VerticalLayout {
+            spacing: Theme.gap;
+            Explain {
+                text: Setup.has-client-id
+                    ? "Sign in opens your browser. Come back here when you've agreed."
+                    : "Create an app at developer.spotify.com/dashboard, add the redirect address http://127.0.0.1:8989/login, then paste its Client ID here.";
+            }
+            HorizontalLayout {
+                spacing: Theme.gap;
+                client-id := LineEdit {
+                    placeholder-text: "Client ID";
+                    accessible-label: "Spotify Client ID";
+                    accepted(text) => { Setup.save-client-id(text); }
+                }
+                Button { text: "Save Client ID"; clicked => { Setup.save-client-id(client-id.text); } }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: Theme.gap;
+                Button {
+                    text: Setup.signing-in ? "Open the browser again" : "Sign in";
+                    primary: true;
+                    enabled: Setup.has-client-id;
+                    clicked => { Setup.sign-in(); }
+                }
+                if Setup.signing-in: Label { text: "Waiting for your browser..."; color: Theme.muted; }
+            }
+        }
+
+        Rectangle { height: Theme.gap-large; }
+        Heading { text: "Player"; }
+        if Setup.soloist == SoloistStage.checking || Setup.soloist == SoloistStage.starting: Explain {
+            text: "Starting the player...";
+        }
+        if Setup.soloist == SoloistStage.not-installed: VerticalLayout {
+            spacing: Theme.gap;
+            Explain { text: "Playback needs Soloist, Spotify's own player. It is downloaded from Spotify."; }
+            HorizontalLayout {
+                alignment: start;
+                Button { text: "Download Soloist"; primary: true; clicked => { Setup.install(); } }
+            }
+        }
+        if Setup.soloist == SoloistStage.installing: Explain { text: "Downloading Soloist: " + Setup.detail; }
+        if Setup.soloist == SoloistStage.needs-key: VerticalLayout {
+            spacing: Theme.gap;
+            Explain { text: "Paste your own Soloist API key. It is handed to Soloist and not kept by Undertone."; }
+            HorizontalLayout {
+                spacing: Theme.gap;
+                key := LineEdit {
+                    placeholder-text: "Soloist API key";
+                    input-type: password;
+                    accessible-label: "Soloist API key";
+                    accepted(text) => { Setup.save-key(text); self.text = ""; }
+                }
+                Button { text: "Save key"; primary: true; clicked => { Setup.save-key(key.text); key.text = ""; } }
+            }
+        }
+        if Setup.soloist == SoloistStage.needs-pairing: Explain {
+            text: "Pair once: open Spotify on your phone or computer, open the device list and choose \"" + Setup.detail + "\".";
+        }
+        if Setup.soloist == SoloistStage.ready: Explain { text: "Ready. This device is called \"" + Setup.detail + "\"."; }
+        if Setup.soloist == SoloistStage.expired: VerticalLayout {
+            spacing: Theme.gap;
+            Explain { text: "This copy of Soloist has expired. Download the current one."; }
+            HorizontalLayout {
+                alignment: start;
+                Button { text: "Update Soloist"; primary: true; clicked => { Setup.install(); } }
+            }
+        }
+        if Setup.soloist == SoloistStage.failed: VerticalLayout {
+            spacing: Theme.gap;
+            Explain { text: Setup.detail; color: Theme.danger; }
+            HorizontalLayout {
+                alignment: start;
+                Button { text: "Restart the player"; clicked => { Setup.restart(); } }
+            }
+        }
+    }
+}

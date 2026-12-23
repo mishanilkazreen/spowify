@@ -1,0 +1,14 @@
+import { Theme } from "theme.slint";
+import { Nav, Tab } from "state.slint";
+import { SongList } from "songs.slint";
+import { SetupPage } from "setup.slint";
+import { About } from "about.slint";
+
+export component Content inherits Rectangle {
+    background: Theme.background;
+    min-width: 320px;
+
+    if Nav.tab == Tab.songs: SongList { }
+    if Nav.tab == Tab.setup: SetupPage { }
+    if Nav.tab == Tab.about: About { }
+}

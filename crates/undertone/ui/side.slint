@@ -1,0 +1,56 @@
+// The optional right column: now playing or coming up.
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Button, Cover, Label } from "controls.slint";
+import { Nav, Queue, Side } from "state.slint";
+
+component ComingUp inherits VerticalLayout {
+    if Queue.rows.length == 0: HorizontalLayout {
+        padding-left: Theme.gap-large;
+        Label { text: "Nothing is queued."; color: Theme.muted; }
+    }
+    ListView {
+        accessible-role: list;
+        accessible-label: "Coming up";
+        for row[i] in Queue.rows: Rectangle {
+            height: Theme.row-height;
+            accessible-role: list-item;
+            accessible-label: row.title + " by " + row.artist;
+            accessible-item-index: i;
+            HorizontalLayout {
+                padding-left: Theme.gap;
+                padding-right: Theme.gap;
+                spacing: Theme.gap;
+                VerticalLayout {
+                    alignment: center;
+                    Cover { side: Theme.cover-small; source: row.cover; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Label { text: row.title; }
+                    Label { text: row.artist; color: Theme.muted; font-size: Theme.text-small; }
+                }
+            }
+        }
+    }
+}
+
+export component SidePanel inherits Rectangle {
+    property <string> title: Nav.side == Side.coming-up ? "Coming up" : "Now playing";
+    background: Theme.surface;
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding: Theme.gap;
+            padding-left: Theme.gap-large;
+            Label { text: root.title; horizontal-stretch: 1; }
+            Button {
+                text: "Close";
+                label: "Close " + root.title;
+                clicked => { Nav.side = Side.closed; }
+            }
+        }
+        if Nav.side == Side.now-playing: Rectangle { }
+        if Nav.side == Side.coming-up: ComingUp { }
+    }
+}

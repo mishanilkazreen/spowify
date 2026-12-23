@@ -4,20 +4,33 @@ Follow the setup in [README.md](README.md) first.
 
 ## Layout
 
-- `src/`: React and TypeScript interface
-- `src-tauri/`: Rust app, including playback, sign-in and Spotify requests
+- `crates/undertone-core/`: playback, sign-in, Spotify requests and settings, with no interface code
+- `crates/undertone/`: the native app, drawn with [Slint](https://slint.dev)
+- `src-tauri/` and `src/`: the web version, kept until the native app does everything it does
 
-Tokens and playback logic stay in Rust. The interface calls commands and listens for events.
+Tokens and playback logic stay in Rust. In the native app, `ui/theme.slint` holds the colours and sizes, and `ui/shell.slint` places the regions of the window.
+
+## Native app
+
+```
+cargo run -p undertone-native
+cargo run -p undertone-native -- --mock
+```
+
+`--mock` uses invented songs and no account, so use it for interface work and screenshots. It also takes `setup`, `error`, `--about`, `--queue`, `--light` and `--dark`. Release builds need `--features mock` for it. `--features femtovg` adds a GPU renderer, chosen at run time with `SLINT_BACKEND=winit-femtovg`.
+
+To save pictures of the interface without opening a window, set `UNDERTONE_SNAPSHOTS` to a folder and run `cargo test -p undertone-native -- --ignored`.
+
+On Linux, install `libfontconfig-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev`.
 
 ## Checks
 
 ```
 npm run lint
 npm run build
-cd src-tauri
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
 Tests must run without a Spotify login or a network connection.

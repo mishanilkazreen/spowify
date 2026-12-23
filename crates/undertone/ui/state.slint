@@ -1,0 +1,140 @@
+// What Rust tells the interface, and what the interface asks of Rust.
+
+export struct SongRow {
+    title: string,
+    artist: string,
+    album: string,
+    length: string,
+    cover: image,
+    playable: bool,
+    current: bool,
+}
+
+export struct PlaylistRow {
+    name: string,
+    detail: string,
+    cover: image,
+}
+
+export struct QueueRow {
+    title: string,
+    artist: string,
+    cover: image,
+}
+
+export struct DeviceRow {
+    name: string,
+    active: bool,
+    usable: bool,
+}
+
+export enum SoloistStage {
+    checking,
+    not-installed,
+    installing,
+    needs-key,
+    starting,
+    needs-pairing,
+    ready,
+    expired,
+    failed,
+}
+
+export enum Tab { songs, setup, about }
+
+export enum Repeat { off, all, one }
+
+// What the right column holds.
+export enum Side { closed, now-playing, coming-up }
+
+export global Nav {
+    in-out property <Tab> tab: songs;
+    in-out property <Side> side: now-playing;
+
+    // Asking for the view already open closes the column.
+    public function toggle-side(view: Side) {
+        side = side == view ? Side.closed : view;
+    }
+}
+
+export global Setup {
+    in property <bool> known;
+    in property <bool> has-client-id;
+    in property <bool> signed-in;
+    in property <bool> signing-in;
+    in property <SoloistStage> soloist: checking;
+    // Progress, the device name or the reason it failed, depending on the stage.
+    in property <string> detail;
+
+    callback save-client-id(string);
+    callback sign-in();
+    callback sign-out();
+    callback install();
+    callback save-key(string);
+    callback restart();
+}
+
+export global Songs {
+    in property <[SongRow]> rows;
+    in property <string> summary;
+    in property <bool> loading;
+    in property <bool> failed;
+    in-out property <int> selected: 0;
+
+    callback activate(int);
+    callback need-more();
+    callback retry();
+}
+
+export global Playlists {
+    in property <[PlaylistRow]> rows;
+    in property <bool> loading;
+    in property <bool> failed;
+    in-out property <int> selected: 0;
+
+    callback activate(int);
+    callback need-more();
+    callback retry();
+}
+
+export global Playback {
+    in property <bool> has-track;
+    in property <bool> playing;
+    in property <bool> saved;
+    in property <bool> shuffle;
+    in property <Repeat> repeat;
+    in property <bool> muted;
+    in property <string> title;
+    in property <string> artist;
+    in property <image> cover;
+    in property <float> position-ms;
+    in property <float> duration-ms;
+    in property <string> position-text: "0:00";
+    in property <string> duration-text: "0:00";
+    in property <float> volume;
+
+    callback toggle();
+    callback next();
+    callback previous();
+    callback toggle-saved();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback toggle-mute();
+    callback seek(float);
+    callback set-volume(float);
+}
+
+export global Queue {
+    in property <[QueueRow]> rows;
+}
+
+export global Devices {
+    in property <[DeviceRow]> rows;
+    in property <bool> loading;
+    callback refresh();
+    callback choose(int);
+}
+
+export global Notice {
+    in-out property <string> error;
+}

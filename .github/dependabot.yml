@@ -7,7 +7,7 @@ updates:
       npm: { patterns: ["*"] }
     commit-message: { prefix: chore }
   - package-ecosystem: cargo
-    directory: /src-tauri
+    directory: /
     schedule: { interval: monthly }
     groups:
       cargo: { patterns: ["*"] }

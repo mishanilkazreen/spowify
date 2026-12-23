@@ -350,7 +350,7 @@ mod tests {
     use super::super::testing::from_json;
     use super::*;
 
-    const CONTRACT: &str = include_str!("../../../src/lib/contract.ts");
+    const CONTRACT: &str = include_str!("../../../../src/lib/contract.ts");
 
     /// Field names of an interface in contract.ts, including inherited ones.
     fn fields(interface: &str) -> Vec<String> {

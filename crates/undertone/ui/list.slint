@@ -1,0 +1,99 @@
+// Keyboard and scrolling behaviour shared by the two long lists.
+import { Theme } from "theme.slint";
+
+export component KeyList inherits Rectangle {
+    in property <int> count;
+    in property <string> label;
+    in-out property <int> selected;
+    // Tied to the list view inside, which has to be written where its rows are.
+    in-out property <length> scroll;
+    in property <length> view-height;
+    callback activate(int);
+    callback near-end();
+
+    forward-focus: scope;
+
+    public function select(index: int) {
+        selected = clamp(index, 0, count - 1);
+        let top = selected * Theme.row-height;
+        if (top < -scroll) {
+            scroll = -top;
+        } else if (top + Theme.row-height > -scroll + view-height) {
+            scroll = view-height - top - Theme.row-height;
+        }
+    }
+    public function take-focus() {
+        scope.focus();
+    }
+    function check-end() {
+        if (count > 0 && -scroll + view-height > (count - 10) * Theme.row-height) {
+            near-end();
+        }
+    }
+    changed count => { check-end(); }
+    changed scroll => { check-end(); }
+
+    accessible-role: list;
+    accessible-label: label;
+    accessible-item-count: count;
+
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (root.count == 0) {
+                return reject;
+            }
+            if (event.text == Key.Return) {
+                root.activate(root.selected);
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.select(root.selected - 1);
+            } else if (event.text == Key.DownArrow) {
+                root.select(root.selected + 1);
+            } else if (event.text == Key.PageUp) {
+                root.select(root.selected - floor(root.view-height / Theme.row-height));
+            } else if (event.text == Key.PageDown) {
+                root.select(root.selected + floor(root.view-height / Theme.row-height));
+            } else if (event.text == Key.Home) {
+                root.select(0);
+            } else if (event.text == Key.End) {
+                root.select(root.count - 1);
+            } else {
+                return reject;
+            }
+            accept
+        }
+
+        @children
+    }
+
+    Rectangle {
+        border-width: scope.has-focus ? 2px : 0px;
+        border-color: Theme.accent;
+    }
+}
+
+// One selectable row of a `KeyList`.
+export component ListRow inherits Rectangle {
+    in property <bool> selected;
+    in property <string> label;
+    in property <int> index;
+    callback chosen();
+    callback activated();
+
+    height: Theme.row-height;
+    background: selected ? Theme.selected : touch.has-hover ? Theme.raised : transparent;
+
+    accessible-role: list-item;
+    accessible-label: label;
+    accessible-item-index: index;
+    accessible-item-selectable: true;
+    accessible-item-selected: selected;
+    accessible-action-default => { activated(); }
+
+    touch := TouchArea {
+        clicked => { root.chosen(); }
+        double-clicked => { root.activated(); }
+    }
+    @children
+}

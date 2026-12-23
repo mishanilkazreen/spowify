@@ -1,0 +1,17 @@
+[workspace]
+members = ["crates/undertone", "crates/undertone-core", "src-tauri"]
+resolver = "3"
+
+[workspace.dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "form", "query", "stream", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1.55.0", features = ["rt", "macros", "sync", "time", "process", "io-util", "net", "fs"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

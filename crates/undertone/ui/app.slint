@@ -1,0 +1,31 @@
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Shell } from "shell.slint";
+
+export { Theme }
+export {
+    Nav, Tab, Side, Repeat, Setup, SoloistStage, Songs, SongRow, Playlists, PlaylistRow, Playback, Queue,
+    QueueRow, Devices, DeviceRow, Notice,
+} from "state.slint";
+
+export component AppWindow inherits Window {
+    title: "Undertone";
+    icon: @image-url("../icons/window.png");
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    min-width: 860px;
+    min-height: 560px;
+    background: Theme.background;
+    default-font-size: Theme.text-size;
+
+    // Also switches the standard widgets, which follow their own palette.
+    public function force-scheme(dark: bool) {
+        Theme.mode = dark ? 2 : 1;
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    Shell {
+        width: 100%;
+        height: 100%;
+    }
+}

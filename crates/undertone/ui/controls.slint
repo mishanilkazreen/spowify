@@ -1,0 +1,169 @@
+// The app's own controls. Each one works with the keyboard and screen readers.
+import { Theme } from "theme.slint";
+
+export component Label inherits Text {
+    color: Theme.text;
+    font-size: Theme.text-size;
+    vertical-alignment: center;
+    overflow: elide;
+    min-width: 0px;
+}
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <string> label: text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    in property <bool> checked;
+    callback clicked();
+
+    forward-focus: scope;
+    min-width: caption.preferred-width + 2 * Theme.gap;
+    min-height: Theme.control-height;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: Theme.radius;
+    border-width: scope.has-focus ? 2px : 1px;
+    border-color: scope.has-focus || primary ? Theme.accent : Theme.border;
+    background: primary ? Theme.accent : checked ? Theme.selected : touch.has-hover && enabled ? Theme.raised : transparent;
+    opacity: enabled ? 1 : 0.5;
+    animate background { duration: Theme.quick; }
+
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-checked: checked;
+    accessible-action-default => { if (enabled) { clicked(); } }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { scope.focus(); root.clicked(); }
+    }
+    scope := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    caption := Text {
+        text: root.text;
+        color: root.primary ? Theme.on-accent : Theme.text;
+        font-size: Theme.text-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component Slider inherits Rectangle {
+    in property <float> value;
+    in property <float> maximum: 100;
+    in property <float> step: 5;
+    in property <string> label;
+    in property <string> value-text;
+    in property <bool> enabled: true;
+    // Sent when the user lets go or presses an arrow key, never while dragging.
+    callback released(float);
+
+    property <float> dragged;
+    // While the user drags, updates from the player must not move the handle.
+    property <float> shown: touch.pressed ? dragged : value;
+    property <float> fraction: maximum > 0 ? clamp(shown / maximum, 0, 1) : 0;
+
+    function at(x: length) -> float {
+        clamp((x - 6px) / (self.width - 12px), 0, 1) * maximum
+    }
+    function move-by(amount: float) {
+        if (enabled) { released(clamp(value + amount, 0, maximum)); }
+    }
+
+    forward-focus: scope;
+    min-width: 64px;
+    height: 20px;
+
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: value-text;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: maximum;
+    accessible-value-step: step;
+    accessible-enabled: enabled;
+    accessible-action-increment => { move-by(step); }
+    accessible-action-decrement => { move-by(-step); }
+
+    Rectangle {
+        x: 6px;
+        width: root.width - 12px;
+        height: 4px;
+        y: (root.height - self.height) / 2;
+        border-radius: 2px;
+        background: Theme.border;
+        Rectangle {
+            x: 0px;
+            width: parent.width * root.fraction;
+            border-radius: 2px;
+            background: Theme.accent;
+        }
+    }
+    Rectangle {
+        width: 12px;
+        height: 12px;
+        x: (root.width - 12px) * root.fraction;
+        y: (root.height - self.height) / 2;
+        border-radius: 6px;
+        background: Theme.accent;
+        border-width: scope.has-focus ? 2px : 0px;
+        border-color: Theme.text;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        moved => { root.dragged = root.at(self.mouse-x); }
+        pointer-event(event) => {
+            if (event.button != PointerEventButton.left) {
+                return;
+            }
+            if (event.kind == PointerEventKind.down) {
+                scope.focus();
+                root.dragged = root.at(self.mouse-x);
+            } else if (event.kind == PointerEventKind.up) {
+                root.released(root.dragged);
+            }
+        }
+    }
+    scope := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) {
+                root.move-by(-root.step);
+                return accept;
+            }
+            if (event.text == Key.RightArrow || event.text == Key.UpArrow) {
+                root.move-by(root.step);
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// A cover drawn whole in a square, never cropped.
+export component Cover inherits Rectangle {
+    in property <image> source;
+    in property <length> side;
+    width: side;
+    height: side;
+    background: Theme.raised;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.source;
+        image-fit: contain;
+    }
+}

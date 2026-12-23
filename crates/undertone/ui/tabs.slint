@@ -1,0 +1,35 @@
+import { Theme } from "theme.slint";
+import { Button, Label } from "controls.slint";
+import { Nav, Tab, Setup, SoloistStage } from "state.slint";
+
+export component Tabs inherits Rectangle {
+    background: Theme.surface;
+
+    HorizontalLayout {
+        padding: Theme.gap;
+        padding-left: Theme.gap-large;
+        spacing: Theme.gap;
+
+        Label {
+            text: "Undertone";
+            font-size: Theme.text-title;
+            color: Theme.accent;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button {
+            text: "Songs";
+            checked: Nav.tab == Tab.songs;
+            clicked => { Nav.tab = Tab.songs; }
+        }
+        Button {
+            text: Setup.signed-in && Setup.soloist == SoloistStage.ready ? "Account" : "Setup";
+            checked: Nav.tab == Tab.setup;
+            clicked => { Nav.tab = Tab.setup; }
+        }
+        Button {
+            text: "About";
+            checked: Nav.tab == Tab.about;
+            clicked => { Nav.tab = Tab.about; }
+        }
+    }
+}

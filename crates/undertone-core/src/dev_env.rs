@@ -14,7 +14,7 @@ impl DevEnv {
     #[cfg(debug_assertions)]
     pub fn load() -> Self {
         let mut env = Self::default();
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../.env");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.env");
         let Ok(entries) = dotenvy::from_path_iter(path) else {
             return env;
         };

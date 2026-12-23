@@ -1,23 +1,19 @@
 mod app;
 mod commands;
-mod dev_env;
-pub mod error;
-pub mod model;
-pub mod player;
-mod settings;
-pub mod spotify;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use tauri::{Manager, RunEvent};
 use tracing_subscriber::EnvFilter;
+use undertone_core::App;
 
 /// Closing the app waits this long for Soloist before killing it.
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 pub fn run() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "undertone_lib=info".into());
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "undertone_lib=info,undertone_core=info".into());
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     tauri::Builder::default()
@@ -82,7 +78,7 @@ pub fn run() {
         .expect("failed to start Undertone")
         .run(|handle, event| {
             if let RunEvent::Exit = event
-                && let Some(state) = handle.try_state::<Arc<app::App>>()
+                && let Some(state) = handle.try_state::<Arc<App>>()
             {
                 state.player.shutdown_blocking(SHUTDOWN_LIMIT);
             }

@@ -5,14 +5,14 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::app::{App, SetupStatus};
-use crate::error::{AppError, ErrorKind, Result};
-use crate::model::{PlayerState, Queue, RepeatMode, Track};
-use crate::player::Player;
-use crate::spotify::{
+use undertone_core::error::{AppError, ErrorKind, Result};
+use undertone_core::model::{PlayerState, Queue, RepeatMode, Track};
+use undertone_core::player::Player;
+use undertone_core::spotify::{
     AlbumDetail, ArtistDetail, Card, Device, HomeFeed, Page, PlayRequest, PlaylistDetail, Profile,
     SearchResults, TrackRow,
 };
+use undertone_core::{App, SetupStatus};
 
 type Shared<'a> = State<'a, Arc<App>>;
 

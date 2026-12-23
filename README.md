@@ -19,4 +19,6 @@ The first launch compiles everything and takes longer. After that, interface cha
 
 To build an installer, run `npm run tauri build`.
 
+A native interface that uses much less memory is being built alongside. Run it with `cargo run -p undertone-native`.
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout, checks and pull requests.

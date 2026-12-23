@@ -1,0 +1,32 @@
+// Places the regions: tabs, library, content, side panel and player.
+import { Theme } from "theme.slint";
+import { Button, Label } from "controls.slint";
+import { Nav, Notice, Side } from "state.slint";
+import { Tabs } from "tabs.slint";
+import { Library } from "library.slint";
+import { Content } from "content.slint";
+import { SidePanel } from "side.slint";
+import { Player } from "player.slint";
+
+export component Shell inherits VerticalLayout {
+    Tabs { height: Theme.tabs-height; }
+    if Notice.error != "": Rectangle {
+        background: Theme.raised;
+        accessible-role: text;
+        accessible-label: "Error: " + Notice.error;
+        HorizontalLayout {
+            padding: Theme.gap;
+            padding-left: Theme.gap-large;
+            spacing: Theme.gap;
+            Label { text: Notice.error; color: Theme.danger; wrap: word-wrap; horizontal-stretch: 1; }
+            Button { text: "Dismiss"; label: "Dismiss error"; clicked => { Notice.error = ""; } }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 1;
+        Library { width: Theme.library-width; }
+        Content { horizontal-stretch: 1; }
+        if Nav.side != Side.closed: SidePanel { width: Theme.panel-width; }
+    }
+    Player { height: Theme.player-height; }
+}

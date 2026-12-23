@@ -1,0 +1,78 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Button, Cover, Label } from "controls.slint";
+import { KeyList, ListRow } from "list.slint";
+import { Nav, Setup, Songs, Tab } from "state.slint";
+
+export component SongList inherits VerticalLayout {
+    padding: Theme.gap-large;
+    spacing: Theme.gap;
+
+    HorizontalLayout {
+        spacing: Theme.gap;
+        Label { text: "Saved songs"; font-size: Theme.text-title; horizontal-stretch: 1; }
+        Label { text: Songs.summary; color: Theme.muted; horizontal-alignment: right; }
+    }
+    if !Setup.signed-in: VerticalLayout {
+        alignment: center;
+        spacing: Theme.gap;
+        Label {
+            text: Setup.known ? "Sign in to see your saved songs." : "Checking your sign-in...";
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Button { text: "Go to setup"; primary: true; clicked => { Nav.tab = Tab.setup; } }
+        }
+    }
+    if Setup.signed-in: keys := KeyList {
+        vertical-stretch: 1;
+        label: "Saved songs";
+        count: Songs.rows.length;
+        selected <=> Songs.selected;
+        activate(index) => { Songs.activate(index); }
+        near-end => { Songs.need-more(); }
+        scroll <=> list.content-y;
+        view-height: list.visible-height;
+
+        list := ListView {
+        for row[i] in Songs.rows: ListRow {
+            index: i;
+            label: row.title + " by " + row.artist + ", " + row.length + (row.current ? ", now playing" : "") + (row.playable ? "" : ", not available");
+            selected: keys.selected == i;
+            chosen => { keys.selected = i; keys.take-focus(); }
+            activated => { keys.selected = i; Songs.activate(i); }
+
+            HorizontalLayout {
+                padding-left: Theme.gap;
+                padding-right: Theme.gap-large;
+                spacing: Theme.gap-large;
+                opacity: row.playable ? 1 : 0.5;
+                VerticalLayout {
+                    alignment: center;
+                    Cover { side: Theme.cover-small; source: row.cover; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 3;
+                    preferred-width: 0px;
+                    Label { text: row.title; color: row.current ? Theme.accent : Theme.text; }
+                    Label { text: row.artist; color: Theme.muted; font-size: Theme.text-small; }
+                }
+                if root.width > 600px: Label {
+                    horizontal-stretch: 2;
+                    preferred-width: 0px;
+                    text: row.album;
+                    color: Theme.muted;
+                }
+                Label { width: 48px; text: row.length; color: Theme.muted; horizontal-alignment: right; }
+            }
+        }
+        }
+    }
+    if Songs.loading: Label { text: "Loading..."; color: Theme.muted; }
+    if Songs.failed: HorizontalLayout {
+        alignment: start;
+        Button { text: "Try loading songs again"; clicked => { Songs.retry(); } }
+    }
+}

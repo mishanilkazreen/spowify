@@ -1,0 +1,59 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Button, Cover, Label } from "controls.slint";
+import { KeyList, ListRow } from "list.slint";
+import { Playlists } from "state.slint";
+
+export component Library inherits Rectangle {
+    background: Theme.surface;
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding-left: Theme.gap-large;
+            Label { height: 36px; text: "Playlists"; color: Theme.muted; }
+        }
+        keys := KeyList {
+            vertical-stretch: 1;
+            label: "Playlists";
+            count: Playlists.rows.length;
+            selected <=> Playlists.selected;
+            activate(index) => { Playlists.activate(index); }
+            near-end => { Playlists.need-more(); }
+            scroll <=> list.content-y;
+            view-height: list.visible-height;
+
+            list := ListView {
+            for row[i] in Playlists.rows: ListRow {
+                index: i;
+                label: row.name + ", " + row.detail;
+                selected: keys.selected == i;
+                chosen => { keys.selected = i; keys.take-focus(); }
+                activated => { keys.selected = i; Playlists.activate(i); }
+
+                HorizontalLayout {
+                    padding-left: Theme.gap;
+                    padding-right: Theme.gap;
+                    spacing: Theme.gap;
+                    VerticalLayout {
+                        alignment: center;
+                        Cover { side: Theme.cover-small; source: row.cover; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Label { text: row.name; }
+                        Label { text: row.detail; color: Theme.muted; font-size: Theme.text-small; }
+                    }
+                }
+            }
+            }
+        }
+        if Playlists.loading: HorizontalLayout {
+            padding-left: Theme.gap-large;
+            Label { height: 28px; text: "Loading..."; color: Theme.muted; }
+        }
+        if Playlists.failed: HorizontalLayout {
+            padding: Theme.gap;
+            Button { text: "Retry playlists"; clicked => { Playlists.retry(); } }
+        }
+    }
+}
