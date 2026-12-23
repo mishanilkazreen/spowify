@@ -6,15 +6,15 @@ export global Theme {
     in property <int> mode: 0;
     out property <bool> dark: mode == 2 || (mode == 0 && Palette.color-scheme == ColorScheme.dark);
 
-    out property <color> background: dark ? #161616 : #fafafa;
-    out property <color> surface: dark ? #1f1f1f : #f0f0f0;
-    out property <color> raised: dark ? #2b2b2b : #e4e4e4;
-    out property <color> selected: dark ? #353028 : #f3e3cf;
-    out property <color> text: dark ? #ececec : #1b1b1b;
-    out property <color> muted: dark ? #a6a6a6 : #555555;
-    out property <color> border: dark ? #3a3a3a : #cfcfcf;
-    out property <color> accent: dark ? #f2a65a : #9a5200;
-    out property <color> on-accent: dark ? #161616 : #ffffff;
+    out property <color> background: dark ? #111316 : #fafbfc;
+    out property <color> surface: dark ? #191c21 : #f0f2f5;
+    out property <color> raised: dark ? #23272e : #e4e7ec;
+    out property <color> selected: dark ? #2b3038 : #dbe0e7;
+    out property <color> text: dark ? #f1f3f5 : #1a1d21;
+    out property <color> muted: dark ? #a9b1bb : #565f6a;
+    out property <color> border: dark ? #343a43 : #cfd5dc;
+    out property <color> accent: dark ? #28c760 : #0f662e;
+    out property <color> on-accent: dark ? #05200f : #ffffff;
     out property <color> danger: dark ? #ff9b8f : #a3180a;
 
     out property <length> gap-small: 4px;
