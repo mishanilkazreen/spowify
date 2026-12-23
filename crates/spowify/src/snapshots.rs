@@ -496,3 +496,34 @@ fn nothing_is_redrawn_once_the_ears_have_folded() {
     assert!(!redraws_after(100));
     assert!(!redraws_after(5_000));
 }
+
+#[test]
+#[ignore = "measures how long resizing takes"]
+fn time_resizing() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let platform = Headless {
+        screen: Rc::clone(&screen),
+        clock: Clock::Real(Instant::now()),
+    };
+    slint::platform::set_platform(Box::new(platform)).expect("platform");
+    let mut scene = Scene::new(Scenario::Ready);
+    screen.set_size(slint::PhysicalSize::new(1440, 900));
+    scene.window.show().expect("shown");
+    scene.start();
+    scene.settle();
+    for page in [Page::Home, Page::Songs] {
+        if page == Page::Songs {
+            scene.open_item(&playlist(0));
+        }
+        let mut times = Vec::new();
+        for step in 0..40 {
+            let started = Instant::now();
+            screen.set_size(slint::PhysicalSize::new(1440 - step * 8, 900 - step * 4));
+            slint::platform::update_timers_and_animations();
+            scene.draw();
+            times.push(started.elapsed());
+        }
+        times.sort();
+        println!("{page:?}: median {:?}, slowest {:?}", times[20], times[39]);
+    }
+}

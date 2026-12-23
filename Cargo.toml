@@ -9,6 +9,10 @@ tokio = { version = "1.55.0", features = ["rt", "macros", "sync", "time", "proce
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
+# Without this, drawing is about ten times slower in development builds.
+[profile.dev.package."*"]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = true
