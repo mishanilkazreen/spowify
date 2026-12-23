@@ -1,7 +1,7 @@
 // Basic controls. All of them support the keyboard and screen readers.
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { NameLink, Nav, Saved, Saving } from "state.slint";
+import { CardRow, Gliding, NameLink, Nav, Playback, Saved, Saving } from "state.slint";
 
 export component Label inherits Text {
     color: Theme.text;
@@ -59,34 +59,35 @@ export component Press inherits Rectangle {
     accessible-checked: checked;
     accessible-action-default => { if (enabled) { clicked(); } }
 
+    // Holds the content, so that it stays hovered while the pointer is on a button inside.
     touch := TouchArea {
         enabled: root.enabled;
         clicked => { scope.focus(); root.clicked(); }
         pointer-event(event) => {
             if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) { root.menu-asked(); }
         }
-    }
-    scope := FocusScope {
-        enabled: root.enabled;
-        focus-on-click: false;
-        focus-gained(reason) => {
-            root.ring = reason != FocusReason.programmatic && reason != FocusReason.pointer-click;
-            if (reason == FocusReason.tab-navigation) { root.tabbed-to(); }
-        }
-        focus-lost => { root.ring = false; }
-        key-pressed(event) => {
-            if (event.text == Key.Return || event.text == " ") {
-                root.ring = true;
-                root.clicked();
-                return accept;
+        scope := FocusScope {
+            enabled: root.enabled;
+            focus-on-click: false;
+            focus-gained(reason) => {
+                root.ring = reason != FocusReason.programmatic && reason != FocusReason.pointer-click;
+                if (reason == FocusReason.tab-navigation) { root.tabbed-to(); }
             }
-            if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) {
-                root.menu-asked();
-                return accept;
+            focus-lost => { root.ring = false; }
+            key-pressed(event) => {
+                if (event.text == Key.Return || event.text == " ") {
+                    root.ring = true;
+                    root.clicked();
+                    return accept;
+                }
+                if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) {
+                    root.menu-asked();
+                    return accept;
+                }
+                reject
             }
-            reject
+            @children
         }
-        @children
     }
     if root.ring: Rectangle {
         border-width: 2px;
@@ -188,6 +189,8 @@ export component ArtistLinks inherits Rectangle {
     // The name with keyboard focus, or -1, and where it starts.
     out property <int> focused: -1;
     out property <length> focused-x;
+    // Where each name starts.
+    out property <[length]> starts: Gliding.places(artists.length);
     min-width: 0px;
     preferred-width: names.preferred-width;
     preferred-height: names.preferred-height;
@@ -202,6 +205,9 @@ export component ArtistLinks inherits Rectangle {
         spacing: 3px;
         for artist[i] in artists: PageLink {
             property <bool> last: i == artists.length - 1;
+            property <length> start: self.x;
+            changed start => { root.starts[i] = start; }
+            init => { root.starts[i] = start; }
             changed has-focus => {
                 if (self.has-focus) {
                     root.focused-x = self.x;
@@ -274,6 +280,42 @@ export component PlayButton inherits Press {
     }
 }
 
+// Plays a playlist, album or artist from its card. Only create it while the pointer or the focus is
+// on the card or `held` is true.
+export component CardPlay inherits PlayButton {
+    in property <CardRow> card;
+    // True after the user moved to the button with the keyboard, so that it stays.
+    in-out property <bool> held;
+    property <bool> focused: self.has-focus;
+    changed focused => { if (!focused) { held = false; } }
+    tabbed-to => { held = true; }
+    size: Theme.play-small;
+    playing: card.playing && Playback.playing;
+    label: (self.playing ? "Pause " : "Play ") + card.name;
+    clicked => { Nav.play-item(card.uri); }
+}
+
+// Replaces a song's number or length while the pointer is on its row. Only create it then.
+export component SongPlay inherits Press {
+    in property <string> title;
+    in property <bool> current;
+    // Called to play the song. The playing song pauses and resumes by itself.
+    callback play();
+    property <bool> playing: current && Playback.playing;
+    label: (playing ? "Pause " : "Play ") + title;
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: root.hovered ? Theme.text.with-alpha(12%) : transparent;
+    clicked => { if (current) { Playback.toggle(); } else { root.play(); } }
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.playing ? Icons.pause : Icons.play;
+        size: 14px;
+    }
+}
+
 export component Slider inherits Rectangle {
     in property <float> value;
     in property <float> maximum: 100;
@@ -285,6 +327,8 @@ export component Slider inherits Rectangle {
     callback released(float);
 
     property <float> dragged;
+    // True if the focus came from the keyboard. A click shouldn't leave the handle showing.
+    property <bool> ring;
     // Shows the dragged value while dragging, so that player updates don't move the handle.
     property <float> shown: touch.pressed ? dragged : value;
     property <float> fraction: maximum > 0 ? clamp(shown / maximum, 0, 1) : 0;
@@ -319,17 +363,17 @@ export component Slider inherits Rectangle {
             x: 0px;
             width: parent.width * root.fraction;
             border-radius: 2px;
-            background: Theme.accent;
+            background: Theme.text;
         }
     }
-    if touch.has-hover || touch.pressed || scope.has-focus: Rectangle {
+    if touch.has-hover || touch.pressed || root.ring: handle := Rectangle {
         width: 12px;
         height: 12px;
         x: (root.width - 12px) * root.fraction;
         y: (root.height - self.height) / 2;
         border-radius: 6px;
         background: Theme.text;
-        border-width: scope.has-focus ? 2px : 0px;
+        border-width: root.ring ? 2px : 0px;
         border-color: Theme.highlight;
     }
     touch := TouchArea {
@@ -350,15 +394,21 @@ export component Slider inherits Rectangle {
     scope := FocusScope {
         width: 0px;
         enabled: root.enabled;
+        focus-gained(reason) => {
+            root.ring = reason != FocusReason.programmatic && reason != FocusReason.pointer-click;
+        }
+        focus-lost => { root.ring = false; }
         key-pressed(event) => {
             if (event.modifiers.alt) {
                 return reject;
             }
             if (event.text == Key.LeftArrow || event.text == Key.DownArrow) {
+                root.ring = true;
                 root.move-by(-root.step);
                 return accept;
             }
             if (event.text == Key.RightArrow || event.text == Key.UpArrow) {
+                root.ring = true;
                 root.move-by(root.step);
                 return accept;
             }

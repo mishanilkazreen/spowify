@@ -26,7 +26,6 @@ pub fn hours_and_minutes(ms: u64) -> String {
     }
 }
 
-/// Formats a number of songs.
 /// Formats the number of albums and singles an artist has.
 pub fn releases(count: u32) -> String {
     match count {
@@ -35,6 +34,7 @@ pub fn releases(count: u32) -> String {
     }
 }
 
+/// Formats a number of songs.
 pub fn songs(count: u32) -> String {
     if count == 1 {
         return "1 song".into();
@@ -64,6 +64,13 @@ pub fn ago<Tz: TimeZone>(played_at: &str, now: &DateTime<Tz>) -> Option<String> 
         (1, _) => "Yesterday".into(),
         _ => format!("{days} days"),
     })
+}
+
+/// Formats how long ago a song was played, as part of a sentence.
+pub fn last_played<Tz: TimeZone>(played_at: &str, now: &DateTime<Tz>) -> Option<String> {
+    let time = ago(played_at, now)?;
+    let is_number = time.starts_with(|first: char| first.is_ascii_digit());
+    Some(if is_number { time + " ago" } else { time })
 }
 
 /// Calculates when each upcoming song starts, in unix ms. Returns `None` if nothing is playing or

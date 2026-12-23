@@ -141,6 +141,7 @@ mod tests {
             name: name.into(),
             subtitle: String::new(),
             image_url: None,
+            image_sizes: Vec::new(),
             editable: owned,
             owned,
             song_count: None,

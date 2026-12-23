@@ -1,0 +1,116 @@
+// The artists of the playing song, which move slowly if they don't fit.
+import { Theme } from "theme.slint";
+import { ArtistLinks } from "controls.slint";
+import { Frame, Gliding, Playback } from "state.slint";
+
+// Tells whether the system asks for less motion. Slint only skips animations then, so this checks
+// whether one is skipped.
+component MotionCheck inherits Rectangle {
+    property <bool> flip;
+    property <float> value: flip ? 1 : 0;
+    animate value { duration: 1ms; }
+    width: 0px;
+    height: 0px;
+    public function is-reduced() -> bool {
+        // Reading the value first gives the animation something to start from.
+        let before = value;
+        flip = !flip;
+        value != before && value == (flip ? 1 : 0)
+    }
+}
+
+// Moves to the last names, back to the first, and rests at both ends. Whenever it stops, a name
+// starts exactly at the left edge.
+export component ScrollingArtists inherits Rectangle {
+    in property <color> tone: Theme.muted;
+    in property <length> font-size: Theme.text-small;
+    // True if another line of names is visible, so that they take turns.
+    in property <bool> shared;
+
+    property <bool> overflows: names.width > self.width;
+    property <length> end: Gliding.last-stop(names.starts, names.width, self.width);
+    property <length> scrolled;
+    property <duration> travel;
+    animate scrolled { duration: root.travel; easing: root.settling ? ease-out : linear; }
+    // True for the short move to the nearest name.
+    property <bool> settling;
+    property <bool> away;
+    // True while this line has the turn.
+    property <bool> has-turn;
+    // Set when the system asks for less motion. Checked again when the window becomes active.
+    property <bool> still;
+    property <bool> active: Frame.active;
+    changed active => { still = false; }
+    property <bool> watched: area.has-hover || names.focused >= 0;
+    property <bool> moves: overflows && active && Playback.playing && !still && !watched;
+    changed moves => {
+        if (!moves) { stop(); }
+    }
+    changed watched => {
+        if (!moves) { stop(); }
+    }
+    property <string> all: Playback.artist;
+    changed all => { stop(); }
+
+    function give-turn() {
+        if (has-turn) {
+            has-turn = false;
+            Gliding.busy = false;
+        }
+    }
+    function stop() {
+        give-turn();
+        settling = true;
+        travel = 350ms;
+        away = false;
+        scrolled = names.focused >= 0 ? min(end, names.focused-x) : area.has-hover ? min(end, Gliding.nearest(names.starts, scrolled)) : 0px;
+    }
+    function glide(to: length) {
+        settling = false;
+        // 30 pixels per second.
+        travel = abs((to - scrolled) / 30px) * 1s;
+        scrolled = to;
+    }
+    function next() {
+        if (motion.is-reduced()) {
+            still = true;
+        } else if (away) {
+            away = false;
+            glide(0px);
+        } else if (has-turn) {
+            give-turn();
+            travel = 0ms;
+        } else if (!shared || !Gliding.busy) {
+            has-turn = true;
+            Gliding.busy = true;
+            away = true;
+            glide(end);
+        }
+    }
+
+    min-width: 0px;
+    preferred-width: names.width;
+    height: names.preferred-height;
+    horizontal-stretch: 0;
+    clip: true;
+    accessible-role: groupbox;
+    accessible-label: Playback.artist;
+
+    motion := MotionCheck { }
+    area := TouchArea {
+        x: -root.scrolled;
+        width: names.width;
+        names := ArtistLinks {
+            width: ceil(self.preferred-width / 1px) * 1px;
+            artists: Playback.artists;
+            tone: root.tone;
+            font-size: root.font-size;
+        }
+    }
+    Timer {
+        // Rests for 2 seconds after each move.
+        interval: root.travel + 2s;
+        running: root.moves;
+        triggered => { root.next(); }
+    }
+}

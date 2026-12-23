@@ -9,7 +9,7 @@ use spowify_core::error::Result;
 use spowify_core::model::Track;
 use spowify_core::spotify::{Card, SearchResults};
 
-use super::shared::{Shared, artists, shape_of};
+use super::shared::{Shared, Sizes, artists};
 use super::{Place, Ui};
 use crate::controller::Request;
 use crate::covers::Shape;
@@ -306,24 +306,26 @@ impl Ui {
 
     pub(super) fn show_best(&self) {
         let best = self.search.best.borrow();
-        let (name, detail, url, shape) = match &*best {
+        let side = |sizes: &Sizes| sizes.portrait;
+        let (name, detail, cover) = match &*best {
             Some(Best::Song(track)) => (
                 track.name.as_str(),
                 format!("Song \u{b7} {}", artists(track)),
-                track.image_url.as_deref(),
-                Shape::Whole,
+                self.shared
+                    .art(
+                        track.image_url.as_deref(),
+                        &track.image_sizes,
+                        side,
+                        Shape::Whole,
+                    )
+                    .image,
             ),
             Some(Best::Card(card)) => (
                 card.name.as_str(),
                 self.shared.card_detail(card),
-                card.image_url.as_deref(),
-                shape_of(card.kind),
+                self.shared.card_art(card, side).image,
             ),
-            None => ("", String::new(), None, Shape::Whole),
-        };
-        let cover = match url {
-            Some(_) => self.shared.art(url, |sizes| sizes.portrait, shape).image,
-            None => Image::default(),
+            None => ("", String::new(), Image::default()),
         };
         self.with_window(|window| {
             let search = window.global::<Search>();

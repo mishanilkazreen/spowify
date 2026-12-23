@@ -9,10 +9,11 @@ use tokio::sync::{Mutex, Notify, watch};
 
 use crate::dev_env::DevEnv;
 use crate::error::{AppError, ErrorKind, Result};
+use crate::lyrics::Lrclib;
 use crate::model::SoloistStatus;
 use crate::paths::Paths;
 use crate::player::{self, Player, Soloist};
-use crate::settings::{self, Settings};
+use crate::settings::{self, Preferences, Settings};
 use crate::spotify::{PlayRequest, SpotifyClient};
 
 const PLAYER_CACHE_MB: u32 = 1024;
@@ -30,6 +31,8 @@ pub struct SetupStatus {
 pub struct App {
     pub spotify: SpotifyClient,
     pub player: Soloist,
+    /// Only ask it for lyrics while the user has them turned on.
+    pub lyrics: Lrclib,
     settings: Mutex<Settings>,
     settings_path: PathBuf,
     setup_changed: Notify,
@@ -156,6 +159,7 @@ impl App {
         let app = Arc::new(Self {
             spotify,
             player,
+            lyrics: Lrclib::new()?,
             settings: Mutex::new(settings),
             settings_path,
             setup_changed: Notify::new(),
@@ -191,6 +195,21 @@ impl App {
 
     pub fn setup_changed(&self) {
         self.setup_changed.notify_one();
+    }
+
+    pub async fn preferences(&self) -> Preferences {
+        self.settings.lock().await.preferences
+    }
+
+    pub async fn save_preferences(&self, preferences: Preferences) -> Result<()> {
+        let mut settings = self.settings.lock().await;
+        let changed = Settings {
+            preferences,
+            ..settings.clone()
+        };
+        changed.save(&self.settings_path)?;
+        *settings = changed;
+        Ok(())
     }
 
     pub async fn save_client_id(&self, client_id: &str) -> Result<()> {

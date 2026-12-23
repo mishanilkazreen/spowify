@@ -1,80 +1,12 @@
 // The player bar at the bottom.
-import { ListView } from "std-widgets.slint";
+import { ListView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { ArtistLinks, Cover, Detail, ExplicitMark, IconButton, Label, Line, PageLink, PlayButton, Press, Slider } from "controls.slint";
+import { Cover, Detail, ExplicitMark, IconButton, Label, Line, PageLink, PlayButton, Press, Slider } from "controls.slint";
+import { ScrollingArtists } from "names.slint";
 import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
 import { SaveButton } from "saving.slint";
-import { Devices, Frame, Nav, Playback, Repeat, Side } from "state.slint";
-
-// Tells whether the system asks for less motion. Slint only skips animations then, so this checks
-// whether one is skipped.
-component MotionCheck inherits Rectangle {
-    property <bool> flip;
-    property <float> value: flip ? 1 : 0;
-    animate value { duration: 1ms; }
-    width: 0px;
-    height: 0px;
-    public function is-reduced() -> bool {
-        // Reading the value first gives the animation something to start from.
-        let before = value;
-        flip = !flip;
-        value != before && value == (flip ? 1 : 0)
-    }
-}
-
-// The artists of the playing song. If the names don't fit, they scroll one character at a time.
-component ScrollingArtists inherits Rectangle {
-    property <int> step;
-    property <length> overflow: max(0px, names.width - self.width);
-    property <length> scrolled: step == 0 ? 0px : min(overflow, passed.preferred-width);
-    property <bool> at-end: scrolled >= overflow;
-    // Set when the system asks for less motion. Checked again when the window becomes active.
-    property <bool> still;
-    property <bool> active: Frame.active;
-    changed active => { still = false; }
-    property <string> all: Playback.artist;
-    changed all => { step = 0; }
-
-    min-width: 0px;
-    preferred-width: min(names.width, Theme.artists-width);
-    max-width: Theme.artists-width;
-    height: names.preferred-height;
-    horizontal-stretch: 0;
-    clip: true;
-    accessible-role: groupbox;
-    accessible-label: Playback.artist;
-
-    motion := MotionCheck { }
-    // Measures the letters that have scrolled past.
-    passed := Text {
-        visible: false;
-        text: Playback.first-letters(root.all, root.step);
-        font-size: Theme.text-small;
-        accessible-role: none;
-    }
-    area := TouchArea {
-        x: names.focused >= 0 ? -min(root.overflow, names.focused-x) : -root.scrolled;
-        width: names.width;
-        names := ArtistLinks {
-            width: ceil(self.preferred-width / 1px) * 1px;
-            artists: Playback.artists;
-        }
-    }
-    Timer {
-        // Waits at both ends.
-        interval: root.step == 0 || root.at-end ? 2s : 250ms;
-        running: root.overflow > 0px && root.active && !root.still && !area.has-hover && names.focused < 0;
-        triggered => {
-            if (motion.is-reduced()) {
-                root.still = true;
-                root.step = 0;
-            } else {
-                root.step = root.at-end ? 0 : root.step + 1;
-            }
-        }
-    }
-}
+import { Devices, Nav, Playback, Repeat, Side } from "state.slint";
 
 component Song inherits HorizontalLayout {
     spacing: Theme.gap-medium;
@@ -107,7 +39,7 @@ component Song inherits HorizontalLayout {
             spacing: 6px;
             cross-axis-alignment: center;
             if Playback.explicit: ExplicitMark { }
-            ScrollingArtists { }
+            ScrollingArtists { max-width: Theme.artists-width; shared: Nav.side == Side.now-playing; }
         }
     }
     if Playback.has-track: SaveButton { uri: Playback.uri; title: Playback.title; saved: Playback.saved; }

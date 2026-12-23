@@ -1,0 +1,126 @@
+// Scrolling areas for pages and lists. The bar only shows while the area scrolls.
+import { Theme } from "theme.slint";
+
+component Thumb inherits Rectangle {
+    in property <length> content;
+    in property <length> view;
+    // The scroll position, which is negative like in a `Flickable`.
+    in-out property <length> value;
+    callback moved();
+    property <length> hidden-height: max(0px, content - view);
+    property <length> room: self.height - 2 * Theme.gap-small;
+    property <length> thumb-height: content > 0px ? clamp(room * (view / content), 32px, max(32px, room)) : 0px;
+    property <length> thumb-y: Theme.gap-small + (hidden-height > 0px ? (room - thumb-height) * (-value / hidden-height) : 0px);
+    // True while the area scrolls and shortly after.
+    property <bool> recent;
+    // The point inside the thumb where the pointer took hold of it.
+    property <length> grip;
+    property <bool> held;
+
+    public function wake() {
+        if (hidden-height > 0px) {
+            recent = true;
+            // Starts the countdown again.
+            rest.restart();
+        }
+    }
+    function move-to(to: length) {
+        value = -clamp(to, 0px, hidden-height);
+        moved();
+    }
+
+    width: 14px;
+    visible: thumb.opacity > 0 && hidden-height > 0px;
+
+    rest := Timer {
+        interval: 1s;
+        running: root.recent && !area.has-hover && !root.held;
+        triggered => { root.recent = false; }
+    }
+    thumb := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.thumb-y;
+        width: 8px;
+        height: root.thumb-height;
+        border-radius: 4px;
+        background: Theme.muted;
+        opacity: root.recent ? (root.held ? 0.9 : 0.6) : 0;
+        animate opacity { duration: root.recent ? 80ms : 300ms; }
+    }
+    area := TouchArea {
+        pointer-event(event) => {
+            if (event.button != PointerEventButton.left) {
+                return;
+            }
+            if (event.kind == PointerEventKind.down) {
+                root.grip = self.mouse-y - root.thumb-y;
+                root.held = root.grip >= 0px && root.grip <= root.thumb-height;
+            } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                root.held = false;
+            }
+        }
+        moved => {
+            if (root.held && root.room > root.thumb-height) {
+                root.move-to((self.mouse-y - root.grip - Theme.gap-small) / (root.room - root.thumb-height) * root.hidden-height);
+            }
+        }
+        scroll-event(event) => {
+            if (event.delta-y == 0) {
+                return reject;
+            }
+            root.move-to(-root.value - event.delta-y);
+            accept
+        }
+    }
+}
+
+export component ScrollView {
+    // True while the page scrolls by itself, which doesn't show the bar.
+    in property <bool> quiet;
+    // Room below the bar, for something that covers the end of the area.
+    in property <length> bar-end;
+    out property <length> visible-width <=> area.width;
+    out property <length> visible-height <=> area.height;
+    in-out property <length> content-width <=> area.content-width;
+    in-out property <length> content-height <=> area.content-height;
+    in-out property <length> content-x <=> area.content-x;
+    in-out property <length> content-y <=> area.content-y;
+    // Called when the user scrolls, but not when `content-y` is set.
+    callback user-scrolled();
+
+    min-width: 50px;
+    min-height: 50px;
+    preferred-width: 100%;
+    preferred-height: 100%;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+
+    area := Flickable {
+        width: 100%;
+        height: 100%;
+        // Dragging with the mouse is for songs. Touch screens can still pan.
+        mouse-drag-pan-enabled: false;
+        flicked => { root.user-scrolled(); }
+        @children
+    }
+    bar := Thumb {
+        x: parent.width - self.width;
+        y: 0px;
+        height: parent.height - root.bar-end;
+        content: area.content-height;
+        view: area.height;
+        value <=> area.content-y;
+        moved => { root.user-scrolled(); }
+        property <length> position: self.value;
+        changed position => {
+            if (!root.quiet) { self.wake(); }
+        }
+    }
+}
+
+// The compiler only creates the visible rows of a `for` inside a component with this name.
+export component ListView inherits ScrollView {
+    accessible-role: list;
+    accessible-orientation: Orientation.vertical;
+    @children
+}

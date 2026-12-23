@@ -23,6 +23,7 @@ impl<T> Default for Paging<T> {
 pub(super) struct Image {
     pub url: Option<String>,
     pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 #[derive(Deserialize)]

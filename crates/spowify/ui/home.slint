@@ -1,6 +1,6 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
-import { Button, Cover, Detail, Label, PlayButton, Press, TextButton } from "controls.slint";
+import { Button, CardPlay, Cover, Detail, Label, PlayButton, Press, TextButton } from "controls.slint";
 import { CardShelf } from "cards.slint";
 import { SongGrid } from "song_row.slint";
 import { CardRow, Home, Nav, Page, Playlists, Setup, Side } from "state.slint";
@@ -34,6 +34,7 @@ component CarryOn inherits Rectangle {
 }
 
 component Tile inherits Press {
+    property <bool> play-held;
     in property <CardRow> card;
     label: "Open " + card.name;
     height: 60px;
@@ -46,6 +47,7 @@ component Tile inherits Press {
         cross-axis-alignment: center;
         Cover { side: Theme.cover-tile; source: card.cover; }
         Label { text: card.name; font-weight: Theme.strong; horizontal-stretch: 1; color: card.playing ? Theme.accent-text : Theme.text; }
+        if root.hovered || root.has-focus || root.play-held: CardPlay { card: root.card; held <=> root.play-held; }
     }
 }
 
@@ -88,7 +90,6 @@ export component HomePage inherits Rectangle {
         }
     }
     if Setup.signed-in: scroll := ScrollView {
-        horizontal-scrollbar-policy: always-off;
         content-width: self.visible-width;
         content-height: page.preferred-height;
         page := VerticalLayout {

@@ -34,7 +34,7 @@ export component KeyList inherits Rectangle {
         scope.focus();
     }
     function check-end() {
-        if (count > 0 && -scroll + view-height > head + (count - 10) * row-height) {
+        if (count > 0 && -scroll + view-height > head + (count - 30) * row-height) {
             near-end();
         }
     }
@@ -110,7 +110,7 @@ export component ListRow inherits Rectangle {
         touch := TouchArea {
             clicked => { root.chosen(); }
             double-clicked => { root.activated(); }
+            @children
         }
-        @children
     }
 }

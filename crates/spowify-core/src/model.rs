@@ -23,6 +23,17 @@ pub struct Track {
     pub artists: Vec<NamedRef>,
     pub album: Option<NamedRef>,
     pub image_url: Option<String>,
+    /// Every size of the cover, if known. Only the native interface uses this.
+    #[serde(skip)]
+    pub image_sizes: Vec<ImageSize>,
+}
+
+/// One of the sizes Spotify offers a picture in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageSize {
+    pub url: String,
+    /// The shorter side in pixels.
+    pub side: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

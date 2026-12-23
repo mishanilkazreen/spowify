@@ -12,6 +12,17 @@ use crate::error::{AppError, ErrorKind, Result};
 pub struct Settings {
     pub client_id: Option<String>,
     pub device_name: Option<String>,
+    pub preferences: Preferences,
+}
+
+/// What the user chose in the interface.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Preferences {
+    /// The widths of the columns. `None` lets them follow the window.
+    pub library_width: Option<f32>,
+    pub panel_width: Option<f32>,
+    pub show_lyrics: bool,
 }
 
 impl Settings {
@@ -69,9 +80,20 @@ mod tests {
         let settings = Settings {
             client_id: Some("abc".into()),
             device_name: Some(new_device_name()),
+            preferences: Preferences {
+                library_width: Some(300.5),
+                panel_width: None,
+                show_lyrics: true,
+            },
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
+
+        // Settings from before a field was added.
+        std::fs::write(&path, r#"{"clientId": "abc"}"#).unwrap();
+        let older = Settings::load(&path);
+        assert_eq!(older.client_id.as_deref(), Some("abc"));
+        assert_eq!(older.preferences, Preferences::default());
 
         std::fs::write(&path, "{").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());

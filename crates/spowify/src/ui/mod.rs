@@ -4,8 +4,10 @@
 mod artist;
 mod burrow;
 mod dialogs;
+mod gliding;
 mod home;
 mod library;
+mod lyrics;
 mod now;
 mod player;
 mod saving;
@@ -18,10 +20,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
-use spowify_core::SetupStatus;
 use spowify_core::error::Result;
 use spowify_core::model::{PlayerState, SoloistStatus, Track};
 use spowify_core::spotify::{Card, Device, Profile};
+use spowify_core::{Preferences, SetupStatus};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::backend::Command;
@@ -33,14 +35,15 @@ use crate::frame;
 use crate::history::History;
 use crate::links;
 use crate::{
-    AppWindow, CoverSizes, Ears, Library, MessageRow, Nav, Notice, Page, Saving, Search, Setup,
-    SoloistStage, Theme,
+    AppWindow, ColumnWidths, CoverSizes, Ears, Library, Lyrics, MessageRow, Nav, Notice, Page,
+    Saving, Search, Setup, SoloistStage, Theme,
 };
 use artist::ArtistState;
 use burrow::BurrowState;
 use dialogs::DialogState;
 use home::HomeState;
 use library::LibraryState;
+use lyrics::LyricsState;
 use now::NowState;
 use player::QueueState;
 use saving::SavingState;
@@ -103,6 +106,8 @@ pub struct Ui {
     signed_in: Cell<Option<bool>>,
     sign_ins_waiting: Cell<u32>,
     stage: Cell<SoloistStage>,
+    preferences: Cell<Preferences>,
+    lyrics: LyricsState,
 }
 
 impl Ui {
@@ -134,6 +139,8 @@ impl Ui {
             signed_in: Cell::new(None),
             sign_ins_waiting: Cell::new(0),
             stage: Cell::new(SoloistStage::Checking),
+            preferences: Cell::default(),
+            lyrics: LyricsState::default(),
         });
         ui.connect(window);
         ui
@@ -154,6 +161,7 @@ impl Ui {
             Page::Songs | Page::Artist | Page::Search => {}
         }));
         nav.on_open_item(self.on_value(|ui, uri: SharedString| ui.open_item(&uri)));
+        nav.on_play_item(self.on_value(|ui, uri: SharedString| ui.play_item(&uri)));
 
         let setup = window.global::<Setup>();
         setup.on_save_client_id(self.on_value(|ui, id: SharedString| {
@@ -182,6 +190,10 @@ impl Ui {
             ui.with_window(|window| window.global::<Notice>().set_unread(0));
         }));
 
+        window
+            .global::<ColumnWidths>()
+            .on_save(self.on(|ui| ui.save_column_widths()));
+
         let ui = Rc::downgrade(self);
         window.global::<CoverSizes>().on_changed_size(move || {
             let Some(strong) = ui.upgrade() else { return };
@@ -206,6 +218,7 @@ impl Ui {
         self.connect_search(window);
         self.connect_burrow(window);
         self.connect_now(window);
+        self.connect_lyrics(window);
         frame::connect(window);
         window
             .global::<Ears>()
@@ -214,6 +227,41 @@ impl Ui {
         self.connect_saving(window);
         self.connect_dialogs(window);
         self.connect_player(window);
+        gliding::connect(window);
+    }
+
+    pub fn apply_preferences(&self, preferences: Preferences) {
+        self.preferences.set(preferences);
+        self.with_window(|window| {
+            let widths = window.global::<ColumnWidths>();
+            widths.set_library(preferences.library_width.unwrap_or(0.0));
+            widths.set_panel(preferences.panel_width.unwrap_or(0.0));
+            window
+                .global::<Lyrics>()
+                .set_enabled(preferences.show_lyrics);
+        });
+    }
+
+    /// Saves preferences if they have changed.
+    fn change_preferences(&self, change: impl FnOnce(&mut Preferences)) {
+        let mut preferences = self.preferences.get();
+        change(&mut preferences);
+        if self.preferences.replace(preferences) != preferences {
+            self.apply_preferences(preferences);
+            self.run(Command::SavePreferences(preferences));
+        }
+    }
+
+    fn save_column_widths(&self) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let widths = window.global::<ColumnWidths>();
+        let chosen = |width: f32| (width > 0.0).then_some(width);
+        self.change_preferences(|preferences| {
+            preferences.library_width = chosen(widths.get_library());
+            preferences.panel_width = chosen(widths.get_panel());
+        });
     }
 
     fn on(self: &Rc<Self>, act: impl Fn(&Self) + 'static) -> impl Fn() + 'static {
@@ -463,7 +511,9 @@ impl Ui {
     fn show_profile_picture(&self) {
         let profile = self.profile.borrow();
         let url = profile.as_ref().and_then(|p| p.image_url.as_deref());
-        let art = self.shared.art(url, |sizes| sizes.profile, Shape::Square);
+        let art = self
+            .shared
+            .art(url, &[], |sizes| sizes.profile, Shape::Square);
         self.with_window(|window| {
             window.global::<crate::Profile>().set_picture(art.image);
         });
@@ -494,6 +544,7 @@ impl Ui {
             Event::Album { epoch, detail } => self.album_arrived(epoch, detail),
             Event::Artist { epoch, detail } => self.artist_arrived(epoch, detail),
             Event::NowArtist { id, detail } => self.now_artist_arrived(id, detail),
+            Event::Lyrics { uri, found } => self.lyrics_arrived(uri, found),
             Event::ArtistAlbums { epoch, page } => self.artist_albums_arrived(epoch, page),
             Event::Found { epoch, results } => self.search_arrived(epoch, results),
             Event::Saved { uri, saved } => self.saved_changed(uri, saved),
@@ -613,6 +664,7 @@ fn cover_sizes(window: &AppWindow) -> Sizes {
         card: following.get_card(),
         page: following.get_page(),
         panel: following.get_panel(),
+        about: following.get_panel() - 2.0 * theme.get_gap_medium(),
         profile: theme.get_control_height(),
     }
 }

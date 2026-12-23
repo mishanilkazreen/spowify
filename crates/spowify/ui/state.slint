@@ -80,6 +80,8 @@ export global Nav {
     callback open(Page);
     // Opens the page of a playlist, album or artist by its URI.
     callback open-item(string);
+    // Plays a playlist, album or artist by its URI, or pauses it if it is playing.
+    callback play-item(string);
 
     // Opens a panel, or closes it if it is already open.
     public function toggle-side(view: Side) {
@@ -93,6 +95,14 @@ export global CoverSizes {
     in-out property <length> page: 176px;
     in-out property <length> panel: 272px;
     callback changed-size();
+}
+
+// The widths the user gave the columns, or 0 to follow the window.
+export global ColumnWidths {
+    in-out property <length> library;
+    in-out property <length> panel;
+    // Called after a change, but not while dragging.
+    callback save();
 }
 
 export global Setup {
@@ -182,6 +192,8 @@ export enum Order { playlist, title, artist, album, added, length }
 
 // The open playlist, album or Liked songs.
 export global Songs {
+    // The first row on screen and the number of rows there. Called when they or the songs change.
+    callback scrolled(int, int);
     in property <string> uri;
     in property <string> title;
     in property <string> kind;
@@ -300,8 +312,6 @@ export global Playback {
     in property <string> duration-text: "0:00";
     in property <float> volume;
 
-    // Returns the first letters of a text.
-    pure callback first-letters(string, int) -> string;
     callback toggle();
     callback next();
     callback previous();
@@ -313,9 +323,52 @@ export global Playback {
     callback open-in-spotify();
 }
 
+export enum LyricsState {
+    // Nothing is playing.
+    hidden,
+    loading,
+    timed,
+    plain,
+    // The song is instrumental or its lyrics are unknown.
+    missing,
+    failed,
+}
+
+export global Lyrics {
+    // Whether the user turned lyrics on.
+    in property <bool> enabled;
+    // Whether the view that fills the window is open.
+    in-out property <bool> open;
+    in property <LyricsState> state;
+    // Shown in place of lyrics.
+    in property <string> note;
+    in property <[string]> lines;
+    // The line being sung, or -1 before the first one.
+    in property <int> current: -1;
+    // Called when lyrics appear on screen.
+    callback refresh();
+    callback retry();
+    callback enable(bool);
+    // Plays from the start of a line.
+    callback seek(int);
+}
+
+// Helps the lines of artist names that move because they don't fit.
+export global Gliding {
+    // True while one of the lines moves. Only one does at a time.
+    in-out property <bool> busy;
+    // Makes a list for the start of each name.
+    pure callback places(int) -> [length];
+    // Returns the start of the name that is nearest to a position.
+    pure callback nearest([length], length) -> length;
+    // Returns the start of the first name from which all others fit in the width, or the last name.
+    pure callback last-stop([length], length, length) -> length;
+}
+
 export global Queue {
     in property <[SongRow]> rows;
     in property <string> note;
+    callback play(int);
 }
 
 // An artist of the playing song.
@@ -326,11 +379,21 @@ export struct PersonRow {
 }
 
 // The cards below the song in the Now playing panel.
+// A fact about an artist, such as "12" and "Releases".
+export struct Stat {
+    value: string,
+    label: string,
+}
+
 export global NowCards {
     // The song's first artist.
     in property <NameLink> artist;
     in property <image> picture;
-    in property <string> summary;
+    // False once it is known that the artist has no picture.
+    in property <bool> has-picture;
+    // Only holds what is known for sure.
+    in property <[Stat]> stats;
+    in property <Saved> followed;
     in property <[PersonRow]> people;
     in property <[CardRow]> more;
     callback refresh();
@@ -379,6 +442,8 @@ export global Burrow {
     in property <bool> dragging;
     // True if the dragged song is already in the tray.
     in property <bool> duplicate;
+    // The dragged song, for the card that follows the pointer.
+    in property <SongRow> dragged;
 
     // Starts dragging a song, or stops if the URI is empty.
     callback drag(string);

@@ -8,8 +8,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use chrono::{SecondsFormat, TimeDelta, Utc};
 
 use image::{ImageFormat, Rgb, RgbImage};
-use spowify_core::SetupStatus;
 use spowify_core::error::{AppError, ErrorKind, Result};
+use spowify_core::lyrics::{Line, Lyrics, Song};
 use spowify_core::model::{
     NamedRef, PlaybackStatus, PlayerState, Queue, QueueEntry, QueueSource, SoloistStatus, Track,
 };
@@ -17,6 +17,7 @@ use spowify_core::spotify::{
     AlbumDetail, AlbumKind, ArtistDetail, Card, CardKind, Device, HeardTrack, Page, PlayRequest,
     PlaylistAbout, PlaylistDetail, Profile, SearchResults, TrackRow,
 };
+use spowify_core::{Preferences, SetupStatus};
 use tokio::sync::watch;
 
 use crate::backend::{Backend, Command};
@@ -75,6 +76,8 @@ pub enum Scenario {
     Setup,
     /// Signed in, but the first request for playlists fails.
     Error,
+    /// Signed in, but no playlist has a picture.
+    NoPictures,
 }
 
 pub fn track_row(position: u32) -> TrackRow {
@@ -95,7 +98,8 @@ pub fn track_row(position: u32) -> TrackRow {
             playable: n % 17 != 13,
             artists,
             album: Some(named(&album)),
-            image_url: Some(format!("https://covers.invalid/{}", n % 40)),
+            image_url: Some(format!("https://covers.invalid/{}", 1_000 + n)),
+            image_sizes: Vec::new(),
         },
         added_at: None,
         position,
@@ -126,6 +130,7 @@ pub fn playlist(n: u32) -> Card {
         },
         subtitle: owner(n).into(),
         image_url: Some(format!("https://covers.invalid/{}", 40 + n)),
+        image_sizes: Vec::new(),
         editable: n % 3 != 2,
         owned: n % 3 != 2,
         song_count: Some(song_count(n)),
@@ -167,6 +172,7 @@ pub fn album(n: u32) -> Card {
         name: format!("{} {}", ALBUMS[n as usize % ALBUMS.len()], n + 1),
         subtitle: ARTISTS[artist_of(n)].into(),
         image_url: Some(format!("https://covers.invalid/{}", 70 + n)),
+        image_sizes: Vec::new(),
         editable: false,
         owned: false,
         song_count: None,
@@ -188,6 +194,7 @@ pub fn artist(n: usize) -> Card {
         name: ARTISTS[n].into(),
         subtitle: "Artist".into(),
         image_url: Some(format!("https://covers.invalid/{}", 110 + n)),
+        image_sizes: Vec::new(),
         editable: false,
         owned: false,
         song_count: None,
@@ -229,6 +236,33 @@ fn made_up(id: &str, kind: char) -> Result<u32> {
         .ok_or_else(|| AppError::new(ErrorKind::NotFound, "Spotify couldn't find that."))
 }
 
+/// Makes up lyrics. Some songs have untimed ones, some are instrumental and some have none.
+pub fn lyrics(n: u32) -> Lyrics {
+    const WORDS: [&str; 6] = [
+        "The kettle hums before the street",
+        "Your coat is hanging by the door",
+        "",
+        "And every window learns the rain by heart, one slow and patient letter at a time",
+        "We leave the lamp on",
+        "Leave the lamp on",
+    ];
+    let words = (0..30).map(|i| WORDS[i % WORDS.len()].to_owned());
+    match n % 8 {
+        5 => Lyrics::Plain(words.collect()),
+        6 => Lyrics::Instrumental,
+        7 => Lyrics::Missing,
+        _ => Lyrics::Timed(
+            (2_u64..)
+                .zip(words)
+                .map(|(i, text)| Line {
+                    at_ms: i * 5_000,
+                    text,
+                })
+                .collect(),
+        ),
+    }
+}
+
 /// Reads the song number from a made-up URI.
 fn number(uri: &str) -> Option<u32> {
     uri.strip_prefix("spotify:track:m")?.parse().ok()
@@ -251,8 +285,9 @@ fn encode(picture: &RgbImage) -> Vec<u8> {
 pub struct Covers;
 
 impl Fetch for Covers {
-    async fn fetch(&self, url: &str) -> Option<Vec<u8>> {
-        let n: u32 = url.rsplit('/').next()?.parse().ok()?;
+    async fn fetch(&self, url: &str) -> std::result::Result<Vec<u8>, String> {
+        let number = url.rsplit('/').next().and_then(|n| n.parse().ok());
+        let n: u32 = number.ok_or("no such cover")?;
         let shade = |step: u32| u8::try_from(50 + (n * step) % 170).unwrap_or(u8::MAX);
         let ground = Rgb([shade(53), shade(97), shade(151)]);
         let disc = Rgb([shade(29), shade(71), shade(113)]);
@@ -266,7 +301,7 @@ impl Fetch for Covers {
             let away = x.abs_diff(across).pow(2) + y.abs_diff(down).pow(2);
             if away < 80 * 80 { disc } else { ground }
         });
-        Some(encode(&picture))
+        Ok(encode(&picture))
     }
 }
 
@@ -300,6 +335,12 @@ impl Mock {
         } else {
             SoloistStatus::NotInstalled
         };
+        let playlists = (0..PLAYLISTS).map(playlist).map(|mut card| {
+            if scenario == Scenario::NoPictures {
+                card.image_url = None;
+            }
+            card
+        });
         let mock = Self {
             player: watch::Sender::default(),
             queue: watch::Sender::default(),
@@ -314,7 +355,7 @@ impl Mock {
                     .map(|n| track_row(n).track.uri)
                     .collect(),
             ),
-            playlists: Mutex::new((0..PLAYLISTS).map(playlist).collect()),
+            playlists: Mutex::new(playlists.collect()),
             contents: Mutex::new(
                 (0..PLAYLISTS)
                     .map(|n| (playlist(n).id, songs_of(n)))
@@ -455,6 +496,10 @@ impl Backend for Mock {
             .ok_or_else(|| AppError::new(ErrorKind::Internal, "No setup status."))
     }
 
+    async fn preferences(&self) -> Preferences {
+        Preferences::default()
+    }
+
     async fn profile(&self) -> Result<Profile> {
         Ok(Profile {
             id: "robin".into(),
@@ -582,6 +627,12 @@ impl Backend for Mock {
         }))
     }
 
+    async fn lyrics(&self, song: &Song) -> Result<Lyrics> {
+        let number: Option<u32> = song.title.rsplit(' ').next().and_then(|n| n.parse().ok());
+        // Titles count from 1.
+        Ok(lyrics(number.unwrap_or(1) - 1))
+    }
+
     async fn artist(&self, id: &str) -> Result<ArtistDetail> {
         let n = made_up(id, 'r')?;
         Ok(artist_detail(n as usize))
@@ -675,7 +726,7 @@ impl Backend for Mock {
                     about.description = description;
                 }
             }),
-            Command::Transfer(_) | Command::OpenInSpotify(_) => {}
+            Command::Transfer(_) | Command::OpenInSpotify(_) | Command::SavePreferences(_) => {}
         }
         Ok(())
     }

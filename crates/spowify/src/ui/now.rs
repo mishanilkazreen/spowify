@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use slint::{ComponentHandle, ModelRc, SharedString};
+use slint::{ComponentHandle, ModelRc, VecModel};
 use spowify_core::error::Result;
 use spowify_core::model::NamedRef;
 use spowify_core::spotify::{ArtistDetail, Card};
@@ -12,10 +12,10 @@ use super::Ui;
 use super::shared::{Shared, kind_and_year, link};
 use crate::controller::Request;
 use crate::covers::Shape;
-use crate::format::releases;
+use crate::format::last_played;
 use crate::models::Rows;
 use crate::recent::Recent;
-use crate::{AppWindow, CardRow, Nav, NowCards, PersonRow, Side};
+use crate::{AppWindow, CardRow, Nav, NowCards, PersonRow, Side, Stat};
 
 /// The most albums to show below the artist.
 const MORE: usize = 4;
@@ -25,6 +25,8 @@ struct Lead {
     card: Rc<Card>,
     albums: Vec<Rc<Card>>,
     album_count: u32,
+    /// `None` unless every release is known, because Spotify doesn't send the newest one first.
+    latest_year: Option<String>,
 }
 
 pub struct NowState {
@@ -121,7 +123,14 @@ impl Ui {
             self.now.asked.take();
         }
         let Ok(detail) = detail else { return };
+        let releases = &detail.albums;
+        let all_known = releases.next_offset.is_none();
+        let years = releases
+            .items
+            .iter()
+            .filter_map(|album| album.release_year.clone());
         let lead = Lead {
+            latest_year: years.max().filter(|_| all_known),
             card: Rc::new(detail.card),
             albums: detail.albums.items.into_iter().map(Rc::new).collect(),
             album_count: detail.albums.total,
@@ -149,22 +158,66 @@ impl Ui {
             .collect();
         self.now.more.show(albums);
 
-        let url = lead
-            .as_ref()
-            .and_then(|lead| lead.card.image_url.as_deref());
-        let art = self.shared.art(url, |sizes| sizes.portrait, Shape::Whole);
+        let asked = self.now.asked.borrow();
+        let loading = asked.is_some() && asked.as_ref() == artist.and_then(|a| a.id.as_ref());
+        let card = lead.as_ref().map(|lead| &lead.card);
+        let url = card.and_then(|card| card.image_url.as_deref());
+        let offered = card.map_or(&[][..], |card| &card.image_sizes);
+        let art = self
+            .shared
+            .art(url, offered, |sizes| sizes.about, Shape::Whole);
         self.with_window(|window| {
             let cards = window.global::<NowCards>();
             cards.set_artist(artist.map(link).unwrap_or_default());
             cards.set_picture(art.image);
-            let summary = lead.map_or_else(SharedString::default, |lead| {
-                releases(lead.album_count).into()
-            });
-            cards.set_summary(summary);
+            cards.set_has_picture(loading || url.is_some());
         });
+        self.show_stats();
+        self.show_people_followed();
+    }
+
+    /// Shows the facts about the artist that are known.
+    pub(super) fn show_stats(&self) {
+        let Some(id) = self.lead_id() else { return };
+        let mut stats = Vec::new();
+        let mut add = |value: String, label: &str| {
+            stats.push(Stat {
+                value: value.into(),
+                label: label.into(),
+            });
+        };
+        if let Some(lead) = self.now.leads.borrow_mut().get_mut(&id) {
+            add(lead.album_count.to_string(), "Releases");
+            if let Some(year) = &lead.latest_year {
+                add(year.clone(), "Latest release");
+            }
+        }
+        if let Some(count) = self.liked_songs_by(&id) {
+            add(count.to_string(), "In your Liked songs");
+        }
+        let heard = self.home.last_heard(&id);
+        if let Some(time) = heard.and_then(|at| last_played(&at, &chrono::Local::now())) {
+            add(time, "Last played");
+        }
+        self.with_window(|window| {
+            let cards = window.global::<NowCards>();
+            cards.set_stats(ModelRc::new(VecModel::from(stats)));
+        });
+    }
+
+    /// Returns the id of the playing song's first artist.
+    fn lead_id(&self) -> Option<String> {
+        let player = self.player.borrow();
+        let mut artists = player.track.as_ref()?.artists.iter();
+        artists.find_map(|artist| artist.id.clone())
     }
 
     pub(super) fn show_people_followed(&self) {
         self.now.people.refresh(|_| true);
+        self.with_window(|window| {
+            let cards = window.global::<NowCards>();
+            let artist = cards.get_artist();
+            cards.set_followed(self.shared.saved_state(&artist.uri));
+        });
     }
 }

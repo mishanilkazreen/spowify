@@ -117,8 +117,15 @@ component WindowButton inherits Press {
     }
 }
 
+// Only used where the system doesn't draw its own buttons.
+export component WindowButtons inherits HorizontalLayout {
+    WindowButton { icon: Icons.minimize; label: "Minimise"; clicked => { Frame.minimized = true; } }
+    WindowButton { icon: Frame.maximized ? Icons.restore : Icons.maximize; label: Frame.maximized ? "Restore" : "Maximise"; clicked => { Frame.maximized = !Frame.maximized; } }
+    WindowButton { icon: Icons.close; label: "Close"; closes: true; clicked => { Frame.close(); } }
+}
+
 // The empty parts of the bar move the window.
-component DragBar inherits WindowMoveArea {
+export component DragBar inherits WindowMoveArea {
     touch := TouchArea {
         double-clicked => { Frame.maximized = !Frame.maximized; }
         pointer-event(event) => {
@@ -213,12 +220,7 @@ export component TopBar inherits Rectangle {
         }
         Rectangle { width: Theme.gap-tiny; }
         ProfileButton { }
-        if Frame.own-buttons: HorizontalLayout {
-            padding-left: Theme.gap;
-            WindowButton { icon: Icons.minimize; label: "Minimise"; clicked => { Frame.minimized = true; } }
-            WindowButton { icon: Frame.maximized ? Icons.restore : Icons.maximize; label: Frame.maximized ? "Restore" : "Maximise"; clicked => { Frame.maximized = !Frame.maximized; } }
-            WindowButton { icon: Icons.close; label: "Close"; closes: true; clicked => { Frame.close(); } }
-        }
+        if Frame.own-buttons: WindowButtons { padding-left: Theme.gap; }
     }
     Line { y: root.height - 1px; }
 }

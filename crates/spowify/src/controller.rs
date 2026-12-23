@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use spowify_core::error::Result;
+use spowify_core::lyrics::{Lyrics, Song};
 use spowify_core::model::Track;
 use spowify_core::spotify::{
     AlbumDetail, ArtistDetail, Card, Device, HeardTrack, Page, PlaylistDetail, Profile,
@@ -64,6 +65,10 @@ pub enum Request {
     },
     /// Loads the playing song's artist for the Now playing panel.
     NowArtist(String),
+    Lyrics {
+        uri: String,
+        song: Song,
+    },
     ArtistAlbums {
         id: String,
         offset: u32,
@@ -139,6 +144,10 @@ pub enum Event {
     NowArtist {
         id: String,
         detail: Result<Box<ArtistDetail>>,
+    },
+    Lyrics {
+        uri: String,
+        found: Result<Lyrics>,
     },
     ArtistAlbums {
         epoch: u32,
@@ -263,6 +272,10 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
         Request::NowArtist(id) => Event::NowArtist {
             detail: backend.artist(&id).await.map(Box::new),
             id,
+        },
+        Request::Lyrics { uri, song } => Event::Lyrics {
+            found: backend.lyrics(&song).await,
+            uri,
         },
         Request::ArtistAlbums { id, offset, epoch } => Event::ArtistAlbums {
             epoch,

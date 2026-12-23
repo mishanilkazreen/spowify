@@ -1,8 +1,9 @@
 // Lays out the main parts of the window.
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Icon, IconButton, Press } from "controls.slint";
-import { Nav, Notice, Side } from "state.slint";
+import { Cover, Detail, Icon, IconButton, Label, Press } from "controls.slint";
+import { LyricsView } from "lyrics.slint";
+import { Burrow, ColumnWidths, Lyrics, Nav, Notice, Side } from "state.slint";
 import { TopBar } from "topbar.slint";
 import { LibraryColumn } from "library.slint";
 import { Content } from "content.slint";
@@ -44,16 +45,172 @@ component PanelEdge inherits Press {
     }
 }
 
+// The edge between a column and the page. Dragging or the arrow keys resize the column.
+component ColumnEdge inherits Rectangle {
+    in property <length> edge;
+    in property <length> size;
+    in property <length> least;
+    in property <length> most;
+    in property <string> label;
+    // True if the column is on the right of the edge.
+    in property <bool> on-right;
+    // Called with the new width, or 0 to follow the window again.
+    callback resized(length);
+    property <bool> ring;
+    // Where the pointer took hold of the edge.
+    property <length> grip;
+
+    function resize(to: length) {
+        resized(clamp(to, least, most));
+    }
+    function step(by: length) {
+        ring = true;
+        resize(size + (on-right ? -by : by));
+        ColumnWidths.save();
+    }
+
+    x: edge - self.width / 2;
+    width: 10px;
+    height: 100%;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: round(size / 1px);
+    accessible-value-minimum: least / 1px;
+    accessible-value-maximum: most / 1px;
+    accessible-value-step: 16;
+    accessible-action-increment => { resize(size + 16px); ColumnWidths.save(); }
+    accessible-action-decrement => { resize(size - 16px); ColumnWidths.save(); }
+
+    Rectangle {
+        width: 2px;
+        background: root.ring ? Theme.highlight : touch.pressed ? Theme.muted : touch.has-hover ? Theme.border : transparent;
+    }
+    touch := TouchArea {
+        mouse-cursor: ew-resize;
+        moved => {
+            let moved = self.mouse-x - root.grip;
+            if (abs(moved) >= 1px) { root.resize(root.size + (root.on-right ? -moved : moved)); }
+        }
+        double-clicked => {
+            root.resized(0px);
+            ColumnWidths.save();
+        }
+        pointer-event(event) => {
+            if (event.button != PointerEventButton.left) {
+                return;
+            }
+            if (event.kind == PointerEventKind.down) {
+                root.grip = self.mouse-x;
+            } else if (event.kind == PointerEventKind.up) {
+                ColumnWidths.save();
+            }
+        }
+    }
+    FocusScope {
+        width: 0px;
+        focus-gained(reason) => {
+            root.ring = reason != FocusReason.programmatic && reason != FocusReason.pointer-click;
+        }
+        focus-lost => { root.ring = false; }
+        key-pressed(event) => {
+            if (event.modifiers.alt) {
+                return reject;
+            }
+            if (event.text == Key.LeftArrow) {
+                root.step(-16px);
+                return accept;
+            }
+            if (event.text == Key.RightArrow) {
+                root.step(16px);
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// Follows the pointer while a song is dragged.
+component DragCard inherits Rectangle {
+    property <bool> dragging: Burrow.dragging;
+    property <Point> pointer;
+    // False until the drag has a position.
+    property <bool> placed;
+    changed dragging => { placed = false; }
+
+    // Watches where the pointer is, and lets the tray below accept the song. Slint then gives the
+    // drop to the topmost area, which is this one.
+    if root.dragging: DropArea {
+        can-drop(event) => {
+            root.pointer = event.position;
+            root.placed = true;
+            DragAction.none
+        }
+        dropped => {
+            Burrow.drop();
+            DragAction.copy
+        }
+    }
+    if root.dragging && root.placed: card := Rectangle {
+        x: clamp(root.pointer.x + 14px, 0px, root.width - self.width);
+        y: clamp(root.pointer.y + 14px, 0px, root.height - self.height);
+        width: 232px;
+        height: 56px;
+        border-radius: Theme.radius-card;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000059;
+        accessible-role: none;
+        HorizontalLayout {
+            padding: Theme.gap;
+            padding-right: Theme.gap-medium;
+            spacing: 10px;
+            cross-axis-alignment: center;
+            Cover { side: Theme.cover-row; source: Burrow.dragged.cover; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 1px;
+                Label { text: Burrow.dragged.title; font-weight: Theme.strong; }
+                Detail { text: Burrow.dragged.artist; }
+            }
+        }
+    }
+}
+
 // Sets the column widths by hand, so that they can depend on the window's width.
 component Columns inherits Rectangle {
-    property <length> library-width: clamp(self.width * 20.5%, 216px, 296px);
-    property <length> panel-width: Nav.side == Side.closed ? Theme.edge-width : clamp(self.width * 21%, 240px, 300px);
+    property <length> panel-least: Nav.side == Side.closed ? Theme.edge-width : Theme.panel-min;
+    // The page keeps its room when both columns are wide or the window gets smaller.
+    property <length> library-most: min(Theme.library-max, self.width - Theme.page-min - panel-least);
+    property <length> library-width: clamp(ColumnWidths.library > 0px ? ColumnWidths.library : clamp(self.width * 20.5%, 216px, 296px), Theme.library-min, library-most);
+    property <length> panel-most: min(Theme.panel-max, self.width - Theme.page-min - library-width);
+    property <length> panel-width: Nav.side == Side.closed ? Theme.edge-width : clamp(ColumnWidths.panel > 0px ? ColumnWidths.panel : clamp(self.width * 21%, 240px, 300px), Theme.panel-min, panel-most);
     vertical-stretch: 1;
     LibraryColumn { x: 0px; width: root.library-width; }
     public function focus-content() { content.focus(); }
     content := Content { x: root.library-width; width: root.width - root.library-width - root.panel-width; }
     if Nav.side == Side.closed: PanelEdge { x: root.width - self.width; width: root.panel-width; height: 100%; }
     if Nav.side != Side.closed: SidePanel { x: root.width - root.panel-width; width: root.panel-width; }
+    ColumnEdge {
+        edge: root.library-width;
+        label: "Width of the library";
+        least: Theme.library-min;
+        most: root.library-most;
+        size: root.library-width;
+        resized(size) => { ColumnWidths.library = size; }
+    }
+    if Nav.side != Side.closed: ColumnEdge {
+        edge: root.width - root.panel-width;
+        label: "Width of the side panel";
+        on-right: true;
+        least: Theme.panel-min;
+        most: root.panel-most;
+        size: root.panel-width;
+        resized(size) => { ColumnWidths.panel = size; }
+    }
 }
 
 export component Shell inherits FocusScope {
@@ -71,11 +228,20 @@ export component Shell inherits FocusScope {
         reject
     }
 
+    property <bool> lyrics-open: Lyrics.open;
+    changed lyrics-open => {
+        Lyrics.refresh();
+        if (!lyrics-open) { columns.focus-content(); }
+    }
+
     VerticalLayout {
+        visible: !Lyrics.open;
         TopBar { into-page => { columns.focus-content(); } }
         if Notice.error != "": ErrorBar { }
         columns := Columns { }
         Player { }
     }
+    if Lyrics.open: LyricsView { }
     DialogHost { }
+    DragCard { }
 }

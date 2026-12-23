@@ -3,12 +3,13 @@
 use std::cell::{Cell, RefCell};
 
 use slint::{Image, ModelRc, SharedString};
-use spowify_core::model::{NamedRef, Track};
+use spowify_core::model::{ImageSize, NamedRef, Track};
 use spowify_core::spotify::{AlbumKind, Card, CardKind};
 
-use crate::covers::{ByteCache, CoverKey, Loader, Picture, Shape};
+use crate::covers::{ByteCache, CoverKey, Job, Loader, Picture, Shape};
 use crate::format::songs;
 use crate::links;
+use crate::playlist_art;
 use crate::saved::SavedSongs;
 use crate::{CardRow, NameLink, Saved, SongRow, Tint};
 
@@ -20,9 +21,31 @@ const COVER_ENTRIES: usize = 600;
 pub struct Art {
     pub image: Image,
     pub tint: Tint,
+    /// True if the picture couldn't be loaded. It is blank then.
+    failed: bool,
 }
 
-/// The loaded covers. Covers that failed to load are stored as blank.
+impl Art {
+    fn new(picture: Picture) -> Self {
+        Self {
+            image: Image::from_rgba8(picture.pixels),
+            tint: picture.tint.map_or_else(Tint::default, |tint| Tint {
+                dark: tint.dark,
+                light: tint.light,
+            }),
+            failed: false,
+        }
+    }
+
+    fn failed() -> Self {
+        Self {
+            failed: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// The loaded covers, including which ones failed.
 struct CoverShelf {
     loaded: RefCell<ByteCache<CoverKey, Art>>,
     loader: Loader,
@@ -31,35 +54,38 @@ struct CoverShelf {
 impl CoverShelf {
     /// Returns a cover, or requests it if it isn't loaded. Until then it returns another size or a
     /// blank image.
-    fn get(&self, url: Option<&str>, side: u32, shape: Shape) -> Art {
-        let Some(url) = url else {
-            return Art::default();
-        };
-        let key = CoverKey {
-            url: url.to_owned(),
-            side,
-            shape,
-        };
+    fn get(&self, key: CoverKey, offered: &[ImageSize]) -> Art {
         if let Some(art) = self.loaded.borrow_mut().get(&key) {
             return art.clone();
         }
         let loaded = self.loaded.borrow();
         let other_size = loaded
-            .find(|other| other.url == key.url && other.shape == shape)
+            .find(|other| other.url == key.url && other.shape == key.shape)
             .cloned();
-        self.loader.request(key);
+        self.loader.request(Job::new(key, offered));
         other_size.unwrap_or_default()
+    }
+
+    /// Returns our own picture for a playlist.
+    fn drawn(&self, playlist: &str, side: u32) -> Art {
+        let key = CoverKey {
+            url: format!("drawn:{playlist}"),
+            side,
+            shape: Shape::Square,
+        };
+        if let Some(art) = self.loaded.borrow_mut().get(&key) {
+            return art.clone();
+        }
+        let picture = Picture::from(playlist_art::draw(playlist, side));
+        let bytes = picture.pixels.as_bytes().len();
+        let art = Art::new(picture);
+        self.loaded.borrow_mut().insert(key, art.clone(), bytes);
+        art
     }
 
     fn store(&self, key: CoverKey, picture: Option<Picture>) {
         let bytes = picture.as_ref().map_or(0, |p| p.pixels.as_bytes().len());
-        let art = picture.map_or_else(Art::default, |picture| Art {
-            image: Image::from_rgba8(picture.pixels),
-            tint: picture.tint.map_or_else(Tint::default, |tint| Tint {
-                dark: tint.dark,
-                light: tint.light,
-            }),
-        });
+        let art = picture.map_or_else(Art::failed, Art::new);
         self.loader.finished(&key);
         self.loaded.borrow_mut().insert(key, art, bytes);
     }
@@ -74,11 +100,13 @@ pub struct Sizes {
     pub tile: f32,
     pub bar: f32,
     pub hero: f32,
-    /// An artist's picture in a panel, or the best search result.
+    /// The best search result.
     pub portrait: f32,
     pub card: f32,
     pub page: f32,
     pub panel: f32,
+    /// The artist's picture in the Now playing panel.
+    pub about: f32,
     pub profile: f32,
 }
 
@@ -111,11 +139,82 @@ impl Shared {
         }
     }
 
-    /// Returns a cover in the size chosen by `side`.
-    pub fn art(&self, url: Option<&str>, side: fn(&Sizes) -> f32, shape: Shape) -> Art {
+    /// Returns a cover in the size chosen by `side`. `offered` lists the sizes that Spotify has.
+    pub fn art(
+        &self,
+        url: Option<&str>,
+        offered: &[ImageSize],
+        side: fn(&Sizes) -> f32,
+        shape: Shape,
+    ) -> Art {
+        url.map_or_else(Art::default, |url| {
+            self.covers.get(self.cover_key(url, side, shape), offered)
+        })
+    }
+
+    /// Returns a playlist's picture, or one of our own if it has none or it can't be loaded.
+    pub fn playlist_art(
+        &self,
+        uri: &str,
+        url: Option<&str>,
+        offered: &[ImageSize],
+        side: fn(&Sizes) -> f32,
+    ) -> Art {
+        if url.is_some() {
+            let art = self.art(url, offered, side, Shape::Square);
+            if !art.failed {
+                return art;
+            }
+        }
+        self.covers.drawn(uri, self.pixels(side))
+    }
+
+    /// Returns the picture of a playlist, album or artist.
+    pub fn card_art(&self, card: &Card, side: fn(&Sizes) -> f32) -> Art {
+        let url = card.image_url.as_deref();
+        match card.kind {
+            CardKind::Playlist if card.uri == links::LIKED => Art::default(),
+            CardKind::Playlist => self.playlist_art(&card.uri, url, &card.image_sizes, side),
+            CardKind::Album | CardKind::Artist => {
+                self.art(url, &card.image_sizes, side, Shape::Whole)
+            }
+        }
+    }
+
+    fn pixels(&self, side: fn(&Sizes) -> f32) -> u32 {
         let sizes = self.sizes.get();
-        let pixels = (side(&sizes) * sizes.scale).round().max(1.0) as u32;
-        self.covers.get(url, pixels, shape)
+        (side(&sizes) * sizes.scale).round().max(1.0) as u32
+    }
+
+    fn cover_key(&self, url: &str, side: fn(&Sizes) -> f32, shape: Shape) -> CoverKey {
+        CoverKey {
+            url: url.to_owned(),
+            side: self.pixels(side),
+            shape,
+        }
+    }
+
+    /// Loads the covers of songs that will be visible soon, starting with the first. Replaces the
+    /// songs from the last call. The cache then keeps the covers of the `visible` songs.
+    pub fn look_ahead<'a>(
+        &self,
+        visible: impl Iterator<Item = &'a Track>,
+        soon: impl Iterator<Item = &'a Track>,
+    ) {
+        let key = |track: &Track| {
+            let url = track.image_url.as_deref()?;
+            Some(self.cover_key(url, |sizes| sizes.row, Shape::Whole))
+        };
+        let mut loaded = self.covers.loaded.borrow_mut();
+        for key in visible.filter_map(key) {
+            loaded.get(&key);
+        }
+        let jobs = soon.filter_map(|track| {
+            let key = key(track)?;
+            let is_loaded = loaded.get(&key).is_some();
+            (!is_loaded).then(|| Job::new(key, &track.image_sizes))
+        });
+        self.covers.loader.look_ahead(jobs.collect());
     }
 
     pub fn store_cover(&self, key: CoverKey, picture: Option<Picture>) {
@@ -146,7 +245,12 @@ impl Shared {
             album: track.album.as_ref().map(link).unwrap_or_default(),
             time: time.into(),
             cover: self
-                .art(track.image_url.as_deref(), |sizes| sizes.row, Shape::Whole)
+                .art(
+                    track.image_url.as_deref(),
+                    &track.image_sizes,
+                    |sizes| sizes.row,
+                    Shape::Whole,
+                )
                 .image,
             explicit: track.explicit,
             playable: track.playable,
@@ -161,9 +265,7 @@ impl Shared {
             uri: (&card.uri).into(),
             name: (&card.name).into(),
             detail: self.card_detail(card).into(),
-            cover: self
-                .art(card.image_url.as_deref(), side, shape_of(card.kind))
-                .image,
+            cover: self.card_art(card, side).image,
             playing: self.is_playing_from(&card.uri),
             open: self.page.borrow().as_deref() == Some(card.uri.as_str()),
             is_liked_songs,
@@ -187,14 +289,6 @@ impl Shared {
         self.saved.borrow_mut().clear();
         self.liked_count.set(None);
         *self.page.borrow_mut() = None;
-    }
-}
-
-/// Only playlist pictures may be cropped.
-pub fn shape_of(kind: CardKind) -> Shape {
-    match kind {
-        CardKind::Playlist => Shape::Square,
-        CardKind::Album | CardKind::Artist => Shape::Whole,
     }
 }
 

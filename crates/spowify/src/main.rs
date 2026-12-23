@@ -14,9 +14,11 @@ mod history;
 mod home;
 mod library;
 mod links;
+mod lookahead;
 #[cfg(any(debug_assertions, feature = "mock", test))]
 mod mock;
 mod models;
+mod playlist_art;
 mod recent;
 mod saved;
 mod single;
@@ -121,6 +123,7 @@ fn mock_options() -> Option<MockOptions> {
     for argument in &arguments {
         match argument.as_str() {
             "setup" => options.scenario = mock::Scenario::Setup,
+            "no-pictures" => options.scenario = mock::Scenario::NoPictures,
             "error" => options.scenario = mock::Scenario::Error,
             "--about" => options.about = true,
             "--light" => options.dark = Some(false),
@@ -180,6 +183,7 @@ fn wire<B: Backend, F: Fetch>(
         let _ = covers.send(Event::Cover { key, picture });
     });
     let ui = Ui::new(window, requests, loader);
+    ui.apply_preferences(runtime.block_on(backend.preferences()));
 
     let mut setup = backend.setup_updates();
     let mut player = backend.player_state();

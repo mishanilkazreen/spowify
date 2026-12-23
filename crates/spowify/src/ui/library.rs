@@ -52,6 +52,7 @@ impl LibraryState {
                 name: "Liked songs".into(),
                 subtitle: String::new(),
                 image_url: None,
+                image_sizes: Vec::new(),
                 editable: false,
                 owned: true,
                 song_count: None,

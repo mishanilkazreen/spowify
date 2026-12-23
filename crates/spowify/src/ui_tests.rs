@@ -12,18 +12,21 @@ use spowify_core::SetupStatus;
 use spowify_core::error::{AppError, ErrorKind};
 use spowify_core::model::{NamedRef, PlaybackStatus, PlayerState, SoloistStatus};
 use spowify_core::model::{Queue, QueueEntry, QueueSource};
-use spowify_core::spotify::{Card, Page, PlayRequest, PlaylistDetail, SearchResults, TrackRow};
+use spowify_core::spotify::{
+    Card, HeardTrack, Page, PlayRequest, PlaylistDetail, SearchResults, TrackRow,
+};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use crate::backend::Command;
 use crate::controller::{Event, Placed, Request, Shelf};
-use crate::covers::Loader;
+use crate::covers::{CoverKey, Loader, Shape};
 use crate::mock::{self, album, album_detail, artist, artist_detail, playlist, track_row};
 use crate::ui::Ui;
 use crate::{
-    AppWindow, Artist, Burrow, DialogKind, Dialogs, Frame, Home, Kind, Library, Nav, Notice, Order,
-    Playback, Playlists, Saved, Saving, Search, Side, Songs,
+    AppWindow, Artist, Burrow, ColumnWidths, DialogKind, Dialogs, Frame, Home, Kind, Library,
+    Lyrics, LyricsState, Nav, Notice, Order, Playback, Playlists, Saved, Saving, Search, Side,
+    Songs, Theme,
 };
 
 struct Harness {
@@ -965,7 +968,7 @@ fn songs_can_be_dragged_into_the_burrow_once() {
     let app = harness();
     app.load_playlist(3);
     let burrow = app.window.global::<Burrow>();
-    app.element("Burrow, Drag songs here");
+    app.element("Burrow, Drag songs");
 
     app.drag_to_burrow(&app.song(1));
     assert!(burrow.get_dragging());
@@ -1353,65 +1356,168 @@ fn crowded() -> PlayerState {
     state
 }
 
+fn crowded_and_playing() -> PlayerState {
+    PlayerState {
+        status: PlaybackStatus::Playing,
+        ..crowded()
+    }
+}
+
 #[test]
-fn many_artists_scroll_only_when_it_is_wanted() {
+fn many_artists_glide_only_when_it_is_wanted() {
     let app = harness();
     app.window.global::<Nav>().set_side(Side::Closed);
-    app.ui.player(crowded());
+    app.ui.player(crowded_and_playing());
     app.wait(1_000);
-    let left = || app.element("Open Artist 0").absolute_position().x;
-    let start = left();
-    let no_timer = || slint::platform::duration_until_next_timer_update().is_none();
+    let left = |name: &str| app.element(name).absolute_position().x;
+    let start = left("Open Artist 0");
     let frame = app.window.global::<Frame>();
     app.wait(5_000);
-    assert_eq!(left(), start, "the window isn't active");
-    assert!(no_timer());
+    assert_eq!(left("Open Artist 0"), start, "the window isn't active");
 
     frame.set_active(true);
     app.wait(1_900);
-    assert_eq!(left(), start, "it waits at the start");
-    app.wait(200);
-    let one = left();
-    assert!(
-        one < start && one > start - 12.0,
-        "one letter, not {}",
-        start - one
-    );
-    app.wait(250);
-    assert!(left() < one);
+    assert_eq!(left("Open Artist 0"), start, "it waits at the start");
+    app.wait(1_100);
+    let before = left("Open Artist 2");
+    app.wait(1_000);
+    let moved = before - left("Open Artist 2");
+    assert!((moved - 30.0).abs() < 2.0, "{moved} pixels in a second");
 
-    let names = app.element("Artist 0, Artist 1, Artist 2, Artist 3, Artist 4, Artist 5, Artist 6, Artist 7, Artist 8, Artist 9, Artist 10, Artist 11");
+    // Under the pointer, the nearest name comes to rest at the edge.
+    let names = app.element_starting("Artist 0, Artist 1");
     assert!(names.size().width <= 210.0);
     let window = app.window.window();
     window.dispatch_event(WindowEvent::PointerMoved {
         position: centre(&names),
     });
-    app.wait(10);
-    let held = left();
     app.wait(3_000);
-    assert_eq!(left(), held, "the pointer is over the names");
+    let at_edge = |app: &Harness| {
+        (0..11).any(|n| {
+            ElementHandle::find_by_accessible_label(&app.window, &format!("Open Artist {n}"))
+                .any(|name| (name.absolute_position().x - start).abs() < 0.01)
+        })
+    };
+    assert!(at_edge(&app));
     window.dispatch_event(WindowEvent::PointerMoved {
         position: LogicalPosition::new(600.0, 300.0),
     });
-    app.wait(30_000);
-    assert!(!no_timer());
 
-    app.element("Open Artist 3")
-        .invoke_accessible_default_action();
-    assert_eq!(app.page(), crate::Page::Artist);
-    // The names scroll on to the last one, which has no page.
+    // The last name comes into view and rests while another name is at the edge.
+    app.wait(30_000);
     let last = (0..400)
         .find_map(|_| {
             app.wait(250);
-            ElementHandle::find_by_accessible_label(&app.window, "Artist 11").next()
+            ElementHandle::find_by_accessible_label(&app.window, "Artist 11")
+                .find(|last| last.absolute_position().x + last.size().width <= start + 210.0)
         })
         .expect("the last name comes into view");
     assert_eq!(last.accessible_enabled(), Some(false));
+    app.wait(500);
+    assert!(at_edge(&app));
 
-    // Names that fit don't need a timer.
-    app.ui.player(playing(PlaybackStatus::Paused));
+    app.ui.player(crowded());
     app.wait(1_000);
+    assert_eq!(left("Open Artist 0"), start, "it goes back when paused");
+    let no_timer = || slint::platform::duration_until_next_timer_update().is_none();
     assert!(no_timer());
+}
+
+#[test]
+fn a_scroll_bar_only_shows_while_scrolling() {
+    let app = harness();
+    app.load_playlist(50);
+    app.wait(3_000);
+    let window = app.window.window();
+    let thumb = || {
+        ElementHandle::find_by_element_id(&app.window, "Thumb::thumb")
+            .find(|thumb| thumb.computed_opacity() > 0.1)
+    };
+    let shown = || thumb().is_some();
+    assert!(!shown());
+
+    let page = LogicalPosition::new(600.0, 500.0);
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: page,
+        delta_x: 0.0,
+        delta_y: -120.0,
+    });
+    app.wait(300);
+    assert!(shown());
+    assert_eq!(app.window.global::<Songs>().get_scroll(), -120.0);
+
+    // It stays while the pointer is on it, and can be dragged.
+    let on_thumb = centre(&thumb().expect("a scroll bar"));
+    window.dispatch_event(WindowEvent::PointerMoved { position: on_thumb });
+    app.wait(5_000);
+    assert!(shown());
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: on_thumb,
+        button,
+    });
+    let further = LogicalPosition::new(on_thumb.x, on_thumb.y + 50.0);
+    window.dispatch_event(WindowEvent::PointerMoved { position: further });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: further,
+        button,
+    });
+    assert!(app.window.global::<Songs>().get_scroll() < -200.0);
+
+    window.dispatch_event(WindowEvent::PointerMoved { position: page });
+    app.wait(2_000);
+    assert!(!shown());
+    assert!(slint::platform::duration_until_next_timer_update().is_none());
+}
+
+#[test]
+fn a_slider_loses_its_handle_after_a_click() {
+    let app = harness();
+    app.ui.player(playing(PlaybackStatus::Paused));
+    let handles = || ElementHandle::find_by_element_id(&app.window, "Slider::handle").count();
+    assert_eq!(handles(), 0);
+
+    app.click(&app.element("Volume"));
+    app.settle();
+    assert_eq!(handles(), 1, "the pointer is over it");
+    app.window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(600.0, 300.0),
+        });
+    app.settle();
+    assert_eq!(handles(), 0);
+
+    // It still has focus, so a key moves it and shows the handle.
+    app.sent();
+    app.press(Key::RightArrow);
+    app.settle();
+    assert_eq!(handles(), 1);
+    assert!(matches!(&app.commands()[..], [Command::Volume(_)]));
+}
+
+#[test]
+fn covers_below_the_screen_load_once_the_scrolling_slows() {
+    let app = harness();
+    app.load_playlist(300);
+    app.wait(300);
+    assert!(app.loader.waiting() > 0);
+    let ahead = app.loader.waiting_ahead();
+    assert!(ahead > 10, "two screens of songs, not {ahead}");
+
+    app.window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(600.0, 500.0),
+            delta_x: 0.0,
+            delta_y: -8_000.0,
+        });
+    app.wait(110);
+    assert_eq!(app.loader.waiting_ahead(), 0, "the page moved too fast");
+    app.wait(200);
+    assert!(app.loader.waiting_ahead() > 0);
+    app.wait(2_000);
+    assert!(slint::platform::duration_until_next_timer_update().is_none());
 }
 
 #[test]
@@ -1420,7 +1526,7 @@ fn many_artists_stay_still_if_the_system_asks_for_less_motion() {
     i_slint_backend_testing::set_motion_preference(
         i_slint_backend_testing::MotionPreference::Reduced,
     );
-    app.ui.player(crowded());
+    app.ui.player(crowded_and_playing());
     app.window.global::<Frame>().set_active(true);
     app.wait(1_000);
     let left = || app.element("Open Artist 0").absolute_position().x;
@@ -1429,6 +1535,9 @@ fn many_artists_stay_still_if_the_system_asks_for_less_motion() {
         app.wait(500);
         assert_eq!(left(), start);
     }
+    // Only the clock of the playing song is left.
+    app.ui.player(crowded());
+    app.settle();
     assert!(slint::platform::duration_until_next_timer_update().is_none());
 }
 
@@ -1525,14 +1634,42 @@ fn now_playing_shows_the_artists_and_their_other_albums() {
     app.ui.player(state.clone());
     assert_eq!(asked(), 1);
     assert_eq!(cards.get_people().row_count(), 2);
-    app.element("On this track");
 
     let second = detail.albums.items[1].uri.clone();
     app.ui.event(Event::NowArtist {
         id: "r1".into(),
         detail: Ok(Box::new(detail)),
     });
-    assert_eq!(cards.get_summary(), "6 albums and singles");
+    let stats = || -> Vec<String> {
+        let stats = cards.get_stats();
+        let text = |stat: crate::Stat| format!("{}: {}", stat.label, stat.value);
+        stats.iter().map(text).collect()
+    };
+    let known = stats();
+    assert_eq!(known[0], "Releases: 6");
+    assert!(known[1].starts_with("Latest release: "), "{known:?}");
+    assert_eq!(known.len(), 2);
+
+    // The Liked songs only count once all of them have loaded.
+    app.window.global::<Library>().invoke_activate(0);
+    app.songs_arrive(liked_page(0..20, Some(20)));
+    assert_eq!(stats().len(), 2);
+    app.window.global::<Songs>().invoke_need_more();
+    let next = liked_page(20..230, None);
+    app.songs_arrive(next);
+    assert!(
+        stats()[2].starts_with("In your Liked songs: "),
+        "{:?}",
+        stats()
+    );
+
+    let heard = HeardTrack {
+        track: state.track.clone().expect("a song"),
+        played_at: Some((chrono::Local::now() - chrono::Duration::minutes(5)).to_rfc3339()),
+        context_uri: None,
+    };
+    app.ui.event(Event::History(Ok(vec![heard])));
+    assert_eq!(stats()[3], "Last played: 5 min ago");
     let more = cards.get_more();
     assert_eq!(more.row_count(), 4);
     assert_eq!(more.row_data(0).expect("an album").uri, second.as_str());
@@ -1544,10 +1681,11 @@ fn now_playing_shows_the_artists_and_their_other_albums() {
     let label = format!("Unfollow {}", artist(1).name);
     let window = app.window.window();
     window.dispatch_event(WindowEvent::PointerScrolled {
-        position: LogicalPosition::new(1_300.0, 400.0),
+        position: LogicalPosition::new(1_150.0, 400.0),
         delta_x: 0.0,
-        delta_y: -250.0,
+        delta_y: -450.0,
     });
+    app.element("On this track");
     app.element(&label).invoke_accessible_default_action();
     assert!(app.commands().iter().any(
         |command| matches!(command, Command::SetSaved { uri, saved: false } if *uri == artist(1).uri)
@@ -1560,6 +1698,422 @@ fn now_playing_shows_the_artists_and_their_other_albums() {
     assert_eq!(asked(), 0);
     assert_eq!(cards.get_people().row_count(), 1);
 
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(1_150.0, 400.0),
+        delta_x: 0.0,
+        delta_y: 1_000.0,
+    });
     app.element("Open queue").invoke_accessible_default_action();
     assert_eq!(nav.get_side(), Side::ComingUp);
+}
+
+#[test]
+fn the_columns_can_be_resized_and_reset() {
+    let app = harness();
+    app.load_library();
+    let widths = app.window.global::<ColumnWidths>();
+    let edge = || centre(&app.element("Width of the library"));
+    let window = app.window.window();
+    let button = PointerEventButton::Left;
+    let drag = |by: f32| {
+        let from = edge();
+        window.dispatch_event(WindowEvent::PointerMoved { position: from });
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: from,
+            button,
+        });
+        for part in [0.5, 1.0] {
+            let position = LogicalPosition::new(from.x + by * part, from.y);
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+        }
+        let position = LogicalPosition::new(from.x + by, from.y);
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    };
+    let start = edge().x;
+
+    drag(60.0);
+    assert!(
+        (edge().x - start - 60.0).abs() < 1.0,
+        "it follows the pointer"
+    );
+    assert!(matches!(
+        &app.commands()[..],
+        [Command::SavePreferences(preferences)]
+            if preferences.library_width == Some(widths.get_library())
+    ));
+    drag(900.0);
+    assert_eq!(edge().x, 420.0, "it stops at the maximum");
+
+    // A smaller window takes the room from the columns.
+    window.set_size(LogicalSize::new(860.0, 560.0));
+    let panel = centre(&app.element("Width of the side panel")).x;
+    assert!(panel - edge().x >= 380.0);
+    window.set_size(LogicalSize::new(1280.0, 820.0));
+    assert_eq!(edge().x, 420.0);
+
+    app.sent();
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(2));
+    app.click(&app.element("Width of the library"));
+    app.click(&app.element("Width of the library"));
+    assert_eq!(edge().x, start);
+    assert!(app.commands().iter().any(|command| matches!(
+        command,
+        Command::SavePreferences(preferences) if preferences.library_width.is_none()
+    )));
+}
+
+#[test]
+fn a_hovered_song_can_be_played_and_paused() {
+    let app = harness();
+    app.load_songs();
+    let hover = |element: &ElementHandle| {
+        let at = centre(element);
+        app.window
+            .window()
+            .dispatch_event(WindowEvent::PointerMoved { position: at });
+        app.settle();
+    };
+    let title = |n: u32| track_row(n).track.name;
+    let button = |label: &str| ElementHandle::find_by_accessible_label(&app.window, label).next();
+    assert!(button(&format!("Play {}", title(4))).is_none());
+
+    hover(&app.song(4));
+    let play = button(&format!("Play {}", title(4))).expect("a play button");
+    // It stays while the pointer moves onto it.
+    hover(&play);
+    app.click(&button(&format!("Play {}", title(4))).expect("still there"));
+    assert_eq!(first_uri(&app.commands()), track_row(4).track.uri);
+
+    app.ui.player(PlayerState {
+        track: Some(track_row(4).track),
+        ..playing(PlaybackStatus::Playing)
+    });
+    app.click(&button(&format!("Pause {}", title(4))).expect("a pause button"));
+    assert!(matches!(&app.commands()[..], [Command::Pause]));
+
+    // This one can't be played.
+    app.window
+        .window()
+        .set_size(LogicalSize::new(1280.0, 1200.0));
+    hover(&app.song(13));
+    assert!(button(&format!("Play {}", title(13))).is_none());
+}
+
+#[test]
+fn a_card_plays_without_opening_its_page() {
+    let app = harness();
+    app.load_library();
+    let name = playlist(2).name;
+    let card = app.element(&format!("Open {name}"));
+    app.window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved {
+            position: centre(&card),
+        });
+    app.settle();
+
+    app.click(&app.element(&format!("Play {name}")));
+
+    assert!(matches!(
+        &app.commands()[..],
+        [Command::Play(PlayRequest::Context { uri, offset_uri: None })] if *uri == playlist(2).uri
+    ));
+    assert_eq!(app.page(), crate::Page::Home);
+
+    // The button can also be reached with the keyboard, and goes away afterwards.
+    app.window
+        .window()
+        .dispatch_event(WindowEvent::PointerExited);
+    app.wait(20);
+    let play = || {
+        let label = format!("Play {}", playlist(3).name);
+        ElementHandle::find_by_accessible_label(&app.window, &label).next()
+    };
+    for _ in 0..60 {
+        if play().is_some() {
+            break;
+        }
+        app.press(Key::Tab);
+        app.wait(20);
+    }
+    assert!(play().is_some(), "the card has the focus");
+    app.press(Key::Tab);
+    app.wait(20);
+    app.press(Key::Return);
+    assert!(matches!(
+        &app.commands()[..],
+        [Command::Play(PlayRequest::Context { uri, .. })] if *uri == playlist(3).uri
+    ));
+    app.press(Key::Tab);
+    app.wait(20);
+    assert!(play().is_none());
+}
+
+#[test]
+fn a_song_from_the_queue_plays_with_what_follows() {
+    let app = harness();
+    app.sign_in();
+    app.ui.player(PlayerState {
+        context_uri: Some(playlist(1).uri),
+        ..playing(PlaybackStatus::Playing)
+    });
+    let entry = |n: u32, source| QueueEntry {
+        source,
+        track: track_row(n).track,
+    };
+    app.ui.queue(Queue {
+        previous: Vec::new(),
+        upcoming: vec![entry(5, QueueSource::Queue), entry(6, QueueSource::Context)],
+    });
+    app.sent();
+    let queue = app.window.global::<crate::Queue>();
+
+    queue.invoke_play(1);
+    queue.invoke_play(0);
+
+    let sent = app.commands();
+    assert!(matches!(
+        &sent[0],
+        Command::Play(PlayRequest::Context { uri, offset_uri: Some(song) })
+            if *uri == playlist(1).uri && *song == track_row(6).track.uri
+    ));
+    assert_eq!(first_uri(&sent[1..]), track_row(5).track.uri);
+}
+
+#[test]
+fn a_card_follows_the_pointer_while_a_song_is_dragged() {
+    let app = harness();
+    app.load_songs();
+    let song = app.song(1);
+    let title = track_row(1).track.name;
+
+    app.drag_to_burrow(&song);
+
+    let burrow = app.window.global::<Burrow>();
+    assert_eq!(burrow.get_dragged().title, title);
+    let card = || ElementHandle::find_by_element_id(&app.window, "DragCard::card").next();
+    let at = card().expect("a card").absolute_position();
+    let pointer = centre(&app.element_starting("Burrow, "));
+    assert!((at.x - pointer.x).abs() < 40.0);
+    app.drop_in_burrow();
+    assert!(card().is_none());
+    assert_eq!(burrow.get_songs().row_count(), 1);
+}
+
+#[test]
+fn a_playlist_without_a_picture_gets_one_of_ours() {
+    let app = harness();
+    app.sign_in();
+    let without = |n: u32| Card {
+        image_url: None,
+        ..playlist(n)
+    };
+    app.ui.event(Event::Library {
+        shelf: Shelf::Playlists,
+        epoch: 0,
+        page: Ok(Page {
+            items: vec![without(0), playlist(1)],
+            total: 2,
+            next_offset: None,
+        }),
+    });
+    let width = |n: usize| {
+        let rows = app.window.global::<Playlists>().get_rows();
+        rows.row_data(n).expect("a playlist").cover.size().width
+    };
+    assert!(width(0) > 0);
+    assert_eq!(width(1), 0, "its picture is still loading");
+
+    let theme = app.window.global::<Theme>();
+    app.ui.event(Event::Cover {
+        key: CoverKey {
+            url: playlist(1).image_url.expect("an address"),
+            side: theme.get_cover_library() as u32,
+            shape: Shape::Square,
+        },
+        picture: None,
+    });
+    assert!(width(1) > 0, "its picture couldn't be loaded");
+
+    app.open(&playlist(0).uri);
+    let songs = app.window.global::<Songs>();
+    assert!(songs.get_cover().size().width > 0);
+    assert_ne!(songs.get_tint().dark, crate::Tint::default().dark);
+
+    // An unknown playlist may still turn out to have a picture.
+    app.open("spotify:playlist:p900");
+    assert_eq!(songs.get_cover().size().width, 0);
+}
+
+/// Turns lyrics on and starts a song.
+fn with_lyrics(app: Harness) -> (Harness, PlayerState) {
+    app.sign_in();
+    app.window.global::<Lyrics>().invoke_enable(true);
+    let state = PlayerState {
+        track: Some(track_row(0).track),
+        position_ms: 0,
+        position_at: crate::format::now_ms(),
+        ..playing(PlaybackStatus::Paused)
+    };
+    app.ui.player(state.clone());
+    (app, state)
+}
+
+impl Harness {
+    /// Returns the songs whose lyrics were asked for.
+    fn lyrics_asked(&self) -> Vec<String> {
+        let title = |request| match request {
+            Request::Lyrics { song, .. } => Some(song.title),
+            _ => None,
+        };
+        self.sent().into_iter().filter_map(title).collect()
+    }
+
+    fn lyrics_arrive(&self, n: u32, found: Result<spowify_core::lyrics::Lyrics, AppError>) {
+        let uri = track_row(n).track.uri;
+        self.ui.event(Event::Lyrics { uri, found });
+    }
+}
+
+#[test]
+fn lyrics_are_only_asked_for_when_turned_on_and_visible() {
+    let app = harness();
+    app.sign_in();
+    app.window.global::<Nav>().set_side(Side::NowPlaying);
+    app.ui.player(playing(PlaybackStatus::Playing));
+    app.settle();
+    assert!(app.lyrics_asked().is_empty());
+    assert!(
+        ElementHandle::find_by_accessible_label(&app.window, "Lyrics from LRCLIB")
+            .next()
+            .is_none()
+    );
+
+    let (app, mut state) = with_lyrics(app);
+    app.window.global::<Nav>().set_side(Side::Closed);
+    app.sent();
+    let mut play = |n: u32| {
+        state.track = Some(track_row(n).track);
+        app.ui.player(state.clone());
+    };
+    play(1);
+    assert!(app.lyrics_asked().is_empty());
+
+    app.window.global::<Nav>().set_side(Side::NowPlaying);
+    app.settle();
+    assert_eq!(
+        app.lyrics_asked().len(),
+        0,
+        "the first song is still being looked up"
+    );
+    // The song changed twice meanwhile, so only the last one is asked for.
+    play(2);
+    app.lyrics_arrive(0, Ok(mock::lyrics(0)));
+    assert_eq!(app.lyrics_asked(), [track_row(2).track.name]);
+    let lyrics = app.window.global::<Lyrics>();
+    assert_eq!(lyrics.get_state(), LyricsState::Loading);
+
+    // Turning it off ignores the answer.
+    lyrics.invoke_enable(false);
+    app.lyrics_arrive(2, Ok(mock::lyrics(2)));
+    assert_eq!(lyrics.get_lines().row_count(), 0);
+    assert!(matches!(
+        &app.commands()[..],
+        [Command::SavePreferences(preferences)] if !preferences.show_lyrics
+    ));
+}
+
+#[test]
+fn lyrics_follow_the_song() {
+    let (app, mut state) = with_lyrics(harness());
+    app.lyrics_arrive(0, Ok(mock::lyrics(0)));
+    let lyrics = app.window.global::<Lyrics>();
+    // The lines start at 10 seconds, one every 5 seconds.
+    let mut at = |position_ms| {
+        state.position_ms = position_ms;
+        app.ui.player(state.clone());
+        lyrics.get_current()
+    };
+    assert_eq!(at(0), -1);
+    assert_eq!(at(10_000), 0);
+    assert_eq!(at(29_999), 3);
+    assert_eq!(at(12_000), 0);
+
+    app.sent();
+    lyrics.invoke_seek(4);
+    assert!(matches!(&app.commands()[..], [Command::Seek(30_000)]));
+
+    for (n, expected) in [
+        (5, LyricsState::Plain),
+        (6, LyricsState::Missing),
+        (7, LyricsState::Missing),
+    ] {
+        state.track = Some(track_row(n).track);
+        app.ui.player(state.clone());
+        app.lyrics_arrive(n, Ok(mock::lyrics(n)));
+        assert_eq!(lyrics.get_state(), expected);
+        assert_eq!(lyrics.get_current(), -1);
+    }
+}
+
+#[test]
+fn failed_lyrics_can_be_tried_again() {
+    let (app, state) = with_lyrics(harness());
+    app.sent();
+    let error = AppError::new(ErrorKind::Network, "Couldn't get lyrics from LRCLIB.");
+    app.lyrics_arrive(0, Err(error));
+    app.ui.player(state);
+    assert!(app.lyrics_asked().is_empty());
+
+    app.element("Try again").invoke_accessible_default_action();
+    assert_eq!(app.lyrics_asked().len(), 1);
+}
+
+#[test]
+fn the_full_view_stays_on_the_current_line_until_the_user_scrolls() {
+    let (app, mut state) = with_lyrics(harness());
+    app.lyrics_arrive(0, Ok(mock::lyrics(0)));
+    let lyrics = app.window.global::<Lyrics>();
+    app.element("Open lyrics")
+        .invoke_accessible_default_action();
+    app.settle();
+    assert!(lyrics.get_open());
+    let mut sing = |line: u64| {
+        state.position_ms = 10_000 + line * 5_000;
+        app.ui.player(state.clone());
+        app.wait(600);
+    };
+    // Finds the line by its place in the list, because the words repeat.
+    let middle = |line: usize| {
+        let mut lines = ElementHandle::find_by_element_type_name(&app.window, "LyricLine");
+        let line = lines.find(|element| element.accessible_item_index() == Some(line));
+        centre(&line.expect("a line")).y
+    };
+    sing(10);
+    let place = middle(10);
+    sing(16);
+    assert!((middle(16) - place).abs() < 1.0);
+
+    let back =
+        || ElementHandle::find_by_accessible_label(&app.window, "Back to current line").next();
+    assert!(back().is_none());
+    app.window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(640.0, 400.0),
+            delta_x: 0.0,
+            delta_y: 300.0,
+        });
+    app.wait(600);
+    let scrolled = middle(16);
+    assert!(scrolled > place + 200.0);
+    sing(17);
+    assert_eq!(middle(16), scrolled, "it stays where the user scrolled");
+    app.click(&back().expect("a way back"));
+    app.wait(600);
+    assert!((middle(17) - place).abs() < 1.0);
+    assert!(back().is_none());
+
+    app.press(Key::Escape);
+    assert!(!lyrics.get_open());
 }

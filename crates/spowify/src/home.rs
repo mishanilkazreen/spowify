@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use spowify_core::model::ImageSize;
 use spowify_core::spotify::{Card, CardKind, HeardTrack, PlayRequest};
 
 const TILES: usize = 6;
@@ -17,6 +18,7 @@ pub struct CarryOn {
     /// The last song played from it. Spotify doesn't say how much of the song was played.
     pub last_song: String,
     pub image_url: Option<String>,
+    pub image_sizes: Vec<ImageSize>,
     pub request: PlayRequest,
 }
 
@@ -46,6 +48,7 @@ pub fn carry_on(
                     detail: "Playlist".into(),
                     last_song: track.name.clone(),
                     image_url: card.image_url.clone(),
+                    image_sizes: card.image_sizes.clone(),
                     request: resume(&card.uri),
                 });
             }
@@ -60,6 +63,7 @@ pub fn carry_on(
                 detail: track.artists.first()?.name.clone(),
                 last_song: track.name.clone(),
                 image_url: track.image_url.clone(),
+                image_sizes: track.image_sizes.clone(),
                 request: resume(uri),
             })
         })

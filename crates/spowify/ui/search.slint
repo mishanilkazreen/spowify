@@ -1,5 +1,5 @@
 // The results of a search on Spotify.
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Button, Cover, Detail, Label, Press } from "controls.slint";
 import { CardShelf } from "cards.slint";
@@ -39,7 +39,6 @@ export component SearchPage inherits Rectangle {
     scroll := ScrollView {
         property <string> searched: Search.text;
         changed searched => { self.content-y = 0px; }
-        horizontal-scrollbar-policy: always-off;
         content-width: self.visible-width;
         content-height: page.preferred-height;
         page := VerticalLayout {

@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 use slint::{ComponentHandle, ModelRc};
 use spowify_core::error::Result;
 use spowify_core::model::Track;
-use spowify_core::spotify::{Card, HeardTrack, PlayRequest};
+use spowify_core::spotify::{Card, CardKind, HeardTrack, PlayRequest};
 
 use super::Ui;
-use super::shared::{Shared, shape_of};
+use super::shared::{Art, Shared, Sizes};
 use crate::controller::Request;
 use crate::covers::Shape;
 use crate::format::{ago, clock};
@@ -62,6 +62,16 @@ impl HomeState {
         let history = self.history.borrow();
         let heard = history.iter().find(|heard| heard.track.uri == uri)?;
         Some(heard.track.clone())
+    }
+
+    /// Returns when a song by this artist was last played.
+    pub fn last_heard(&self, artist_id: &str) -> Option<String> {
+        let history = self.history.borrow();
+        let heard = history.iter().find(|heard| {
+            let mut artists = heard.track.artists.iter();
+            artists.any(|artist| artist.id.as_deref() == Some(artist_id))
+        })?;
+        heard.played_at.clone()
     }
 
     pub fn clear(&self) {
@@ -138,6 +148,7 @@ impl Ui {
                 self.home.activity.show(history.clone());
                 *self.home.history.borrow_mut() = history;
                 self.home.loaded_at.set(Some(Instant::now()));
+                self.show_stats();
             }
             Err(error) => {
                 self.home.failed.set(true);
@@ -174,9 +185,16 @@ impl Ui {
 
     pub(super) fn show_carry_cover(&self) {
         let carry_on = self.home.carry_on.borrow();
-        let url = carry_on.as_ref().and_then(|c| c.image_url.as_deref());
-        let shape = carry_on.as_ref().map_or(Shape::Whole, |c| shape_of(c.kind));
-        let art = self.shared.art(url, |sizes| sizes.hero, shape);
+        let art = carry_on.as_ref().map_or_else(Art::default, |found| {
+            let (url, offered) = (found.image_url.as_deref(), &found.image_sizes);
+            let side = |sizes: &Sizes| sizes.hero;
+            match (found.kind, &found.request) {
+                (CardKind::Playlist, PlayRequest::Context { uri, .. }) => {
+                    self.shared.playlist_art(uri, url, offered, side)
+                }
+                _ => self.shared.art(url, offered, side, Shape::Whole),
+            }
+        });
         self.with_window(|window| {
             let home = window.global::<Home>();
             home.set_carry_cover(art.image);

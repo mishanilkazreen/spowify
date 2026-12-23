@@ -1,4 +1,4 @@
-//! A fake Spotify server for tests.
+//! A fake web server for tests, mostly of the Spotify client.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -12,16 +12,24 @@ use tokio::net::{TcpListener, TcpStream};
 use super::{Endpoints, MemoryStore, SecretStore, SpotifyClient, lock};
 
 #[derive(Clone)]
-pub(super) struct Request {
+pub(crate) struct Request {
     pub method: String,
     pub path: String,
     query: String,
     pub body: String,
+    /// The request line and the headers.
+    head: String,
 }
 
 impl Request {
-    pub(super) fn query(&self, name: &str) -> String {
+    pub(crate) fn query(&self, name: &str) -> String {
         pairs(&self.query).remove(name).unwrap_or_default()
+    }
+
+    pub(crate) fn header(&self, name: &str) -> &str {
+        let mut headers = self.head.lines().filter_map(|line| line.split_once(':'));
+        let found = headers.find(|(other, _)| other.eq_ignore_ascii_case(name));
+        found.map_or("", |(_, value)| value.trim())
     }
 
     pub(super) fn form(&self) -> HashMap<String, String> {
@@ -40,14 +48,14 @@ fn pairs(encoded: &str) -> HashMap<String, String> {
 }
 
 #[derive(Clone)]
-pub(super) struct Reply {
+pub(crate) struct Reply {
     status: u16,
     body: String,
     retry_after: Option<u64>,
 }
 
 impl Reply {
-    pub(super) fn new(status: u16, body: &str) -> Self {
+    pub(crate) fn new(status: u16, body: &str) -> Self {
         Self {
             status,
             body: body.to_owned(),
@@ -55,23 +63,23 @@ impl Reply {
         }
     }
 
-    pub(super) fn json(body: &str) -> Self {
+    pub(crate) fn json(body: &str) -> Self {
         Self::new(200, body)
     }
 
-    pub(super) fn retry_after(mut self, secs: u64) -> Self {
+    pub(crate) fn retry_after(mut self, secs: u64) -> Self {
         self.retry_after = Some(secs);
         self
     }
 }
 
-pub(super) struct Server {
+pub(crate) struct Server {
     url: String,
     seen: Arc<Mutex<Vec<Request>>>,
 }
 
 impl Server {
-    pub(super) async fn start(handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
+    pub(crate) async fn start(handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -100,7 +108,11 @@ impl Server {
         .await
     }
 
-    pub(super) fn requests(&self) -> Vec<Request> {
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub(crate) fn requests(&self) -> Vec<Request> {
         lock(&self.seen).clone()
     }
 
@@ -180,6 +192,7 @@ fn parse(received: &[u8]) -> Option<Request> {
         path: path.to_owned(),
         query: query.to_owned(),
         body: body.to_owned(),
+        head: head.to_owned(),
     })
 }
 

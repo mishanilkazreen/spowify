@@ -103,6 +103,9 @@ impl Ui {
         let duplicate = track.is_some() && self.burrow.holds(uri);
         self.with_window(|window| {
             let burrow = window.global::<Burrow>();
+            if let Some(track) = &track {
+                burrow.set_dragged(self.shared.song_row(track, String::new()));
+            }
             burrow.set_dragging(track.is_some());
             burrow.set_duplicate(duplicate);
         });

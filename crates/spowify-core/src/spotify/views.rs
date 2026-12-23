@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{NamedRef, Track};
+use crate::model::{ImageSize, NamedRef, Track};
 
 use super::wire;
 
@@ -46,6 +46,9 @@ pub struct Card {
     pub name: String,
     pub subtitle: String,
     pub image_url: Option<String>,
+    /// Every size of the picture, if known. Only the native interface uses this.
+    #[serde(skip)]
+    pub image_sizes: Vec<ImageSize>,
     /// True for playlists the user can add tracks to.
     pub editable: bool,
     /// True for playlists the user created, not ones shared with them.
@@ -231,6 +234,19 @@ pub(super) fn image_url(images: Option<Vec<wire::Image>>) -> Option<String> {
         .and_then(|image| image.url)
 }
 
+fn image_sizes(images: Option<&[wire::Image]>) -> Vec<ImageSize> {
+    images
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|image| {
+            Some(ImageSize {
+                url: image.url.clone()?,
+                side: image.width?.min(image.height?),
+            })
+        })
+        .collect()
+}
+
 fn artist_refs(artists: Option<Vec<Option<wire::Artist>>>) -> Vec<NamedRef> {
     present(artists, |artist| {
         Some(NamedRef {
@@ -255,6 +271,7 @@ pub(super) fn track(track: wire::Track) -> Option<Track> {
         }
         None => (None, None),
     };
+    let images = album_images.or(track.images);
     Some(Track {
         id: track.id,
         name: track.name.unwrap_or_default(),
@@ -263,7 +280,8 @@ pub(super) fn track(track: wire::Track) -> Option<Track> {
         playable: !local && track.is_playable.unwrap_or(true),
         artists: artist_refs(track.artists),
         album,
-        image_url: image_url(album_images.or(track.images)),
+        image_sizes: image_sizes(images.as_deref()),
+        image_url: image_url(images),
         uri,
     })
 }
@@ -291,6 +309,7 @@ fn card(
         uri,
         name: name.unwrap_or_default(),
         subtitle,
+        image_sizes: image_sizes(images.as_deref()),
         image_url: image_url(images),
         editable: false,
         owned: false,
@@ -362,6 +381,7 @@ pub(super) fn album_track(album: &Card, wire: wire::Track) -> Option<Track> {
         name: album.name.clone(),
     });
     track.image_url.clone_from(&album.image_url);
+    track.image_sizes.clone_from(&album.image_sizes);
     Some(track)
 }
 

@@ -1,5 +1,5 @@
 // The tray for songs at the bottom of the library column.
-import { ListView } from "std-widgets.slint";
+import { ListView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Button, Cover, Detail, Icon, IconButton, Label, Press } from "controls.slint";
@@ -10,8 +10,8 @@ component Tab inherits Press {
     in property <bool> hovering;
     property <string> status: Burrow.dragging
         ? (Burrow.duplicate ? "Already in here" : hovering ? "Let go to add" : "Drop it here")
-        : Burrow.songs.length > 0 ? Burrow.count : root.width < Theme.tray-narrow ? "Empty" : "Drag songs here";
-    label: Burrow.name + ", " + status;
+        : Burrow.songs.length > 0 ? Burrow.count : Burrow.open ? "" : "Drag songs";
+    label: Burrow.name + (status == "" ? "" : ", " + status);
     height: 44px;
     border-radius: Theme.radius-card;
     accessible-expandable: true;
@@ -46,16 +46,12 @@ export component BurrowTray inherits Rectangle {
     TouchArea { }
     area := DropArea {
         can-drop(event) => { Burrow.dragging && !Burrow.duplicate ? DragAction.copy : DragAction.none }
-        dropped(event) => {
-            Burrow.drop();
-            DragAction.copy
-        }
         content := VerticalLayout {
             Tab { hovering: area.has-drag; }
             if Burrow.open && Burrow.songs.length == 0: HorizontalLayout {
                 padding: Theme.gap-medium;
                 padding-top: 0px;
-                Detail { text: "Drag songs here to keep them for later."; wrap: word-wrap; }
+                Detail { text: "Drag songs here to create a playlist or save them"; wrap: word-wrap; }
             }
             if Burrow.open && Burrow.songs.length > 0: VerticalLayout {
                 padding-left: Theme.gap;

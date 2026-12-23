@@ -1,7 +1,8 @@
-import { LineEdit, ScrollView } from "std-widgets.slint";
+import { LineEdit, Switch } from "std-widgets.slint";
+import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Button, Label } from "controls.slint";
-import { Setup, SoloistStage } from "state.slint";
+import { Lyrics, Setup, SoloistStage } from "state.slint";
 
 component Heading inherits Label {
     font-size: Theme.text-title;
@@ -105,5 +106,17 @@ export component SetupPage inherits ScrollView {
                 Button { text: "Restart the player"; clicked => { Setup.restart(); } }
             }
         }
+
+        Rectangle { height: Theme.gap-large; }
+        Heading { text: "Lyrics"; }
+        HorizontalLayout {
+            alignment: start;
+            Switch {
+                text: "Show lyrics";
+                checked: Lyrics.enabled;
+                toggled => { Lyrics.enable(self.checked); }
+            }
+        }
+        Explain { text: "Finds lyrics on LRCLIB by sending it the song's title, artist, album and length. Spotify's rules don't allow apps to show lyrics from other services, so turning this on could put your developer access at risk."; }
     }
 }

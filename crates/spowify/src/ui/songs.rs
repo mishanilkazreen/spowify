@@ -1,14 +1,16 @@
 //! Handles the page for playlists, albums and Liked songs.
 
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use spowify_core::error::Result;
-use spowify_core::model::Track;
+use spowify_core::model::{ImageSize, Track};
 use spowify_core::spotify::{AlbumDetail, Card, Page, PlayRequest, PlaylistDetail, TrackRow};
 
-use super::shared::{Shared, album_kind, link};
+use super::shared::{Shared, Sizes, album_kind, link};
 use super::{Ui, initial};
 use crate::backend::Command;
 use crate::controller::{Request, Source, album_rows};
@@ -17,9 +19,13 @@ use crate::filters::SongFilter;
 use crate::format::{clock, hours_and_minutes, plain_text, songs};
 use crate::library::{Pager, play_from};
 use crate::links;
+use crate::lookahead::LookAhead;
 use crate::models::Rows;
 use crate::recent::Recent;
 use crate::{AppWindow, NameLink, Order, Saved, SongRow, Songs};
+
+/// How often to choose which covers to load ahead while the page scrolls.
+const LOOK_AHEAD_EVERY: Duration = Duration::from_millis(100);
 
 /// The details of the playlist or album, without its songs.
 #[derive(Default)]
@@ -29,6 +35,7 @@ struct About {
     description: String,
     owner: String,
     image_url: Option<String>,
+    image_sizes: Vec<ImageSize>,
     editable: bool,
     /// `None` until the playlist has loaded.
     public: Option<bool>,
@@ -154,6 +161,11 @@ pub struct SongsState {
     /// Shows the placeholders if the songs take long.
     slow: Timer,
     pub rows: Rc<Rows<TrackRow, SongRow>>,
+    /// The rows on screen.
+    visible: RefCell<Range<usize>>,
+    ahead: RefCell<LookAhead>,
+    /// Runs while the page scrolls, to load covers ahead.
+    look_ahead: Timer,
 }
 
 impl SongsState {
@@ -168,11 +180,35 @@ impl SongsState {
             rows: Rc::new(Rows::new(move |row: &TrackRow| {
                 shared.song_row(&row.track, clock(row.track.duration_ms))
             })),
+            visible: RefCell::default(),
+            ahead: RefCell::default(),
+            look_ahead: Timer::default(),
         }
     }
 
     pub fn source(&self) -> Option<Source> {
         self.source.borrow().clone()
+    }
+
+    /// Counts an artist's Liked songs. Returns `None` unless every Liked song has loaded.
+    fn liked_by_artist(&self, id: &str, is_liked: impl Fn(&str) -> bool) -> Option<usize> {
+        let count = |list: &List| {
+            let by_artist = |track: &Track| {
+                let mut artists = track.artists.iter();
+                artists.any(|artist| artist.id.as_deref() == Some(id)) && is_liked(&track.uri)
+            };
+            let songs = list.all.iter();
+            list.pages
+                .is_complete()
+                .then(|| songs.filter(|row| by_artist(&row.track)).count())
+        };
+        if self.source() == Some(Source::Liked) {
+            return count(&self.list.borrow());
+        }
+        self.recent
+            .borrow_mut()
+            .get_mut(&Source::Liked)
+            .and_then(|list| count(list))
     }
 
     pub fn playlist_id(&self) -> Option<String> {
@@ -271,6 +307,16 @@ impl Ui {
         }));
         let ui = Rc::clone(self);
         page.on_current_row(move || ui.current_row());
+        let ui = Rc::downgrade(self);
+        page.on_scrolled(move |first, count| {
+            let Some(strong) = ui.upgrade() else { return };
+            let row = |n: i32| usize::try_from(n).unwrap_or(0);
+            strong
+                .songs
+                .visible
+                .replace(row(first)..row(first) + row(count));
+            strong.look_ahead_soon();
+        });
     }
 
     /// Shows a playlist, album or Liked songs. One that was open lately appears with its songs at
@@ -356,6 +402,35 @@ impl Ui {
                 opened_blank: matches!(source, Source::Playlist(_)),
                 ..About::default()
             },
+        }
+    }
+
+    /// Loads covers ahead after a short pause, unless that is already planned.
+    fn look_ahead_soon(self: &Rc<Self>) {
+        let timer = &self.songs.look_ahead;
+        if timer.running() {
+            return;
+        }
+        let ui = Rc::downgrade(self);
+        timer.start(TimerMode::SingleShot, LOOK_AHEAD_EVERY, move || {
+            if let Some(ui) = ui.upgrade() {
+                ui.look_ahead();
+            }
+        });
+    }
+
+    fn look_ahead(self: &Rc<Self>) {
+        let rows = self.songs.rows.items();
+        let visible = self.songs.visible.borrow();
+        let soon = self.songs.ahead.borrow_mut().step(&visible, rows.len());
+        let is_fast = soon.is_none();
+        let on_screen = rows.iter().skip(visible.start).take(visible.len());
+        self.shared.look_ahead(
+            on_screen.map(|row| &row.track),
+            soon.iter().flatten().map(|index| &rows[*index].track),
+        );
+        if is_fast {
+            self.look_ahead_soon();
         }
     }
 
@@ -510,6 +585,7 @@ impl Ui {
                 self.songs.show();
                 // The list only asks for more when its length changes, so ask here if it didn't.
                 let same_length = self.songs.rows.items().len() == before;
+                self.show_stats();
                 if same_length || needs_everything {
                     self.load_songs();
                 }
@@ -641,13 +717,17 @@ impl Ui {
     }
 
     pub(super) fn show_page_cover(&self) {
-        let shape = match *self.songs.source.borrow() {
-            Some(Source::Playlist(_)) => Shape::Square,
-            _ => Shape::Whole,
-        };
         let list = self.songs.list.borrow();
-        let url = list.about.image_url.as_deref();
-        let art = self.shared.art(url, |sizes| sizes.page, shape);
+        let about = &list.about;
+        let (url, offered) = (about.image_url.as_deref(), &about.image_sizes);
+        let side = |sizes: &Sizes| sizes.page;
+        // Without a title, the playlist is still loading and may have a picture.
+        let is_playlist = matches!(*self.songs.source.borrow(), Some(Source::Playlist(_)));
+        let art = if is_playlist && !about.title.is_empty() {
+            self.shared.playlist_art(&about.uri, url, offered, side)
+        } else {
+            self.shared.art(url, offered, side, Shape::Whole)
+        };
         self.with_window(|window| {
             let page = window.global::<Songs>();
             page.set_cover(art.image);
@@ -765,6 +845,11 @@ impl Ui {
         });
     }
 
+    pub(super) fn liked_songs_by(&self, artist_id: &str) -> Option<usize> {
+        self.songs
+            .liked_by_artist(artist_id, |uri| self.shared.saved_state(uri) != Saved::No)
+    }
+
     pub(super) fn rename_opened_playlist(&self, id: &str, name: &str, description: &str) {
         self.change_list(&Source::Playlist(id.to_owned()), |list| {
             list.about.title = name.to_owned();
@@ -797,6 +882,7 @@ fn about_card(card: &Card) -> About {
         uri: card.uri.clone(),
         title: card.name.clone(),
         image_url: card.image_url.clone(),
+        image_sizes: card.image_sizes.clone(),
         song_count: card.song_count,
         ..About::default()
     }

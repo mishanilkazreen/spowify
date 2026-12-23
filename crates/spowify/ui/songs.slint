@@ -1,8 +1,8 @@
 // The page for playlists, albums and Liked songs.
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { ArtistLinks, Badge, Button, Cover, Detail, Icon, IconButton, Label, LikedCover, Line, PageLink, Placeholder, PlayButton, TextButton } from "controls.slint";
+import { ArtistLinks, Badge, Button, Cover, Detail, Icon, IconButton, Label, LikedCover, Line, PageLink, Placeholder, PlayButton, SongPlay, TextButton } from "controls.slint";
 import { MenuFrame, MenuItem } from "menu.slint";
 import { Field } from "field.slint";
 import { KeyList, ListRow } from "list.slint";
@@ -200,9 +200,15 @@ component TableRow inherits ListRow {
     label: song.title + " by " + song.artist + (song.explicit ? ", explicit" : "") + ", " + song.time + (song.current ? ", now playing" : "") + (song.playable ? "" : ", not available");
     Columns {
         Rectangle {
+            property <bool> can-play: song.playable && (root.hovered || root.ring);
             width: 28px;
-            if song.current: Icon { source: Icons.playing; size: Theme.icon-small; tone: Theme.accent-text; }
-            if !song.current: Label { width: 100%; text: root.index + 1; color: Theme.muted; horizontal-alignment: center; }
+            if self.can-play: SongPlay {
+                title: song.title;
+                current: song.current;
+                play => { root.activated(); }
+            }
+            if song.current && !self.can-play: Icon { source: Icons.playing; size: Theme.icon-small; tone: Theme.accent-text; }
+            if !song.current && !self.can-play: Label { width: 100%; text: root.index + 1; color: Theme.muted; horizontal-alignment: center; }
         }
         HorizontalLayout {
             horizontal-stretch: 1;
@@ -256,10 +262,17 @@ export component SongsPage inherits Rectangle {
             property <int> first: clamp(floor((-self.content-y - top.preferred-height) / Theme.song-height), 0, Songs.rows.length);
             // Only creates the visible rows and reuses them while scrolling.
             property <int> in-sight: min(ceil(self.visible-height / Theme.song-height) + 1, Songs.rows.length - first);
+            property <int> loaded: Songs.rows.length;
+            property <string> uri: Songs.uri;
+            function report() { Songs.scrolled(self.first, self.in-sight); }
+            changed first => { self.report(); }
+            changed in-sight => { self.report(); }
+            changed loaded => { self.report(); }
+            changed uri => { self.report(); }
+            init => { self.report(); }
             // While nothing has loaded, placeholders fill the page or as much as the songs will.
             property <int> screenful: max(1, ceil((self.visible-height - top.preferred-height) / Theme.song-height));
             property <int> placeholders: !Songs.slow || !Songs.loading || Songs.rows.length > 0 ? 0 : Songs.expected < 0 ? screenful : min(screenful, Songs.expected);
-            horizontal-scrollbar-policy: always-off;
             content-y <=> Songs.scroll;
             content-width: self.visible-width;
             content-height: top.preferred-height + Songs.rows.length * Theme.song-height + 64px;

@@ -1,12 +1,14 @@
 // The panel on the right: Now playing, Coming up or listening activity.
-import { ListView, ScrollView } from "std-widgets.slint";
+import { ListView, ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ItemCard } from "cards.slint";
-import { ArtistLinks, Button, Cover, Detail, ExplicitMark, FollowButton, IconButton, Label, PageLink, Press } from "controls.slint";
+import { Button, Cover, Detail, ExplicitMark, FollowButton, IconButton, Label, PageLink } from "controls.slint";
+import { ScrollingArtists } from "names.slint";
 import { SaveButton } from "saving.slint";
 import { CompactSong } from "song_row.slint";
-import { Activity, CoverSizes, Home, Nav, NowCards, Playback, Queue, Saved, Side } from "state.slint";
+import { LyricsPreview } from "lyrics.slint";
+import { Activity, CoverSizes, Home, Lyrics, LyricsState, Nav, NowCards, Playback, Queue, Saved, Side, Stat } from "state.slint";
 
 component PanelHead inherits HorizontalLayout {
     in property <string> title;
@@ -41,21 +43,35 @@ component PanelCard inherits Rectangle {
 }
 
 component AboutArtist inherits PanelCard {
+    in property <length> space;
     title: "About the artist";
-    Press {
-        height: Theme.cover-portrait;
-        label: "Open " + NowCards.artist.name;
-        border-radius: Theme.radius-cover-large;
+    if NowCards.has-picture: TouchArea {
+        height: root.space - 2 * Theme.gap-medium;
+        mouse-cursor: pointer;
         clicked => { Nav.open-item(NowCards.artist.uri); }
+        Cover { side: parent.height; large: true; source: NowCards.picture; }
+    }
+    HorizontalLayout {
+        spacing: Theme.gap;
+        cross-axis-alignment: center;
         HorizontalLayout {
-            spacing: Theme.gap-medium;
-            Cover { side: Theme.cover-portrait; large: true; source: NowCards.picture; }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                Label { text: NowCards.artist.name; font-size: 16px; font-weight: Theme.bold; }
-                Detail { text: NowCards.summary; }
-            }
+            horizontal-stretch: 1;
+            alignment: start;
+            PageLink { to: NowCards.artist; tone: Theme.text; font-size: Theme.text-heading; font-weight: Theme.bold; }
+        }
+        if NowCards.followed != Saved.none: FollowButton { uri: NowCards.artist.uri; name: NowCards.artist.name; followed: NowCards.followed; }
+    }
+    for line in ceil(NowCards.stats.length / 2): HorizontalLayout {
+        property <length> column: (root.space - 2 * Theme.gap-medium - self.spacing) / 2;
+        spacing: Theme.gap;
+        alignment: start;
+        for i in min(2, NowCards.stats.length - line * 2): VerticalLayout {
+            property <Stat> stat: NowCards.stats[line * 2 + i];
+            width: column;
+            accessible-role: text;
+            accessible-label: stat.label + ": " + stat.value;
+            Label { text: stat.value; font-size: 16px; font-weight: Theme.bold; accessible-role: none; }
+            Detail { text: stat.label; accessible-role: none; }
         }
     }
 }
@@ -95,7 +111,6 @@ component MoreAlbums inherits PanelCard {
 }
 
 component NowPlaying inherits ScrollView {
-    horizontal-scrollbar-policy: always-off;
     content-width: self.visible-width;
     content-height: page.preferred-height;
     property <length> cover-side: floor((self.width - 28px) / 1px) * 1px;
@@ -108,6 +123,7 @@ component NowPlaying inherits ScrollView {
     init => {
         size-cover();
         NowCards.refresh();
+        Lyrics.refresh();
     }
     // Starts at the top for each song.
     property <string> song: Playback.uri;
@@ -149,7 +165,7 @@ component NowPlaying inherits ScrollView {
                         spacing: 6px;
                         cross-axis-alignment: center;
                         if Playback.explicit: ExplicitMark { }
-                        ArtistLinks { artists: Playback.artists; tone: Theme.text; font-size: Theme.text-size; horizontal-stretch: 1; }
+                        ScrollingArtists { tone: Theme.text; font-size: Theme.text-size; shared: true; }
                     }
                 }
                 IconButton { icon: Icons.open; label: "Open this song in Spotify"; tone: Theme.text; clicked => { Playback.open-in-spotify(); } }
@@ -161,15 +177,22 @@ component NowPlaying inherits ScrollView {
             padding-right: 14px;
             padding-bottom: 14px;
             spacing: Theme.gap;
+            if Lyrics.enabled: PanelCard {
+                property <bool> can-open: Lyrics.state == LyricsState.timed || Lyrics.state == LyricsState.plain;
+                title: "Lyrics";
+                action: can-open ? "Open lyrics" : "";
+                acted => { Lyrics.open = true; }
+                LyricsPreview { }
+            }
             PanelCard {
                 title: "Next in line";
                 action: "Open queue";
                 acted => { Nav.side = Side.coming-up; }
                 if Queue.rows.length == 0: Detail { text: "Nothing is queued."; }
-                if Queue.rows.length > 0: CompactSong { song: Queue.rows[0]; }
+                if Queue.rows.length > 0: CompactSong { song: Queue.rows[0]; can-play: true; play => { Queue.play(0); } }
             }
-            if NowCards.artist.uri != "": AboutArtist { }
-            if NowCards.people.length > 0: OnThisTrack { }
+            if NowCards.artist.uri != "": AboutArtist { space: root.cover-side; }
+            if NowCards.people.length > 1: OnThisTrack { }
             if NowCards.more.length > 0: MoreAlbums { space: root.cover-side; }
         }
     }
@@ -204,7 +227,7 @@ export component SidePanel inherits Rectangle {
             for next[i] in Queue.rows: HorizontalLayout {
                 // Leaves space for the scroll bar.
                 padding-right: 14px;
-                CompactSong { song: next; index: i; }
+                CompactSong { song: next; index: i; can-play: true; play => { Queue.play(i); } }
             }
         }
     }

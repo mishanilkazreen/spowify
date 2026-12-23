@@ -1,5 +1,5 @@
 // The page for an artist.
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Button, Cover, Detail, FollowButton, IconButton, Label, Placeholder, PlayButton } from "controls.slint";
@@ -28,7 +28,6 @@ export component ArtistPage inherits Rectangle {
         }
         changed content-y => { self.check-end(); }
         changed content-height => { self.check-end(); }
-        horizontal-scrollbar-policy: always-off;
         content-y <=> Artist.scroll;
         content-width: self.visible-width;
         content-height: top.preferred-height + root.lines * root.line-height + 48px;

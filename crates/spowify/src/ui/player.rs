@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, TimerMode, VecModel};
 use spowify_core::error::Result;
-use spowify_core::model::{PlaybackStatus, PlayerState, Queue, RepeatMode, Track};
+use spowify_core::model::{
+    PlaybackStatus, PlayerState, Queue, QueueEntry, QueueSource, RepeatMode, Track,
+};
 use spowify_core::spotify::{Device, PlayRequest};
 
 use super::Ui;
@@ -15,6 +17,7 @@ use crate::backend::Command;
 use crate::controller::Request;
 use crate::covers::Shape;
 use crate::format::{clock, now_ms, position_ms, start_times, wall_clock};
+use crate::library::play_tracks;
 use crate::models::Rows;
 use crate::{AppWindow, DeviceRow, Devices, NameLink, Playback, Repeat, Saved, SongRow, links};
 
@@ -25,11 +28,12 @@ const START_SLACK_MS: u64 = 1_500;
 
 pub struct Upcoming {
     pub track: Track,
+    source: QueueSource,
     starts_at: Option<u64>,
 }
 
 pub struct QueueState {
-    tracks: RefCell<Vec<Track>>,
+    entries: RefCell<Vec<QueueEntry>>,
     pub rows: Rc<Rows<Upcoming, SongRow>>,
 }
 
@@ -37,7 +41,7 @@ impl QueueState {
     pub fn new(shared: &Rc<Shared>) -> Self {
         let shared = Rc::clone(shared);
         Self {
-            tracks: RefCell::default(),
+            entries: RefCell::default(),
             rows: Rc::new(Rows::new(move |next: &Upcoming| {
                 let time = next.starts_at.map(wall_clock).unwrap_or_default();
                 shared.song_row(&next.track, time)
@@ -46,32 +50,34 @@ impl QueueState {
     }
 
     pub fn track(&self, uri: &str) -> Option<Track> {
-        let tracks = self.tracks.borrow();
-        tracks.iter().find(|track| track.uri == uri).cloned()
+        let entries = self.entries.borrow();
+        let mut tracks = entries.iter().map(|entry| &entry.track);
+        tracks.find(|track| track.uri == uri).cloned()
     }
 
     /// Updates the queue. Returns true if start times are known.
     fn show(&self, player: &PlayerState, now_ms: u64) -> bool {
-        let tracks = self.tracks.borrow();
-        let lengths: Vec<u64> = tracks.iter().map(|track| track.duration_ms).collect();
+        let entries = self.entries.borrow();
+        let lengths: Vec<u64> = entries.iter().map(|e| e.track.duration_ms).collect();
         let times = start_times(player, &lengths, now_ms);
         let time_of = |index: usize| times.as_ref().and_then(|times| times.get(index).copied());
 
         let unchanged = {
             let shown = self.rows.items();
-            shown.len() == tracks.len()
+            shown.len() == entries.len()
                 && shown
                     .iter()
-                    .zip(&*tracks)
+                    .zip(&*entries)
                     .enumerate()
-                    .all(|(i, (row, track))| {
-                        row.track.uri == track.uri && same_time(row.starts_at, time_of(i))
+                    .all(|(i, (row, entry))| {
+                        row.track.uri == entry.track.uri && same_time(row.starts_at, time_of(i))
                     })
         };
         if !unchanged {
-            let rows = tracks.iter().enumerate().map(|(index, track)| {
+            let rows = entries.iter().enumerate().map(|(index, entry)| {
                 Rc::new(Upcoming {
-                    track: track.clone(),
+                    track: entry.track.clone(),
+                    source: entry.source,
                     starts_at: time_of(index),
                 })
             });
@@ -91,10 +97,6 @@ fn same_time(a: Option<u64>, b: Option<u64>) -> bool {
 impl Ui {
     pub(super) fn connect_player(self: &Rc<Self>, window: &AppWindow) {
         let playback = window.global::<Playback>();
-        playback.on_first_letters(|text, count| {
-            let count = usize::try_from(count).unwrap_or(0);
-            text.chars().take(count).collect::<String>().into()
-        });
         playback.on_toggle(self.on(|ui| ui.toggle()));
         playback.on_next(self.on(|ui| ui.run(Command::Next)));
         playback.on_previous(self.on(|ui| ui.run(Command::Previous)));
@@ -122,6 +124,7 @@ impl Ui {
 
         let queue = window.global::<crate::Queue>();
         queue.set_rows(ModelRc::from(Rc::clone(&self.queue.rows)));
+        queue.on_play(self.on_index(|ui, index| ui.play_upcoming(index)));
 
         let devices = window.global::<Devices>();
         devices.on_refresh(self.on(|ui| ui.load_devices()));
@@ -148,6 +151,7 @@ impl Ui {
         self.show_page_playing();
         self.show_artist_playing();
         self.show_queue();
+        self.show_lyrics();
         self.tick();
 
         if !playing {
@@ -280,8 +284,10 @@ impl Ui {
     pub(super) fn show_player_covers(&self) {
         let state = self.player.borrow();
         let url = state.track.as_ref().and_then(|t| t.image_url.as_deref());
-        let small = self.shared.art(url, |sizes| sizes.bar, Shape::Whole);
-        let large = self.shared.art(url, |sizes| sizes.panel, Shape::Whole);
+        let offered = state.track.as_ref().map_or(&[][..], |t| &t.image_sizes);
+        let art = |side| self.shared.art(url, offered, side, Shape::Whole);
+        let small = art(|sizes| sizes.bar);
+        let large = art(|sizes| sizes.panel);
         self.with_window(|window| {
             let playback = window.global::<Playback>();
             playback.set_cover(small.image);
@@ -302,8 +308,7 @@ impl Ui {
 
     pub fn queue(&self, queue: Queue) {
         self.check_saved(queue.upcoming.iter().map(|entry| entry.track.uri.as_str()));
-        let tracks = queue.upcoming.into_iter().map(|entry| entry.track);
-        *self.queue.tracks.borrow_mut() = tracks.collect();
+        *self.queue.entries.borrow_mut() = queue.upcoming;
         self.show_queue();
     }
 
@@ -321,6 +326,42 @@ impl Ui {
                 .global::<crate::Queue>()
                 .set_note(SharedString::from(note));
         });
+    }
+
+    /// Plays a playlist, album or artist, or pauses it if it is playing.
+    pub(super) fn play_item(&self, uri: &str) {
+        if self.shared.is_playing_from(uri) {
+            return self.toggle();
+        }
+        self.play(PlayRequest::Context {
+            uri: uri.to_owned(),
+            offset_uri: None,
+        });
+    }
+
+    /// Jumps to a song that is coming up.
+    fn play_upcoming(&self, index: i32) {
+        let Some(next) = self.queue.rows.get(index) else {
+            return;
+        };
+        let context = self.player.borrow().context_uri.clone();
+        // Playing it in its context keeps the songs that follow.
+        if next.source == QueueSource::Context
+            && let Some(uri) = context.filter(|uri| !links::is_liked_songs(uri))
+        {
+            return self.play(PlayRequest::Context {
+                uri,
+                offset_uri: Some(next.track.uri.clone()),
+            });
+        }
+        let request = {
+            let rows = self.queue.rows.items();
+            let first = usize::try_from(index).unwrap_or(0);
+            play_tracks(rows.iter().skip(first).map(|next| &next.track))
+        };
+        if let Some(request) = request {
+            self.play(request);
+        }
     }
 
     pub(super) fn toggle(&self) {

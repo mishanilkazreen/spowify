@@ -337,6 +337,7 @@ impl Entity {
                 .collect(),
             album: parent.map(Entity::into_named_ref),
             image_url,
+            image_sizes: Vec::new(),
         })
     }
 

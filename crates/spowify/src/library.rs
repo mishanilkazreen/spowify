@@ -54,6 +54,11 @@ impl Pager {
         self.next != Some(0)
     }
 
+    /// Returns true if there is nothing more to load.
+    pub fn is_complete(&self) -> bool {
+        self.next.is_none()
+    }
+
     /// Returns the next offset and epoch to load. Returns `None` if a page is loading, the last
     /// one failed, or there are no more.
     pub fn request(&mut self) -> Option<(u32, u32)> {

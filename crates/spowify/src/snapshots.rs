@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use i_slint_backend_testing::{ElementHandle, ElementQuery};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, LogicalSize, PlatformError, Rgb8Pixel};
+use slint::{ComponentHandle, LogicalPosition, LogicalSize, Model, PlatformError, Rgb8Pixel};
+use spowify_core::Preferences;
 use spowify_core::model::{PlaybackStatus, PlayerState};
 use spowify_core::spotify::{Card, Profile};
 use tokio::runtime::Runtime;
@@ -23,10 +24,10 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use crate::backend::Backend;
 use crate::controller::{self, Event, Request};
-use crate::covers::Loader;
+use crate::covers::{Fetch, Loader};
 use crate::mock::{self, Mock, Scenario, album, artist, playlist, track_row};
 use crate::ui::Ui;
-use crate::{AppWindow, Burrow, Dialogs, Library, Nav, Page, Search, Side};
+use crate::{AppWindow, Burrow, Dialogs, Library, Lyrics, Nav, Page, Search, Side, Songs};
 
 /// Together these are longer than the pauses before covers reload and searches start.
 const QUIET_ROUNDS: u32 = 8;
@@ -68,21 +69,34 @@ struct Scene {
     answers: bool,
 }
 
+/// Makes up covers, but as slowly as a real download.
+struct SlowCovers;
+
+/// A guess at how long Spotify's servers take to send a cover.
+const COVER_DELAY: Duration = Duration::from_millis(80);
+
+impl Fetch for SlowCovers {
+    async fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
+        tokio::time::sleep(COVER_DELAY).await;
+        mock::Covers.fetch(url).await
+    }
+}
+
 impl Scene {
     fn new(scenario: Scenario) -> Self {
+        Self::with_covers(scenario, mock::Covers)
+    }
+
+    fn with_covers(scenario: Scenario, covers: impl Fetch) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .expect("runtime");
-        let (deliver, covers) = mpsc::unbounded_channel();
-        let loader = Loader::start(
-            runtime.handle(),
-            Arc::new(mock::Covers),
-            move |key, picture| {
-                let _ = deliver.send(Event::Cover { key, picture });
-            },
-        );
+        let (deliver, arrived) = mpsc::unbounded_channel();
+        let loader = Loader::start(runtime.handle(), Arc::new(covers), move |key, picture| {
+            let _ = deliver.send(Event::Cover { key, picture });
+        });
         let window = AppWindow::new().expect("window");
         let (sender, requests) = mpsc::unbounded_channel();
         let ui = Ui::new(&window, sender, loader);
@@ -92,7 +106,7 @@ impl Scene {
             ui,
             mock,
             requests,
-            covers,
+            covers: arrived,
             runtime,
             answers: true,
         }
@@ -128,6 +142,21 @@ impl Scene {
                 quiet = 0;
                 self.ui.event(cover);
             }
+        }
+    }
+
+    /// Answers what is waiting, without waiting for more.
+    fn answer(&mut self) {
+        while let Ok(request) = self.requests.try_recv() {
+            let event = self
+                .runtime
+                .block_on(controller::handle(&self.mock, request));
+            if let Some(event) = event {
+                self.ui.event(event);
+            }
+        }
+        while let Ok(cover) = self.covers.try_recv() {
+            self.ui.event(cover);
         }
     }
 
@@ -215,6 +244,48 @@ impl Scene {
         LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0)
     }
 
+    /// Moves the pointer onto the first element whose label matches.
+    fn hover(&self, matches: impl Fn(&str) -> bool + 'static) {
+        let position = self.find(matches);
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+    }
+
+    fn wheel(&self, position: LogicalPosition, delta_y: f32) {
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y,
+        });
+    }
+
+    fn scroll_panel(&self, delta_y: f32) {
+        let close = self.find(|label| label == "Close Kitchen Sunday");
+        self.wheel(LogicalPosition::new(close.x, close.y + 100.0), delta_y);
+    }
+
+    fn set_columns(&self, library: f32, panel: f32) {
+        self.ui.apply_preferences(Preferences {
+            library_width: Some(library),
+            panel_width: Some(panel),
+            show_lyrics: false,
+        });
+    }
+
+    /// Turns lyrics on and stops at 42 seconds of a song.
+    fn show_lyrics(&mut self, song: u32) {
+        self.window.global::<Lyrics>().invoke_enable(true);
+        let state = self.mock.player_state().borrow().clone();
+        self.ui.player(PlayerState {
+            track: Some(track_row(song).track),
+            position_ms: 42_000,
+            status: PlaybackStatus::Paused,
+            ..state
+        });
+        self.settle();
+    }
+
     fn search(&mut self, text: &str) {
         self.window.global::<Search>().invoke_accepted(text.into());
         self.settle();
@@ -243,7 +314,7 @@ const FULL: LogicalSize = LogicalSize::new(1440.0, 900.0);
 const SMALL: LogicalSize = LogicalSize::new(860.0, 560.0);
 
 /// Screens that are drawn in both themes and both sizes.
-const EVERYWHERE: [(&str, Arrange); 17] = [
+const EVERYWHERE: [(&str, Arrange); 25] = [
     ("home", |_| {}),
     ("playlist", |scene| scene.open_item(&playlist(0))),
     ("album", |scene| scene.open_item(&album(5))),
@@ -294,12 +365,88 @@ const EVERYWHERE: [(&str, Arrange); 17] = [
     }),
     ("filter-menu", |scene| scene.press("Sort and filter")),
     ("new-playlist", |scene| scene.press("New playlist")),
+    ("hover-song", |scene| {
+        scene.open_item(&playlist(0));
+        let song = track_row(2).track.name;
+        scene.hover(move |label| label.starts_with(&song));
+    }),
+    ("hover-tile", |scene| {
+        let name = playlist(1).name;
+        scene.hover(move |label| label == format!("Open {name}"));
+    }),
+    ("hover-card", |scene| {
+        scene.open(Page::Playlists);
+        let name = playlist(1).name;
+        scene.hover(move |label| label == format!("Open {name}"));
+    }),
+    ("scroll-bar", |scene| {
+        scene.open_item(&playlist(0));
+        scene.settle();
+        scene.wheel(LogicalPosition::new(450.0, 400.0), -300.0);
+    }),
+    ("wide-columns", |scene| scene.set_columns(420.0, 460.0)),
+    ("artist-card", |scene| scene.scroll_panel(-330.0)),
+    ("lyrics-card", |scene| scene.show_lyrics(0)),
+    ("lyrics", |scene| {
+        scene.show_lyrics(0);
+        scene.window.global::<Lyrics>().set_open(true);
+    }),
 ];
 
 /// Screens that are drawn once: the name, scenario, theme and size.
 type Screen = (&'static str, Scenario, bool, LogicalSize, Arrange);
 
-const ONCE: [Screen; 22] = [
+const ONCE: [Screen; 31] = [
+    ("no-pictures", Scenario::NoPictures, true, FULL, |_| {}),
+    (
+        "no-pictures-light",
+        Scenario::NoPictures,
+        false,
+        FULL,
+        |scene| {
+            scene.open(Page::Playlists);
+        },
+    ),
+    (
+        "no-pictures-page",
+        Scenario::NoPictures,
+        true,
+        FULL,
+        |scene| {
+            scene.open_item(&playlist(3));
+        },
+    ),
+    ("lyrics-plain", Scenario::Ready, true, FULL, |scene| {
+        scene.show_lyrics(5);
+        scene.window.global::<Lyrics>().set_open(true);
+    }),
+    ("lyrics-none", Scenario::Ready, false, SMALL, |scene| {
+        scene.show_lyrics(7);
+        scene.window.global::<Lyrics>().set_open(true);
+    }),
+    ("lyrics-scrolled", Scenario::Ready, true, SMALL, |scene| {
+        scene.show_lyrics(0);
+        scene.window.global::<Lyrics>().set_open(true);
+        scene.settle();
+        scene.wheel(LogicalPosition::new(400.0, 300.0), 200.0);
+    }),
+    (
+        "lyrics-instrumental",
+        Scenario::Ready,
+        false,
+        FULL,
+        |scene| {
+            scene.show_lyrics(6);
+        },
+    ),
+    ("narrow-columns", Scenario::Ready, true, FULL, |scene| {
+        scene.set_columns(216.0, 240.0);
+    }),
+    ("settings-end", Scenario::Ready, true, SMALL, |scene| {
+        scene.open(Page::Settings);
+        scene.settle();
+        scene.wheel(LogicalPosition::new(400.0, 300.0), -2_000.0);
+    }),
     ("playlist-unknown", Scenario::Ready, true, FULL, |scene| {
         scene.open_unanswered("spotify:playlist:p900");
     }),
@@ -526,4 +673,208 @@ fn time_resizing() {
         times.sort();
         println!("{page:?}: median {:?}, slowest {:?}", times[20], times[39]);
     }
+}
+
+/// The number of songs on show whose cover hasn't arrived.
+fn missing_covers(scene: &Scene) -> usize {
+    let rows = scene.window.global::<Songs>().get_rows();
+    let scroll = scene.window.global::<Songs>().get_scroll();
+    // The height of the header on this size of window.
+    let first = ((-scroll - 330.0) / 53.0).max(0.0) as usize;
+    (first..(first + 11).min(rows.row_count()))
+        .filter_map(|index| rows.row_data(index))
+        .filter(|row| row.cover.size().width == 0)
+        .count()
+}
+
+#[test]
+#[ignore = "measures how long covers take to appear"]
+fn time_covers() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    let platform = Headless {
+        screen: Rc::clone(&screen),
+        clock: Clock::Real(Instant::now()),
+    };
+    slint::platform::set_platform(Box::new(platform)).expect("platform");
+    let mut scene = Scene::with_covers(Scenario::Ready, SlowCovers);
+    screen.set_size(FULL);
+    let mut painter = Painter::new(&screen, FULL);
+    scene.window.show().expect("shown");
+    scene.start();
+    scene.settle();
+    let many = (0..1_100 - 81).map(|n| track_row(300 + n).track.uri);
+    let add = crate::backend::Command::AddToPlaylist {
+        playlist: playlist(23).id,
+        uris: many.collect(),
+    };
+    scene
+        .runtime
+        .block_on(scene.mock.run(add))
+        .expect("adds songs");
+
+    let started = Instant::now();
+    scene
+        .window
+        .global::<Nav>()
+        .invoke_open_item((&playlist(23).uri).into());
+    loop {
+        scene.answer();
+        painter.paint();
+        let shown = scene.window.global::<Songs>().get_rows().row_count() > 0;
+        if shown && missing_covers(&scene) == 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(4));
+    }
+    println!("First screen of covers: {:.0?}", started.elapsed());
+    thread::sleep(Duration::from_millis(600));
+
+    let page = LogicalPosition::new(700.0, 600.0);
+    for (what, step) in [("steady", 10.0_f32), ("quick", 40.0)] {
+        let (mut frames, mut blank, mut rows_ended) = (0, 0, 0);
+        for _ in 0..250 {
+            let started = Instant::now();
+            scene
+                .window
+                .window()
+                .dispatch_event(WindowEvent::PointerScrolled {
+                    position: page,
+                    delta_x: 0.0,
+                    delta_y: -step,
+                });
+            scene.answer();
+            painter.paint();
+            let missing = missing_covers(&scene);
+            frames += usize::from(missing > 0);
+            blank += missing;
+            let songs = scene.window.global::<Songs>();
+            let end = 330.0 + songs.get_rows().row_count() as f32 * 53.0;
+            rows_ended += usize::from(end < 760.0 - songs.get_scroll());
+            thread::sleep(Duration::from_millis(16).saturating_sub(started.elapsed()));
+        }
+        println!(
+            "{what} scroll: {frames} of 250 frames had a blank cover, {blank} blank rows in all, \
+             {rows_ended} frames reached the end of the loaded songs"
+        );
+    }
+}
+
+/// Draws like the real window does, which only repaints what changed.
+struct Painter {
+    screen: Rc<MinimalSoftwareWindow>,
+    pixels: Vec<Rgb8Pixel>,
+    width: usize,
+}
+
+impl Painter {
+    fn new(screen: &Rc<MinimalSoftwareWindow>, size: LogicalSize) -> Self {
+        let width = size.width as usize;
+        Self {
+            screen: Rc::clone(screen),
+            pixels: vec![Rgb8Pixel::default(); width * size.height as usize],
+            width,
+        }
+    }
+
+    fn paint(&mut self) {
+        slint::platform::update_timers_and_animations();
+        self.screen.draw_if_needed(|renderer| {
+            renderer.render(&mut self.pixels, self.width);
+        });
+    }
+}
+
+fn report(what: &str, mut times: Vec<Duration>) {
+    times.sort();
+    let limit = Duration::from_millis(16);
+    let slow = times.iter().filter(|time| **time > limit).count();
+    println!(
+        "{what}: median {:.1?}, slowest {:.1?}, {slow} of {} frames over 16 ms",
+        times[times.len() / 2],
+        times[times.len() - 1],
+        times.len()
+    );
+}
+
+impl Scene {
+    /// Turns the wheel over a place until `steps` frames are drawn, and returns their times.
+    fn scroll(
+        &mut self,
+        painter: &mut Painter,
+        position: LogicalPosition,
+        steps: u32,
+        delta_y: f32,
+    ) -> Vec<Duration> {
+        let mut times = Vec::new();
+        for _ in 0..steps {
+            let started = Instant::now();
+            self.window
+                .window()
+                .dispatch_event(WindowEvent::PointerScrolled {
+                    position,
+                    delta_x: 0.0,
+                    delta_y,
+                });
+            while let Ok(cover) = self.covers.try_recv() {
+                self.ui.event(cover);
+            }
+            painter.paint();
+            times.push(started.elapsed());
+            // Leaves time for covers to load, as a real display would.
+            thread::sleep(Duration::from_millis(8).saturating_sub(started.elapsed()));
+        }
+        times
+    }
+}
+
+#[test]
+#[ignore = "measures how long scrolling takes"]
+fn time_scrolling() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    let platform = Headless {
+        screen: Rc::clone(&screen),
+        clock: Clock::Real(Instant::now()),
+    };
+    slint::platform::set_platform(Box::new(platform)).expect("platform");
+    let mut scene = Scene::new(Scenario::Ready);
+    screen.set_size(FULL);
+    let mut painter = Painter::new(&screen, FULL);
+    scene.window.show().expect("shown");
+    scene.start();
+    scene.settle();
+    painter.paint();
+
+    let (page, library) = (
+        LogicalPosition::new(700.0, 600.0),
+        LogicalPosition::new(100.0, 400.0),
+    );
+    report("Library", scene.scroll(&mut painter, library, 100, -20.0));
+    report("Home", scene.scroll(&mut painter, page, 60, -10.0));
+
+    let extra = (200..209).map(|n| track_row(n).track.uri).collect();
+    let add = crate::backend::Command::AddToPlaylist {
+        playlist: playlist(23).id,
+        uris: extra,
+    };
+    scene
+        .runtime
+        .block_on(scene.mock.run(add))
+        .expect("adds songs");
+    scene.open_item(&playlist(23));
+    painter.paint();
+    // Loads the rest of the songs before measuring.
+    scene.window.global::<Songs>().invoke_need_more();
+    scene.settle();
+    painter.paint();
+    let songs = scene.window.global::<Songs>().get_rows();
+    assert_eq!(songs.row_count(), 90);
+    let arriving = scene.scroll(&mut painter, page, 200, -21.0);
+    report("90 songs, covers arriving", arriving);
+    scene.settle();
+    let back = scene.scroll(&mut painter, page, 200, 21.0);
+    report("90 songs, covers loaded", back);
+
+    scene.search("e");
+    painter.paint();
+    report("Search", scene.scroll(&mut painter, page, 60, -10.0));
 }

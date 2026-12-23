@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { ArtistLinks, Cover, Detail, ExplicitMark, Icon, Label, Press } from "controls.slint";
+import { ArtistLinks, Cover, Detail, ExplicitMark, Icon, Label, Press, SongPlay } from "controls.slint";
 import { SaveButton } from "saving.slint";
 import { SongDrag } from "drag.slint";
 import { Saved, SongRow } from "state.slint";
@@ -37,20 +37,37 @@ export component CompactSong inherits Rectangle {
 
     SongDrag {
         uri: song.saved == Saved.none ? "" : song.uri;
-        // Lies below the rest, so that the save button and the links get their own clicks.
-        if can-play && song.playable: Press {
-            border-radius: Theme.radius;
-            label: "Play " + song.title;
-            background: self.hovered ? Theme.text.with-alpha(6%) : transparent;
-            clicked => { root.play(); }
-        }
-        HorizontalLayout {
-            spacing: 10px;
-            cross-axis-alignment: center;
-            Cover { side: Theme.cover-row; source: song.cover; }
-            SongNames { song: root.song; opacity: root.song.playable ? 1 : 0.5; }
-            SaveButton { uri: song.uri; title: song.title; saved: song.saved; }
-            Detail { min-width: root.time-width; text: song.time; horizontal-alignment: right; }
+        area := TouchArea {
+            property <bool> shows-play: can-play && song.playable && self.has-hover;
+            // Lies below the rest, so that the save button and the links get their own clicks.
+            if can-play && song.playable: Press {
+                border-radius: Theme.radius;
+                label: "Play " + song.title;
+                background: area.has-hover ? Theme.text.with-alpha(6%) : transparent;
+                clicked => { root.play(); }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                cross-axis-alignment: center;
+                Cover { side: Theme.cover-row; source: song.cover; }
+                SongNames { song: root.song; opacity: root.song.playable ? 1 : 0.5; }
+                SaveButton { uri: song.uri; title: song.title; saved: song.saved; }
+                Rectangle {
+                    height: 100%;
+                    min-width: root.time-width;
+                    horizontal-stretch: 0;
+                    HorizontalLayout {
+                        Detail { min-width: root.time-width; text: area.shows-play ? "" : song.time; horizontal-alignment: right; }
+                    }
+                    if area.shows-play: SongPlay {
+                        x: parent.width - self.width;
+                        y: (parent.height - self.height) / 2;
+                        title: song.title;
+                        current: song.current;
+                        play => { root.play(); }
+                    }
+                }
+            }
         }
     }
 }

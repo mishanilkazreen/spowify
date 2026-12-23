@@ -1,13 +1,15 @@
 // Shows playlists, albums and artists as cards, in a row or on their own page.
-import { ListView } from "std-widgets.slint";
+import { ListView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Cover, Detail, IconButton, Label, Press, TextButton } from "controls.slint";
+import { CardPlay, Cover, Detail, IconButton, Label, Press, TextButton } from "controls.slint";
 import { CardRow, CoverSizes, Nav, Page, Playlists } from "state.slint";
 
 export component ItemCard inherits Press {
     in property <CardRow> card;
     in property <length> side;
+    property <bool> play-held;
+    property <bool> shows-play: root.hovered || root.has-focus || play-held;
     label: "Open " + card.name;
     width: side;
     height: side + 46px;
@@ -18,8 +20,23 @@ export component ItemCard inherits Press {
         spacing: 1px;
         Cover { side: root.side; large: true; source: card.cover; }
         Rectangle { height: 5px; }
-        Label { text: card.name; font-weight: Theme.strong; color: card.playing ? Theme.accent-text : Theme.text; }
-        Detail { text: card.detail; }
+        HorizontalLayout {
+            spacing: Theme.gap-small;
+            cross-axis-alignment: center;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 1px;
+                Label { text: card.name; font-weight: Theme.strong; color: card.playing ? Theme.accent-text : Theme.text; }
+                Detail { text: card.detail; }
+            }
+            if root.shows-play: Rectangle { width: Theme.play-small; }
+        }
+    }
+    if root.shows-play: CardPlay {
+        x: root.width - self.width;
+        y: root.side + 7px;
+        card: root.card;
+        held <=> root.play-held;
     }
 }
 

@@ -1,5 +1,5 @@
 // The library column on the left.
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Button, Cover, Detail, Icon, IconButton, Label, LikedCover, Press } from "controls.slint";
@@ -181,11 +181,11 @@ export component LibraryColumn inherits Rectangle {
             view-height: view.visible-height - root.tray-room;
 
             view := ScrollView {
+                bar-end: root.tray-room;
                 property <length> rows-height: Library.rows.length * Theme.row-height;
                 property <int> first: clamp(floor(-self.content-y / Theme.row-height), 0, Library.rows.length);
                 // Only creates the visible rows and reuses them while scrolling.
                 property <int> in-sight: min(ceil(self.visible-height / Theme.row-height) + 1, Library.rows.length - first);
-                horizontal-scrollbar-policy: always-off;
                 content-width: self.visible-width;
                 // Leaves room at the end, so that the last rows can be scrolled out from under the tray.
                 content-height: rows-height + (Library.loading || Library.failed ? 42px : 0px) + root.tray-room;

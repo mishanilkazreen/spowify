@@ -11,12 +11,16 @@ use std::time::Duration;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageReader, Limits};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
+use spowify_core::model::ImageSize;
 use tokio::runtime::Handle;
-use tokio::sync::Semaphore;
+use tokio::sync::Notify;
 
 use crate::tint::{self, CoverTint};
 
-const PARALLEL: usize = 4;
+const PARALLEL: usize = 8;
+/// How many covers that aren't visible yet can load at once. Fewer than `PARALLEL`, so that visible
+/// ones never have to wait for them.
+const PARALLEL_AHEAD: usize = 6;
 /// The most covers that can wait to load. Older requests are dropped.
 const MAX_WAITING: usize = 64;
 const MAX_DOWNLOAD_BYTES: usize = 4 * 1024 * 1024;
@@ -41,7 +45,8 @@ pub enum Shape {
     Square,
 }
 
-/// Identifies a loaded cover. `side` is its longest side in pixels.
+/// Identifies a loaded cover. `side` is its longest side in pixels. `url` is the picture's usual
+/// address, even if another size of it was downloaded.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CoverKey {
     pub url: String,
@@ -49,8 +54,29 @@ pub struct CoverKey {
     pub shape: Shape,
 }
 
+/// A cover to load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub key: CoverKey,
+    /// The address to download from.
+    pub source: String,
+}
+
+impl Job {
+    /// Picks the smallest size that is still sharp at `key.side`, or else the largest one.
+    pub fn new(key: CoverKey, offered: &[ImageSize]) -> Self {
+        let sharp = offered.iter().filter(|size| size.side >= key.side);
+        let source = sharp
+            .min_by_key(|size| size.side)
+            .or_else(|| offered.iter().max_by_key(|size| size.side))
+            .map_or_else(|| key.url.clone(), |size| size.url.clone());
+        Self { key, source }
+    }
+}
+
 pub trait Fetch: Send + Sync + 'static {
-    fn fetch(&self, url: &str) -> impl Future<Output = Option<Vec<u8>>> + Send;
+    /// Downloads a file, or returns why it couldn't. The reason must not contain the address.
+    fn fetch(&self, url: &str) -> impl Future<Output = Result<Vec<u8>, String>> + Send;
 }
 
 /// Downloads covers over https and refuses files that are too large.
@@ -68,23 +94,25 @@ impl Https {
 }
 
 impl Fetch for Https {
-    async fn fetch(&self, url: &str) -> Option<Vec<u8>> {
-        let mut response = self.0.get(url).send().await.ok()?.error_for_status().ok()?;
+    async fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
+        let reason = |error: reqwest::Error| error.without_url().to_string();
+        let answer = self.0.get(url).send().await.map_err(reason)?;
+        let mut response = answer.error_for_status().map_err(reason)?;
         let too_large = |length: usize| length > MAX_DOWNLOAD_BYTES;
         if response
             .content_length()
             .is_some_and(|length| usize::try_from(length).map_or(true, too_large))
         {
-            return None;
+            return Err("the file is too large".into());
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
+        while let Some(chunk) = response.chunk().await.map_err(reason)? {
             if too_large(bytes.len() + chunk.len()) {
-                return None;
+                return Err("the file is too large".into());
             }
             bytes.extend_from_slice(&chunk);
         }
-        Some(bytes)
+        Ok(bytes)
     }
 }
 
@@ -122,40 +150,65 @@ fn middle_square(picture: &DynamicImage) -> DynamicImage {
     picture.crop_imm((width - side) / 2, (height - side) / 2, side, side)
 }
 
-fn picture(bytes: &[u8], side: u32, shape: Shape) -> Option<Picture> {
-    let pixels = decode(bytes, side, shape)?;
-    let tint = tint::from_pixels(pixels.as_slice());
-    Some(Picture { pixels, tint })
+impl From<Pixels> for Picture {
+    fn from(pixels: Pixels) -> Self {
+        let tint = tint::from_pixels(pixels.as_slice());
+        Self { pixels, tint }
+    }
 }
 
-/// Covers that are waiting or loading. The newest request loads first.
+/// Downloads and decodes a cover. Fails with the reason.
+async fn load<F: Fetch>(fetcher: &F, job: &Job) -> Result<Picture, String> {
+    let bytes = fetcher.fetch(&job.source).await?;
+    let (side, shape) = (job.key.side, job.key.shape);
+    let decoded = tokio::task::spawn_blocking(move || decode(&bytes, side, shape)).await;
+    let pixels = decoded.ok().flatten().ok_or("not a readable picture")?;
+    Ok(pixels.into())
+}
+
+/// Covers that are waiting or loading.
 #[derive(Default)]
 struct Pending {
-    waiting: VecDeque<CoverKey>,
+    /// Covers that are visible. The newest request loads first.
+    waiting: VecDeque<Job>,
+    /// Covers that will be visible soon, in the order to load them. They wait for the visible ones.
+    ahead: VecDeque<Job>,
     active: HashSet<CoverKey>,
+    loading_ahead: usize,
 }
 
 impl Pending {
-    /// Returns true if the cover wasn't already waiting or loading.
-    fn push(&mut self, key: CoverKey) -> bool {
-        if self.active.contains(&key) {
-            return false;
+    fn push(&mut self, job: Job) {
+        if self.active.contains(&job.key) {
+            return;
         }
-        let already = self.waiting.iter().position(|waiting| *waiting == key);
-        if let Some(at) = already {
-            self.waiting.remove(at);
-        }
-        self.waiting.push_back(key);
+        self.waiting.retain(|waiting| waiting.key != job.key);
+        self.ahead.retain(|ahead| ahead.key != job.key);
+        self.waiting.push_back(job);
         if self.waiting.len() > MAX_WAITING {
             self.waiting.pop_front();
         }
-        already.is_none()
     }
 
-    fn pop(&mut self) -> Option<CoverKey> {
-        let key = self.waiting.pop_back()?;
-        self.active.insert(key.clone());
-        Some(key)
+    /// Replaces the covers to load ahead, which drops those that are now far away.
+    fn look_ahead(&mut self, jobs: Vec<Job>) {
+        self.ahead = jobs.into();
+        let (waiting, active) = (&self.waiting, &self.active);
+        self.ahead.retain(|job| {
+            !active.contains(&job.key) && !waiting.iter().any(|other| other.key == job.key)
+        });
+    }
+
+    /// Returns the next cover to load, and whether it is one to load ahead.
+    fn pop(&mut self) -> Option<(Job, bool)> {
+        let (job, is_ahead) = match self.waiting.pop_back() {
+            Some(job) => (job, false),
+            None if self.loading_ahead < PARALLEL_AHEAD => (self.ahead.pop_front()?, true),
+            None => return None,
+        };
+        self.loading_ahead += usize::from(is_ahead);
+        self.active.insert(job.key.clone());
+        Some((job, is_ahead))
     }
 }
 
@@ -163,7 +216,7 @@ impl Pending {
 #[derive(Clone)]
 pub struct Loader {
     pending: Arc<Mutex<Pending>>,
-    jobs: Arc<Semaphore>,
+    added: Arc<Notify>,
 }
 
 impl Loader {
@@ -176,7 +229,7 @@ impl Loader {
     ) -> Self {
         let loader = Self {
             pending: Arc::default(),
-            jobs: Arc::new(Semaphore::new(0)),
+            added: Arc::default(),
         };
         for _ in 0..PARALLEL {
             let loader = loader.clone();
@@ -188,27 +241,35 @@ impl Loader {
     }
 
     async fn work<F: Fetch>(&self, fetcher: &F, deliver: impl Fn(CoverKey, Option<Picture>)) {
-        while let Ok(job) = self.jobs.acquire().await {
-            job.forget();
-            // The queue is empty if the cover was dropped while waiting.
-            let Some(key) = self.lock().pop() else {
+        loop {
+            let next = self.lock().pop();
+            let Some((job, is_ahead)) = next else {
+                self.added.notified().await;
                 continue;
             };
-            let (side, shape) = (key.side, key.shape);
-            let picture = match fetcher.fetch(&key.url).await {
-                Some(bytes) => tokio::task::spawn_blocking(move || picture(&bytes, side, shape))
-                    .await
-                    .ok()
-                    .flatten(),
-                None => None,
-            };
-            deliver(key, picture);
+            let picture = load(fetcher, &job)
+                .await
+                .inspect_err(|reason| tracing::warn!(reason, "could not load a cover"))
+                .ok();
+            if is_ahead {
+                self.lock().loading_ahead -= 1;
+            }
+            deliver(job.key, picture);
         }
     }
 
-    pub fn request(&self, key: CoverKey) {
-        if self.lock().push(key) {
-            self.jobs.add_permits(1);
+    pub fn request(&self, job: Job) {
+        self.lock().push(job);
+        self.added.notify_one();
+    }
+
+    /// Loads covers that aren't visible yet, once no visible one is waiting. Replaces the ones from
+    /// the last call that haven't started.
+    pub fn look_ahead(&self, jobs: Vec<Job>) {
+        let count = jobs.len().min(PARALLEL_AHEAD);
+        self.lock().look_ahead(jobs);
+        for _ in 0..count {
+            self.added.notify_one();
         }
     }
 
@@ -217,12 +278,19 @@ impl Loader {
     }
 
     pub fn drop_waiting(&self) {
-        self.lock().waiting.clear();
+        let mut pending = self.lock();
+        pending.waiting.clear();
+        pending.ahead.clear();
     }
 
     #[cfg(test)]
     pub fn waiting(&self) -> usize {
         self.lock().waiting.len()
+    }
+
+    #[cfg(test)]
+    pub fn waiting_ahead(&self) -> usize {
+        self.lock().ahead.len()
     }
 
     fn lock(&self) -> MutexGuard<'_, Pending> {
@@ -361,19 +429,87 @@ mod tests {
         }
     }
 
+    fn job(n: usize) -> Job {
+        Job::new(key(n), &[])
+    }
+
+    fn next(pending: &mut Pending) -> Option<CoverKey> {
+        pending.pop().map(|(job, _)| job.key)
+    }
+
+    #[test]
+    fn picks_the_smallest_size_that_is_sharp() {
+        let offered = [640, 300, 64].map(|side| ImageSize {
+            url: format!("https://covers.invalid/size/{side}"),
+            side,
+        });
+        let picked = |side: u32| {
+            let key = CoverKey { side, ..key(0) };
+            Job::new(key, &offered).source
+        };
+
+        assert!(picked(40).ends_with("/64"));
+        assert!(picked(64).ends_with("/64"));
+        assert!(
+            picked(80).ends_with("/300"),
+            "a small row on a sharp screen"
+        );
+        assert!(picked(408).ends_with("/640"));
+        assert!(picked(900).ends_with("/640"), "nothing is large enough");
+        assert_eq!(job(3).source, key(3).url);
+    }
+
     #[test]
     fn serves_the_newest_request_first_and_drops_stale_ones() {
         let mut pending = Pending::default();
         for n in 0..MAX_WAITING + 2 {
-            assert!(pending.push(key(n)));
+            pending.push(job(n));
         }
-        assert!(!pending.push(key(5)), "asked for again, not added again");
+        pending.push(job(5));
+        assert_eq!(pending.waiting.len(), MAX_WAITING, "not added again");
 
-        assert_eq!(pending.pop(), Some(key(5)));
-        assert_eq!(pending.pop(), Some(key(MAX_WAITING + 1)));
-        assert!(!pending.push(key(5)), "already being fetched");
-        assert!(!pending.waiting.contains(&key(0)));
-        assert!(!pending.waiting.contains(&key(1)));
+        assert_eq!(next(&mut pending), Some(key(5)));
+        assert_eq!(next(&mut pending), Some(key(MAX_WAITING + 1)));
+        pending.push(job(5));
+        assert!(!pending.waiting.contains(&job(5)), "already loading");
+        assert!(!pending.waiting.contains(&job(0)));
+        assert!(!pending.waiting.contains(&job(1)));
+    }
+
+    #[test]
+    fn visible_covers_load_before_the_ones_ahead() {
+        let mut pending = Pending::default();
+        pending.look_ahead(vec![job(1), job(2), job(3)]);
+        pending.push(job(9));
+        // Scrolled into view.
+        pending.push(job(3));
+
+        let order: Vec<_> = std::iter::from_fn(|| next(&mut pending)).collect();
+        assert_eq!(order, [key(3), key(9), key(1), key(2)]);
+    }
+
+    #[test]
+    fn looking_ahead_again_drops_what_is_far_away() {
+        let mut pending = Pending::default();
+        pending.push(job(5));
+        pending.look_ahead((10..20).map(job).collect());
+        pending.look_ahead(vec![job(5), job(19), job(20)]);
+
+        let order: Vec<_> = std::iter::from_fn(|| next(&mut pending)).collect();
+        assert_eq!(order, [key(5), key(19), key(20)]);
+    }
+
+    #[test]
+    fn covers_ahead_leave_room_for_visible_ones() {
+        let mut pending = Pending::default();
+        pending.look_ahead((0..20).map(job).collect());
+
+        assert_eq!(
+            std::iter::from_fn(|| next(&mut pending)).count(),
+            PARALLEL_AHEAD
+        );
+        pending.push(job(30));
+        assert_eq!(next(&mut pending), Some(key(30)));
     }
 
     #[test]
@@ -398,17 +534,18 @@ mod tests {
     }
 
     impl Fetch for Counting {
-        async fn fetch(&self, _url: &str) -> Option<Vec<u8>> {
+        async fn fetch(&self, _url: &str) -> Result<Vec<u8>, String> {
             let running = self.running.fetch_add(1, Ordering::SeqCst) + 1;
             self.most.fetch_max(running, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(10)).await;
             self.running.fetch_sub(1, Ordering::SeqCst);
-            Some(png(8, 8, [9, 9, 9]))
+            Ok(png(8, 8, [9, 9, 9]))
         }
     }
 
     #[tokio::test]
     async fn fetches_a_few_at_a_time_and_delivers_each_once() {
+        const COUNT: usize = 3 * PARALLEL;
         let fetcher = Arc::new(Counting::default());
         let (sender, mut delivered) = mpsc::unbounded_channel();
         let loader = Loader::start(
@@ -419,12 +556,12 @@ mod tests {
             },
         );
 
-        for n in 0..12 {
-            loader.request(key(n));
-            loader.request(key(n));
+        for n in 0..COUNT {
+            loader.request(job(n));
+            loader.request(job(n));
         }
         let mut seen = HashSet::new();
-        for _ in 0..12 {
+        for _ in 0..COUNT {
             let (key, ok) = delivered.recv().await.expect("delivered");
             assert!(ok);
             assert!(seen.insert(key), "delivered twice");
@@ -437,11 +574,10 @@ mod tests {
     async fn plain_http_is_refused() {
         let fetcher = Https::new().expect("client");
 
-        assert!(
-            fetcher
-                .fetch("http://127.0.0.1:1/cover.png")
-                .await
-                .is_none()
-        );
+        let reason = fetcher
+            .fetch("http://127.0.0.1:1/cover.png")
+            .await
+            .expect_err("refused");
+        assert!(!reason.contains("127.0.0.1"), "{reason}");
     }
 }

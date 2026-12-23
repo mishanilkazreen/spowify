@@ -287,7 +287,10 @@ impl Ui {
     pub(super) fn show_artist_picture(&self) {
         let card = self.artist.card.borrow();
         let url = card.as_ref().and_then(|card| card.image_url.as_deref());
-        let art = self.shared.art(url, |sizes| sizes.page, Shape::Whole);
+        let offered = card.as_ref().map_or(&[][..], |card| &card.image_sizes);
+        let art = self
+            .shared
+            .art(url, offered, |sizes| sizes.page, Shape::Whole);
         self.with_window(|window| {
             let artist = window.global::<Artist>();
             artist.set_picture(art.image);

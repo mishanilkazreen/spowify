@@ -4,13 +4,14 @@ use std::future::Future;
 use std::sync::Arc;
 
 use spowify_core::error::{AppError, ErrorKind, Result};
+use spowify_core::lyrics::{Lyrics, LyricsSource, Song};
 use spowify_core::model::{PlayerState, Queue, RepeatMode, Track};
 use spowify_core::player::Player;
 use spowify_core::spotify::{
     AlbumDetail, ArtistDetail, Card, Device, HeardTrack, Page, PlayRequest, PlaylistDetail,
     Profile, SearchResults, TrackRow,
 };
-use spowify_core::{App, SetupStatus};
+use spowify_core::{App, Preferences, SetupStatus};
 use tokio::sync::watch;
 
 use crate::links;
@@ -51,6 +52,7 @@ pub enum Command {
     },
     Transfer(String),
     OpenInSpotify(String),
+    SavePreferences(Preferences),
 }
 
 pub trait Backend: Send + Sync + 'static {
@@ -59,6 +61,7 @@ pub trait Backend: Send + Sync + 'static {
     /// Returns setup status updates. Call it only once, inside a tokio runtime.
     fn setup_updates(&self) -> watch::Receiver<Option<SetupStatus>>;
     fn setup_status(&self) -> impl Future<Output = Result<SetupStatus>> + Send;
+    fn preferences(&self) -> impl Future<Output = Preferences> + Send;
     fn profile(&self) -> impl Future<Output = Result<Profile>> + Send;
     fn history(&self) -> impl Future<Output = Result<Vec<HeardTrack>>> + Send;
     fn playlists(&self, offset: u32) -> impl Future<Output = Result<Page<Card>>> + Send;
@@ -96,6 +99,7 @@ pub trait Backend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Page<Card>>> + Send;
     /// Checks whether each song or album is saved, or each artist followed. The answers are in the same order.
     fn check_saved(&self, uris: &[String]) -> impl Future<Output = Result<Vec<bool>>> + Send;
+    fn lyrics(&self, song: &Song) -> impl Future<Output = Result<Lyrics>> + Send;
     fn devices(&self) -> impl Future<Output = Result<Vec<Device>>> + Send;
     fn run(&self, command: Command) -> impl Future<Output = Result<()>> + Send;
 }
@@ -123,6 +127,10 @@ impl Backend for Live {
 
     async fn setup_status(&self) -> Result<SetupStatus> {
         self.0.setup_status().await
+    }
+
+    async fn preferences(&self) -> Preferences {
+        self.0.preferences().await
     }
 
     async fn profile(&self) -> Result<Profile> {
@@ -189,6 +197,10 @@ impl Backend for Live {
         self.0.spotify.check_saved(uris).await
     }
 
+    async fn lyrics(&self, song: &Song) -> Result<Lyrics> {
+        self.0.lyrics.find(song).await
+    }
+
     async fn devices(&self) -> Result<Vec<Device>> {
         let this_app = Some(self.0.player.device_name());
         self.0.spotify.devices(this_app).await
@@ -228,6 +240,7 @@ impl Backend for Live {
                     .update_playlist(&playlist, &name, &description)
                     .await
             }
+            Command::SavePreferences(preferences) => app.save_preferences(preferences).await,
             Command::Transfer(device_id) => app.spotify.transfer(&device_id).await,
             Command::OpenInSpotify(uri) => match links::web_address(&uri) {
                 Some(address) => open_in_browser(&address),

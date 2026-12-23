@@ -1,0 +1,233 @@
+// The lyrics of the playing song: a card for the side panel and a view that fills the window.
+import { ScrollView } from "scroll.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, Detail, IconButton, Label } from "controls.slint";
+import { DragBar, WindowButtons } from "topbar.slint";
+import { Frame, Lyrics, LyricsState, Playback } from "state.slint";
+
+component Credit inherits Detail {
+    text: "Lyrics from LRCLIB";
+}
+
+component RetryButton inherits Button {
+    text: "Try again";
+    outlined: true;
+    height: Theme.chip-height;
+    clicked => { Lyrics.retry(); }
+}
+
+// The words for a line, or dots while nobody sings.
+global Words {
+    public pure function of(line: string) -> string {
+        line == "" ? "\u{2022} \u{2022} \u{2022}" : line
+    }
+}
+
+export component LyricsPreview inherits VerticalLayout {
+    property <int> next: Lyrics.current + 1;
+    spacing: Theme.gap-small;
+    if Lyrics.note != "": Text { text: Lyrics.note; color: Theme.muted; font-size: Theme.text-small; wrap: word-wrap; }
+    if Lyrics.state == LyricsState.failed: HorizontalLayout {
+        alignment: start;
+        RetryButton { }
+    }
+    // Room for two rows, so that the cards below stay in place.
+    if Lyrics.state == LyricsState.timed: Text {
+        height: 48px;
+        text: Words.of(Lyrics.current < 0 ? "" : Lyrics.lines[Lyrics.current]);
+        color: Theme.text;
+        font-size: Theme.text-heading;
+        font-weight: Theme.bold;
+        wrap: word-wrap;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    if Lyrics.state == LyricsState.timed: Label {
+        text: root.next < Lyrics.lines.length ? Words.of(Lyrics.lines[root.next]) : "";
+        color: Theme.muted;
+    }
+    if Lyrics.state == LyricsState.plain: VerticalLayout {
+        for i in min(3, Lyrics.lines.length): Label { text: Lyrics.lines[i]; }
+    }
+    if Lyrics.state == LyricsState.timed || Lyrics.state == LyricsState.plain: Credit { font-size: Theme.text-tiny; }
+}
+
+component LyricLine inherits Rectangle {
+    in property <string> words;
+    in property <bool> timed;
+    in property <bool> current;
+    // Called when this line becomes the current one or moves while it is.
+    callback at(length);
+    callback chosen();
+    property <length> middle: self.y + self.height / 2;
+    function report() {
+        if (current) { at(middle); }
+    }
+    changed current => { report(); }
+    changed middle => { report(); }
+    init => { report(); }
+
+    height: text.preferred-height + (timed ? Theme.gap-large : Theme.gap-small);
+    accessible-role: list-item;
+    accessible-label: words;
+    accessible-action-default => { chosen(); }
+    text := Text {
+        width: 100%;
+        height: 100%;
+        text: root.timed ? Words.of(root.words) : root.words;
+        color: root.current || !root.timed || touch.has-hover ? Theme.text : Theme.muted;
+        animate color { duration: 200ms; }
+        font-size: root.timed ? Theme.text-hero : Theme.text-title;
+        font-weight: root.timed ? Theme.bold : Theme.strong;
+        wrap: word-wrap;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        enabled: root.timed;
+        mouse-cursor: root.timed ? pointer : default;
+        clicked => { root.chosen(); }
+    }
+}
+
+export component LyricsView inherits Rectangle {
+    property <bool> timed: Lyrics.state == LyricsState.timed;
+    // False after the user scrolls away from the current line.
+    property <bool> following: true;
+    property <length> line-middle;
+    property <length> followed;
+    property <bool> jumps;
+    animate followed { duration: root.jumps ? 0ms : 450ms; easing: ease-in-out; }
+    changed followed => {
+        if (following) { view.content-y = followed; }
+    }
+    function follow() {
+        // Starts from where the page is now.
+        jumps = true;
+        followed = view.content-y;
+        jumps = false;
+        followed = clamp(view.height * 0.42 - line-middle, min(0px, view.height - page.preferred-height), 0px);
+    }
+    function follow-again() {
+        following = true;
+        follow();
+        // The button that had the focus goes away.
+        scope.focus();
+    }
+    function scroll-by(distance: length) {
+        following = false;
+        view.content-y = clamp(view.content-y - distance, min(0px, view.height - page.preferred-height), 0px);
+    }
+    property <string> song: Playback.uri;
+    changed song => {
+        following = true;
+        line-middle = 0px;
+        view.content-y = 0px;
+    }
+    property <color> tint: Theme.tinted(Playback.tint);
+
+    background: @linear-gradient(180deg, root.tint.mix(Theme.background, 70%) 0%, Theme.background 75%);
+    init => { scope.focus(); }
+
+    // Keeps the pointer from what is behind.
+    TouchArea { }
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                Lyrics.open = false;
+                return accept;
+            }
+            if (event.text == " ") {
+                Playback.toggle();
+                return accept;
+            }
+            if (event.text == Key.UpArrow || event.text == Key.PageUp) {
+                root.scroll-by(event.text == Key.UpArrow ? -60px : -view.height * 80%);
+                return accept;
+            }
+            if (event.text == Key.DownArrow || event.text == Key.PageDown) {
+                root.scroll-by(event.text == Key.DownArrow ? 60px : view.height * 80%);
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            Rectangle {
+                height: Theme.top-height;
+                DragBar { }
+                HorizontalLayout {
+                    padding-left: Frame.left-room + Theme.gap-large;
+                    padding-right: Frame.own-buttons ? 0px : Theme.gap-medium;
+                    spacing: Theme.gap-medium;
+                    cross-axis-alignment: center;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Label { text: Playback.has-track ? Playback.title : "Nothing playing"; font-size: Theme.text-song; font-weight: Theme.bold; }
+                        Detail { text: Playback.artist; }
+                    }
+                    Button { text: "Close lyrics"; outlined: true; clicked => { Lyrics.open = false; } }
+                    if Frame.own-buttons: WindowButtons { }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                view := ScrollView {
+                    quiet: root.following;
+                    user-scrolled => { root.following = false; }
+                    content-width: self.visible-width;
+                    content-height: page.preferred-height;
+                    page := VerticalLayout {
+                        x: (view.visible-width - self.width) / 2;
+                        width: min(860px, view.visible-width);
+                        height: self.preferred-height;
+                        padding: Theme.gap-large;
+                        // The first and last lines can reach the middle too.
+                        padding-bottom: root.timed ? view.height / 2 : Theme.gap-large;
+                        alignment: start;
+                        accessible-role: list;
+                        accessible-label: "Lyrics";
+                        for words[i] in Lyrics.lines: LyricLine {
+                            accessible-item-index: i;
+                            words: words;
+                            timed: root.timed;
+                            current: root.timed && i == Lyrics.current;
+                            at(middle) => {
+                                root.line-middle = middle;
+                                if (root.following) { root.follow(); }
+                            }
+                            chosen => {
+                                Lyrics.seek(i);
+                                root.following = true;
+                            }
+                        }
+                    }
+                }
+                if Lyrics.note != "" || !Playback.has-track: VerticalLayout {
+                    alignment: center;
+                    spacing: Theme.gap-medium;
+                    Label { text: Playback.has-track ? Lyrics.note : "Nothing is playing."; font-size: Theme.text-title; horizontal-alignment: center; }
+                    if Lyrics.state == LyricsState.failed: HorizontalLayout {
+                        alignment: center;
+                        RetryButton { }
+                    }
+                }
+                if root.timed && !root.following: Button {
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - self.height - Theme.gap-medium;
+                    width: self.preferred-width;
+                    text: "Back to current line";
+                    primary: true;
+                    clicked => { root.follow-again(); }
+                }
+            }
+            HorizontalLayout {
+                height: 36px;
+                padding-left: Theme.gap-large;
+                cross-axis-alignment: center;
+                if root.timed || Lyrics.state == LyricsState.plain: Credit { }
+            }
+        }
+    }
+}
