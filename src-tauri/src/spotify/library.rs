@@ -44,8 +44,13 @@ impl SpotifyClient {
         if offset > MAX_PLAYLIST_OFFSET {
             return Err(invalid("Spotify doesn't list playlists that far."));
         }
-        let paging: wire::Paging<wire::Playlist> = self.get_page("/me/playlists", offset).await?;
-        Ok(views::page(paging, offset, views::playlist_card))
+        let (paging, me) = tokio::try_join!(
+            self.get_page::<wire::Playlist>("/me/playlists", offset),
+            self.profile()
+        )?;
+        Ok(views::page(paging, offset, |playlist| {
+            views::playlist_card(playlist, Some(&me.id))
+        }))
     }
 
     /// # Errors
@@ -53,12 +58,7 @@ impl SpotifyClient {
     /// Fails if signed out or the request fails.
     pub async fn saved_tracks(&self, offset: u32) -> Result<Page<TrackRow>> {
         let paging: wire::Paging<wire::SavedTrack> = self.get_page("/me/tracks", offset).await?;
-        Ok(views::page(paging, offset, |saved| {
-            Some(TrackRow {
-                track: views::track(saved.track?)?,
-                added_at: saved.added_at,
-            })
-        }))
+        Ok(views::positioned_page(paging, offset, views::saved_row))
     }
 
     /// # Errors

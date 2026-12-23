@@ -226,6 +226,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_client_id_is_not_held_back_by_the_old_ones_limit() {
+        let server = server(vec![
+            Reply::new(429, "").retry_after(120),
+            Reply::json("{}"),
+        ])
+        .await;
+        let client = server.client(Some(stored_sign_in()));
+        client.send(Method::GET, "/x", &[], None).await.unwrap_err();
+
+        client.set_client_id(&"a".repeat(32)).unwrap();
+        client.send(Method::GET, "/x", &[], None).await.unwrap_err();
+        client.set_client_id(&"b".repeat(32)).unwrap();
+
+        client.send(Method::GET, "/x", &[], None).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn never_retries_a_spent_quota_or_a_limited_write() {
         let quota = r#"{"error":{"status":429,"reason":"QUOTA_EXCEEDED"}}"#;
         for (method, body) in [(Method::GET, quota), (Method::POST, "")] {

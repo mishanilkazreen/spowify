@@ -68,16 +68,16 @@ impl SpotifyClient {
         if query.is_empty() {
             return Ok(SearchResults::default());
         }
-        let found: wire::Search = self
-            .get(
-                "/search",
-                &[
-                    ("q", &query),
-                    ("type", "track,album,artist,playlist"),
-                    ("limit", SEARCH_LIMIT),
-                ],
-            )
-            .await?;
+        let params = [
+            ("q", query.as_str()),
+            ("type", "track,album,artist,playlist"),
+            ("limit", SEARCH_LIMIT),
+        ];
+        let (found, me) =
+            tokio::join!(self.get::<wire::Search>("/search", &params), self.profile());
+        let found = found?;
+        // Without a profile the results still show, only not as editable.
+        let me = me.ok().map(|profile| profile.id);
         Ok(SearchResults {
             tracks: views::present(found.tracks.and_then(|page| page.items), views::track),
             albums: views::present(found.albums.and_then(|page| page.items), views::album_card),
@@ -85,10 +85,9 @@ impl SpotifyClient {
                 found.artists.and_then(|page| page.items),
                 views::artist_card,
             ),
-            playlists: views::present(
-                found.playlists.and_then(|page| page.items),
-                views::playlist_card,
-            ),
+            playlists: views::present(found.playlists.and_then(|page| page.items), |playlist| {
+                views::playlist_card(playlist, me.as_deref())
+            }),
         })
     }
 

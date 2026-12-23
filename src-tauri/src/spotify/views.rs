@@ -16,6 +16,8 @@ pub struct TrackRow {
     #[serde(flatten)]
     pub track: Track,
     pub added_at: Option<String>,
+    /// Index in Spotify's list, counting the entries that are skipped here.
+    pub position: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -35,6 +37,8 @@ pub struct Card {
     pub name: String,
     pub subtitle: String,
     pub image_url: Option<String>,
+    /// Only ever true for playlists the user can add tracks to.
+    pub editable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -131,7 +135,16 @@ pub enum PlayRequest {
 pub(super) fn page<W, T>(
     paging: wire::Paging<W>,
     offset: u32,
-    convert: impl FnMut(W) -> Option<T>,
+    mut convert: impl FnMut(W) -> Option<T>,
+) -> Page<T> {
+    positioned_page(paging, offset, |_, item| convert(item))
+}
+
+/// Like [`page`], also telling `convert` where each item sits in Spotify's list.
+pub(super) fn positioned_page<W, T>(
+    paging: wire::Paging<W>,
+    offset: u32,
+    mut convert: impl FnMut(u32, W) -> Option<T>,
 ) -> Page<T> {
     let raw = paging.items.unwrap_or_default();
     // Spotify counts the skipped items too.
@@ -140,7 +153,11 @@ pub(super) fn page<W, T>(
     Page {
         total: paging.total.unwrap_or(end),
         next_offset: (paging.next.is_some() && count > 0).then_some(end),
-        items: raw.into_iter().flatten().filter_map(convert).collect(),
+        items: raw
+            .into_iter()
+            .zip(0_u32..)
+            .filter_map(|(item, index)| convert(offset.saturating_add(index), item?))
+            .collect(),
     }
 }
 
@@ -230,6 +247,7 @@ fn card(
         name: name.unwrap_or_default(),
         subtitle,
         image_url: image_url(images),
+        editable: false,
     })
 }
 
@@ -287,24 +305,41 @@ pub(super) fn artist_card(artist: wire::Artist) -> Option<Card> {
     )
 }
 
-pub(super) fn playlist_card(playlist: wire::Playlist) -> Option<Card> {
+/// `me` is the signed-in user's id, to tell which playlists they can edit.
+pub(super) fn playlist_card(playlist: wire::Playlist, me: Option<&str>) -> Option<Card> {
+    let owner_id = playlist
+        .owner
+        .as_ref()
+        .and_then(|owner| owner.id.as_deref());
+    let editable =
+        playlist.collaborative.unwrap_or(false) || (owner_id.is_some() && owner_id == me);
     let owner = playlist.owner.and_then(|owner| owner.display_name);
-    card(
+    let card = card(
         CardKind::Playlist,
         playlist.id,
         playlist.uri,
         playlist.name,
         owner.unwrap_or_else(|| "Playlist".into()),
         playlist.images,
-    )
+    )?;
+    Some(Card { editable, ..card })
 }
 
-pub(super) fn playlist_row(entry: wire::PlaylistEntry) -> Option<TrackRow> {
+pub(super) fn saved_row(position: u32, saved: wire::SavedTrack) -> Option<TrackRow> {
+    Some(TrackRow {
+        track: track(saved.track?)?,
+        added_at: saved.added_at,
+        position,
+    })
+}
+
+pub(super) fn playlist_row(position: u32, entry: wire::PlaylistEntry) -> Option<TrackRow> {
     let mut row = track(entry.item.or(entry.track)?)?;
     row.playable &= !entry.is_local.unwrap_or(false);
     Some(TrackRow {
         track: row,
         added_at: entry.added_at,
+        position,
     })
 }
 
@@ -354,10 +389,8 @@ mod tests {
 
     #[test]
     fn views_match_the_contract() {
-        let row = playlist_row(from_json(json!({
-            "item": {"uri": "spotify:track:t1", "name": "One"}
-        })))
-        .unwrap();
+        let entry = json!({"item": {"uri": "spotify:track:t1", "name": "One"}});
+        let row = playlist_row(0, from_json(entry)).unwrap();
         let card = artist_card(from_json(json!({"id": "a1"}))).unwrap();
         let empty = || Page::<Card> {
             items: Vec::new(),
@@ -456,16 +489,51 @@ mod tests {
             "items": [null, {"item": null}, {"item": {"uri": "spotify:track:t"}}]
         }));
 
-        let page = page(paging, 3, playlist_row);
+        let page = positioned_page(paging, 3, playlist_row);
 
         assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].position, 5);
         assert_eq!(page.total, 9);
         assert_eq!(page.next_offset, Some(6));
     }
 
     #[test]
+    fn positions_count_the_entries_that_are_skipped() {
+        let track = |id: &str| json!({"track": {"uri": format!("spotify:track:{id}")}});
+        let paging = from_json(json!({"items": [track("a"), null, {"track": null}, track("b")]}));
+
+        let page = positioned_page(paging, 100, saved_row);
+
+        let positions: Vec<_> = page.items.iter().map(|row| row.position).collect();
+        assert_eq!(positions, [100, 103]);
+    }
+
+    #[test]
+    fn only_owned_and_collaborative_playlists_are_editable() {
+        let editable = |playlist: Value, me| {
+            playlist_card(from_json(playlist), me)
+                .expect("card")
+                .editable
+        };
+        let owned = json!({"id": "p", "owner": {"id": "me"}});
+        let other = json!({"id": "p", "owner": {"id": "them"}});
+        let shared = json!({"id": "p", "owner": {"id": "them"}, "collaborative": true});
+
+        assert!(editable(owned.clone(), Some("me")));
+        assert!(!editable(owned, None));
+        assert!(!editable(other, Some("me")));
+        assert!(editable(shared, Some("me")));
+        assert!(!editable(json!({"id": "p"}), None));
+        assert!(
+            !artist_card(from_json(json!({"id": "a"})))
+                .expect("card")
+                .editable
+        );
+    }
+
+    #[test]
     fn local_files_are_not_playable() {
-        let row = playlist_row(from_json(json!({
+        let entry = json!({
             "is_local": true,
             "track": {
                 "id": null,
@@ -473,8 +541,8 @@ mod tests {
                 "artists": [{"name": "A", "id": null}],
                 "album": {"name": "B", "images": null}
             }
-        })))
-        .unwrap();
+        });
+        let row = playlist_row(0, from_json(entry)).unwrap();
 
         assert!(!row.track.playable);
         assert_eq!(row.track.id, None);

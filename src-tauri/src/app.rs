@@ -1,8 +1,8 @@
 //! Puts the player, the Web API client and the settings together.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -16,6 +16,8 @@ use crate::settings::{self, Settings};
 use crate::spotify::{PlayRequest, SpotifyClient};
 
 const PLAYER_CACHE_MB: u32 = 1024;
+/// How often to ask the player whether an update is due. It checks once a day at most.
+const UPDATE_POLL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +33,7 @@ pub struct App {
     settings: Mutex<Settings>,
     settings_path: PathBuf,
     setup_changed: Notify,
+    client_id_from_env: bool,
     /// False when the developer chose their own Soloist, whose folder isn't ours to replace.
     manages_soloist: bool,
 }
@@ -46,11 +49,11 @@ pub fn start(handle: &AppHandle) -> std::result::Result<Arc<App>, Box<dyn std::e
     }
 
     let spotify = SpotifyClient::new()?;
-    if let Some(client_id) = env.client_id.as_ref().or(settings.client_id.as_ref())
-        && let Err(error) = spotify.set_client_id(client_id)
-    {
-        tracing::warn!(%error, "ignoring the saved Client ID");
-    }
+    let client_id_from_env = apply_client_id(
+        &spotify,
+        env.client_id.as_deref(),
+        settings.client_id.as_deref(),
+    );
 
     let manages_soloist = env.soloist_path.is_none();
     let folder = handle.path().app_local_data_dir()?.join("soloist");
@@ -64,7 +67,6 @@ pub fn start(handle: &AppHandle) -> std::result::Result<Arc<App>, Box<dyn std::e
         device_name: settings.device_name.clone().unwrap_or_default(),
         cache_size_mb: Some(PLAYER_CACHE_MB),
     };
-    let executable = config.executable.clone();
     let player = tauri::async_runtime::block_on(Soloist::start(config));
 
     let app = Arc::new(App {
@@ -73,6 +75,7 @@ pub fn start(handle: &AppHandle) -> std::result::Result<Arc<App>, Box<dyn std::e
         settings: Mutex::new(settings),
         settings_path,
         setup_changed: Notify::new(),
+        client_id_from_env,
         manages_soloist,
     });
 
@@ -83,7 +86,7 @@ pub fn start(handle: &AppHandle) -> std::result::Result<Arc<App>, Box<dyn std::e
         tauri::async_runtime::spawn(save_dev_key(app.player.clone(), key));
     }
     if manages_soloist {
-        tauri::async_runtime::spawn(update_soloist(app.player.clone(), executable));
+        tauri::async_runtime::spawn(keep_soloist_updated(app.player.clone()));
     }
     Ok(app)
 }
@@ -106,14 +109,17 @@ where
 
 async fn send_setup_status(handle: AppHandle, app: Arc<App>) {
     let mut soloist = app.player.status();
+    let mut sign_in = app.spotify.sign_in_changes();
     loop {
         soloist.mark_unchanged();
+        sign_in.mark_unchanged();
         match app.setup_status().await {
             Ok(status) => emit(&handle, "setup://status", status),
             Err(error) => tracing::warn!(%error, "could not read the setup status"),
         }
         tokio::select! {
             changed = soloist.changed() => if changed.is_err() { return },
+            changed = sign_in.changed() => if changed.is_err() { return },
             () = app.setup_changed.notified() => {}
         }
     }
@@ -138,18 +144,48 @@ async fn save_dev_key(player: Soloist, key: String) {
 }
 
 /// Soloist builds stop working after 90 days, so replace one that is about to.
-async fn update_soloist(player: Soloist, executable: PathBuf) {
-    let Some(build) = player::read_build(&executable).await else {
-        return;
-    };
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    if build.expires_soon(now)
-        && let Err(error) = player.install().await
-    {
-        tracing::warn!(%error, "could not update Soloist");
+async fn keep_soloist_updated(player: Soloist) {
+    loop {
+        if let Err(error) = player.update_if_due().await {
+            tracing::warn!(%error, "could not update Soloist");
+        }
+        tokio::time::sleep(UPDATE_POLL).await;
     }
+}
+
+/// Returns whether `.env` supplies the Client ID, which the interface then can't change.
+fn apply_client_id(spotify: &SpotifyClient, env: Option<&str>, saved: Option<&str>) -> bool {
+    if let Some(client_id) = env {
+        match spotify.set_client_id(client_id) {
+            Ok(()) => return true,
+            Err(error) => tracing::warn!(%error, "ignoring SPOTIFY_CLIENT_ID from .env"),
+        }
+    }
+    if let Some(client_id) = saved
+        && let Err(error) = spotify.set_client_id(client_id)
+    {
+        tracing::warn!(%error, "ignoring the saved Client ID");
+    }
+    false
+}
+
+/// Tokens belong to one Client ID, so changing it signs the user out.
+async fn change_client_id(
+    spotify: &SpotifyClient,
+    settings: &mut Settings,
+    settings_path: &Path,
+    client_id: &str,
+) -> Result<()> {
+    let client_id = client_id.trim();
+    SpotifyClient::check_client_id(client_id)?;
+    if settings.client_id.as_deref() != Some(client_id) {
+        spotify.sign_out().await?;
+        let mut changed = settings.clone();
+        changed.client_id = Some(client_id.to_owned());
+        changed.save(settings_path)?;
+        *settings = changed;
+    }
+    spotify.set_client_id(client_id)
 }
 
 impl App {
@@ -166,16 +202,15 @@ impl App {
         self.setup_changed.notify_one();
     }
 
-    /// Tokens belong to one Client ID, so changing it signs the user out.
     pub async fn save_client_id(&self, client_id: &str) -> Result<()> {
-        let client_id = client_id.trim();
-        let mut settings = self.settings.lock().await;
-        self.spotify.set_client_id(client_id)?;
-        if settings.client_id.as_deref() != Some(client_id) {
-            self.spotify.sign_out().await?;
-            settings.client_id = Some(client_id.to_owned());
-            settings.save(&self.settings_path)?;
+        if self.client_id_from_env {
+            return Err(AppError::new(
+                ErrorKind::InvalidInput,
+                "SPOTIFY_CLIENT_ID is set in .env. Change it there, or remove it and restart.",
+            ));
         }
+        let mut settings = self.settings.lock().await;
+        change_client_id(&self.spotify, &mut settings, &self.settings_path, client_id).await?;
         self.setup_changed();
         Ok(())
     }
@@ -242,6 +277,53 @@ mod tests {
             uri: uri.into(),
             offset_uri: offset.map(Into::into),
         }
+    }
+
+    fn spotify() -> SpotifyClient {
+        let store = Arc::new(crate::spotify::MemoryStore::default());
+        SpotifyClient::with_store(store).expect("client")
+    }
+
+    #[test]
+    fn a_bad_client_id_in_env_falls_back_to_the_saved_one() {
+        let (valid, saved) = ("a".repeat(32), "b".repeat(32));
+
+        let client = spotify();
+        assert!(apply_client_id(&client, Some(&valid), Some(&saved)));
+
+        let client = spotify();
+        assert!(!apply_client_id(&client, Some("nonsense"), Some(&saved)));
+        assert!(client.has_client_id());
+
+        let client = spotify();
+        assert!(!apply_client_id(&client, Some("nonsense"), None));
+        assert!(!client.has_client_id());
+    }
+
+    #[tokio::test]
+    async fn a_client_id_that_cannot_be_saved_is_not_kept() {
+        let folder = std::env::temp_dir().join(format!("undertone-{:x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("file"), "").expect("file");
+        // A file where the settings folder should be makes saving fail.
+        let unwritable = folder.join("file").join("settings.json");
+        let client = spotify();
+        let mut settings = Settings::default();
+        let id = "a".repeat(32);
+
+        let failed = change_client_id(&client, &mut settings, &unwritable, &id).await;
+
+        assert!(failed.is_err());
+        assert_eq!(settings.client_id, None);
+        assert!(!client.has_client_id());
+
+        let path = folder.join("settings.json");
+        change_client_id(&client, &mut settings, &path, &id)
+            .await
+            .expect("saves");
+        assert_eq!(Settings::load(&path).client_id, Some(id));
+        assert!(client.has_client_id());
+        std::fs::remove_dir_all(folder).expect("cleanup");
     }
 
     #[test]

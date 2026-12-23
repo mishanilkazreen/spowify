@@ -25,10 +25,9 @@ impl SpotifyClient {
         let (mut playlist, me) =
             tokio::try_join!(self.get::<wire::Playlist>(&path, &query), self.profile())?;
 
-        let owner = playlist.owner.as_ref();
-        let collaborative = playlist.collaborative.unwrap_or(false);
-        let editable = collaborative || owner.is_some_and(|o| o.id.as_ref() == Some(&me.id));
-        let owner_name = owner
+        let owner_name = playlist
+            .owner
+            .as_ref()
             .and_then(|o| o.display_name.clone())
             .unwrap_or_default();
         let description = playlist.description.take().unwrap_or_default();
@@ -39,15 +38,15 @@ impl SpotifyClient {
             .items
             .take()
             .filter(|paging| paging.items.is_some())
-            .map(|paging| views::page(paging, 0, views::playlist_row));
-        let card = views::playlist_card(playlist)
+            .map(|paging| views::positioned_page(paging, 0, views::playlist_row));
+        let card = views::playlist_card(playlist, Some(&me.id))
             .ok_or_else(|| internal("Spotify sent an unexpected response."))?;
 
         Ok(PlaylistDetail {
+            editable: card.editable,
             card,
             description,
             owner_name,
-            editable,
             public,
             snapshot_id,
             tracks,
@@ -68,7 +67,7 @@ impl SpotifyClient {
                 ],
             )
             .await?;
-        Ok(views::page(paging, offset, views::playlist_row))
+        Ok(views::positioned_page(paging, offset, views::playlist_row))
     }
 
     /// Creates a private playlist.
@@ -85,8 +84,12 @@ impl SpotifyClient {
         let response = self
             .send(Method::POST, "/me/playlists", &[], Some(&body))
             .await?;
-        views::playlist_card(http::read_json(response).await?)
-            .ok_or_else(|| internal("Spotify sent an unexpected response."))
+        let card = views::playlist_card(http::read_json(response).await?, None)
+            .ok_or_else(|| internal("Spotify sent an unexpected response."))?;
+        Ok(Card {
+            editable: true,
+            ..card
+        })
     }
 
     /// # Errors
@@ -131,8 +134,8 @@ impl SpotifyClient {
         Ok(())
     }
 
-    /// Moves the track at `from` to sit before `insert_before`, both counted
-    /// before the move.
+    /// Moves the track at `from` to sit before `insert_before`. Both are
+    /// [`TrackRow`] positions from before the move.
     ///
     /// # Errors
     ///
@@ -249,6 +252,36 @@ mod tests {
         assert_eq!(edits[1]["snapshot_id"], "s1");
         assert_eq!(edits[2]["range_start"], 4);
         assert_eq!(edits[2]["snapshot_id"], "s2");
+    }
+
+    #[tokio::test]
+    async fn a_new_playlist_is_editable() {
+        let server = Server::api(|_| Reply::json(r#"{"id":"p2","name":"New"}"#)).await;
+
+        let card = signed_in(&server).create_playlist("New", "").await.unwrap();
+
+        assert!(card.editable);
+    }
+
+    #[tokio::test]
+    async fn listed_playlists_say_which_can_be_edited() {
+        let server = Server::api(|request| {
+            if request.path == "/me" {
+                return Reply::json(r#"{"id":"me"}"#);
+            }
+            let items = json!({"items": [
+                {"id": "a", "owner": {"id": "me"}},
+                null,
+                {"id": "b", "owner": {"id": "them"}}
+            ]});
+            Reply::json(&items.to_string())
+        })
+        .await;
+
+        let page = signed_in(&server).playlists(0).await.unwrap();
+
+        let editable: Vec<_> = page.items.iter().map(|card| card.editable).collect();
+        assert_eq!(editable, [true, false]);
     }
 
     #[tokio::test]

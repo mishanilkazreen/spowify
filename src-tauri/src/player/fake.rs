@@ -2,12 +2,37 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{WebSocketStream, accept_async};
+
+use super::client::{Shared, Soloist};
+use super::process::{Config, Control};
+
+/// A handle with no supervisor. The receiver is where its requests would go.
+pub(super) fn detached(shared: Arc<Shared>) -> (Soloist, mpsc::Receiver<Control>) {
+    let (control, messages) = mpsc::channel(8);
+    let config = Config {
+        executable: PathBuf::new(),
+        data_dir: PathBuf::new(),
+        cache_dir: PathBuf::new(),
+        device_name: shared.device_name.clone(),
+        cache_size_mb: None,
+    };
+    let player = Soloist {
+        shared,
+        control,
+        config: Arc::new(config),
+        supervisor: tokio::spawn(std::future::pending::<()>()).abort_handle(),
+        runtime: tokio::runtime::Handle::current(),
+    };
+    (player, messages)
+}
 
 /// A local WebSocket server that says only what the test tells it to.
 pub(super) struct FakeSoloist {

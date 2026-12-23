@@ -1,20 +1,24 @@
 //! The player handle and the WebSocket session behind it.
 
 use std::future;
+use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
+use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{Instant, sleep_until};
+use tokio::task::AbortHandle;
+use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
 
 use super::Player;
-use super::process::Control;
+use super::process::{Config, Control};
 use super::protocol::{Command, Event, queue_from};
 use crate::error::{AppError, ErrorKind, Result};
 use crate::model::{PlayerState, Queue, RepeatMode, SoloistStatus};
@@ -28,6 +32,9 @@ pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub struct Soloist {
     pub(super) shared: Arc<Shared>,
     pub(super) control: mpsc::Sender<Control>,
+    pub(super) config: Arc<Config>,
+    pub(super) supervisor: AbortHandle,
+    pub(super) runtime: Handle,
 }
 
 /// What the handle, the supervisor and the session have in common.
@@ -36,11 +43,20 @@ pub(super) struct Shared {
     pub(super) state: watch::Sender<PlayerState>,
     pub(super) queue: watch::Sender<Queue>,
     pub(super) status: watch::Sender<SoloistStatus>,
+    /// The status Soloist is in, and the download covering it up while a user installs.
+    status_parts: Mutex<(SoloistStatus, Option<InstallProgress>)>,
+    /// Held by a requested install, so that only one runs.
+    pub(super) installing: tokio::sync::Mutex<()>,
+    /// The running Soloist process, or 0. Read when the supervisor can't be asked.
+    pub(super) child_id: AtomicU32,
     /// Set while a session is connected.
     link: watch::Sender<Option<mpsc::Sender<Request>>>,
     reply_timeout: Duration,
     pairing_grace: Duration,
 }
+
+/// Bytes received, and the total if the server said.
+type InstallProgress = (u64, Option<u64>);
 
 /// Commands to run back to back, stopping at the first failure.
 pub(super) struct Request {
@@ -70,6 +86,9 @@ impl Shared {
             state: watch::Sender::default(),
             queue: watch::Sender::default(),
             status: watch::Sender::new(SoloistStatus::Starting),
+            status_parts: Mutex::new((SoloistStatus::Starting, None)),
+            installing: tokio::sync::Mutex::default(),
+            child_id: AtomicU32::new(0),
             link: watch::Sender::new(None),
             reply_timeout,
             pairing_grace,
@@ -77,9 +96,32 @@ impl Shared {
     }
 
     pub(super) fn set_status(&self, status: SoloistStatus) {
+        self.update_status(|current, _| *current = status);
+    }
+
+    /// Shows `Installing` while `progress` is set, then the real status again.
+    pub(super) fn set_install_progress(&self, progress: Option<InstallProgress>) {
+        self.update_status(|_, current| *current = progress);
+    }
+
+    fn update_status(&self, change: impl FnOnce(&mut SoloistStatus, &mut Option<InstallProgress>)) {
+        // Held while publishing, so that updates can't arrive out of order.
+        let mut parts = self
+            .status_parts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (status, progress) = &mut *parts;
+        change(status, progress);
+        let shown = match *progress {
+            Some((received_bytes, total_bytes)) => SoloistStatus::Installing {
+                received_bytes,
+                total_bytes,
+            },
+            None => status.clone(),
+        };
         self.status.send_if_modified(|current| {
-            let changed = *current != status;
-            *current = status;
+            let changed = *current != shown;
+            *current = shown;
             changed
         });
     }
@@ -95,12 +137,15 @@ impl Shared {
     }
 }
 
-pub(super) async fn connect(address: SocketAddr) -> tungstenite::Result<Socket> {
+pub(super) async fn connect(address: SocketAddr, limit: Duration) -> tungstenite::Result<Socket> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME_BYTES))
         .max_frame_size(Some(MAX_FRAME_BYTES));
     let url = format!("ws://{address}");
-    let (socket, _) = connect_async_with_config(url, Some(config), true).await?;
+    let connecting = connect_async_with_config(url, Some(config), true);
+    let (socket, _) = timeout(limit, connecting)
+        .await
+        .map_err(|_| tungstenite::Error::Io(io::ErrorKind::TimedOut.into()))??;
     Ok(socket)
 }
 
@@ -118,6 +163,9 @@ pub(super) async fn run_session(socket: Socket, shared: &Shared) {
     .run(requests)
     .await;
     shared.disconnect();
+    // What was playing is unknown until a new session hears from Soloist.
+    shared.clear_playback();
+    shared.set_status(SoloistStatus::Starting);
 }
 
 struct Session<'a> {
@@ -417,7 +465,7 @@ mod tests {
 
     use super::*;
     use crate::model::PlaybackStatus;
-    use crate::player::fake::{FakeSocket, FakeSoloist};
+    use crate::player::fake::{FakeSocket, FakeSoloist, detached};
 
     async fn connected(reply_timeout: Duration) -> (Soloist, FakeSocket, JoinHandle<()>) {
         let server = FakeSoloist::bind().await;
@@ -426,14 +474,10 @@ mod tests {
             reply_timeout,
             Duration::from_millis(50),
         ));
-        let (control, _) = mpsc::channel(1);
-        let player = Soloist {
-            shared: Arc::clone(&shared),
-            control,
-        };
+        let (player, _) = detached(Arc::clone(&shared));
         let address = server.address();
         let session = tokio::spawn(async move {
-            let socket = connect(address).await.expect("connects");
+            let socket = connect(address, LONG).await.expect("connects");
             run_session(socket, &shared).await;
         });
         let socket = server.accept().await;
@@ -576,6 +620,57 @@ mod tests {
             .wait_for(|status| matches!(status, SoloistStatus::NeedsPairing { .. }))
             .await
             .expect("needs pairing");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_socket_goes_back_to_starting() {
+        let (player, mut socket, session) = connected(LONG).await;
+        socket
+            .send(json!({"type": "auth_state", "logged_in": true}))
+            .await;
+        socket
+            .send(json!({"type": "playback_changed", "status": "playing"}))
+            .await;
+        player
+            .state()
+            .wait_for(|state| state.status == PlaybackStatus::Playing)
+            .await
+            .expect("playing");
+
+        drop(socket);
+        session.await.expect("session ends");
+
+        assert_eq!(*player.status().borrow(), SoloistStatus::Starting);
+        assert_eq!(*player.state().borrow(), PlayerState::default());
+    }
+
+    #[tokio::test]
+    async fn connecting_to_a_silent_server_times_out() {
+        // Accepts the TCP connection through the backlog but never answers.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = server.local_addr().expect("address");
+
+        let result = connect(address, Duration::from_millis(50)).await;
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn install_progress_covers_the_status_until_it_is_cleared() {
+        let shared = Shared::new("Test".into());
+        let ready = SoloistStatus::Ready {
+            device_name: "Test".into(),
+        };
+
+        shared.set_install_progress(Some((1, None)));
+        shared.set_status(ready.clone());
+        assert!(matches!(
+            *shared.status.borrow(),
+            SoloistStatus::Installing { .. }
+        ));
+        shared.set_install_progress(None);
+
+        assert_eq!(*shared.status.borrow(), ready);
     }
 
     #[tokio::test]

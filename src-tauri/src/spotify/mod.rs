@@ -24,6 +24,7 @@ use tokio::sync::watch;
 
 use crate::error::{AppError, ErrorKind, Result};
 
+pub use auth::SignIn;
 pub use secrets::{KeyringStore, MemoryStore, SecretStore};
 pub use views::{
     AlbumDetail, ArtistDetail, Card, CardKind, Device, HomeFeed, Page, PlayRequest, PlaylistDetail,
@@ -47,6 +48,8 @@ struct Inner {
     session: tokio::sync::Mutex<auth::Session>,
     sign_in_attempt: watch::Sender<u64>,
     sign_in_port: tokio::sync::Mutex<()>,
+    /// What the credential store holds, so it isn't read every time someone asks.
+    signed_in: watch::Sender<SignIn>,
     blocked_until: Mutex<Option<Instant>>,
     cache: Mutex<cache::Cache>,
 }
@@ -100,6 +103,7 @@ impl SpotifyClient {
                 session: tokio::sync::Mutex::default(),
                 sign_in_attempt: watch::Sender::new(0),
                 sign_in_port: tokio::sync::Mutex::default(),
+                signed_in: watch::Sender::new(SignIn::Unknown),
                 blocked_until: Mutex::default(),
                 cache: Mutex::default(),
             }),
@@ -113,10 +117,23 @@ impl SpotifyClient {
     /// Returns `InvalidInput` unless the ID is 32 hex characters.
     pub fn set_client_id(&self, client_id: &str) -> Result<()> {
         let client_id = client_id.trim();
+        Self::check_client_id(client_id)?;
+        let previous = lock(&self.inner.client_id).replace(client_id.to_owned());
+        // Spotify limits each Client ID on its own.
+        if previous.as_deref() != Some(client_id) {
+            *lock(&self.inner.blocked_until) = None;
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// Returns `InvalidInput` unless the ID is 32 hex characters.
+    pub fn check_client_id(client_id: &str) -> Result<()> {
+        let client_id = client_id.trim();
         if client_id.len() != 32 || !client_id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid("A Client ID is 32 letters and digits (0-9, a-f)."));
         }
-        *lock(&self.inner.client_id) = Some(client_id.to_owned());
         Ok(())
     }
 

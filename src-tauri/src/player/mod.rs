@@ -7,6 +7,7 @@ mod fake;
 mod install;
 mod process;
 mod protocol;
+mod update;
 
 use std::future::Future;
 
@@ -17,7 +18,7 @@ use crate::model::{PlayerState, Queue, RepeatMode, SoloistStatus};
 
 pub use client::Soloist;
 pub use install::{Build, parse_build};
-pub use process::{Config, read_build};
+pub use process::Config;
 
 /// A playback backend.
 ///

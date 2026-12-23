@@ -7,6 +7,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
 use crate::error::{AppError, ErrorKind, Result};
 
@@ -20,6 +21,28 @@ const SCOPES: &str = "user-library-read user-library-modify user-follow-read use
 /// Refresh tokens stop working this long after sign-in, however often they are used.
 const SIGN_IN_LIFETIME: Duration = Duration::from_secs(180 * 24 * 60 * 60);
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
+
+/// What is known about the stored sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignIn {
+    /// The credential store hasn't been read yet.
+    Unknown,
+    SignedOut,
+    /// Unix time in seconds when the user signed in.
+    Since(u64),
+}
+
+impl SignIn {
+    fn is_current(self) -> bool {
+        matches!(self, Self::Since(authorized_at) if !is_past_lifetime(authorized_at))
+    }
+}
+
+impl From<Option<&StoredSignIn>> for SignIn {
+    fn from(stored: Option<&StoredSignIn>) -> Self {
+        stored.map_or(Self::SignedOut, |stored| Self::Since(stored.authorized_at))
+    }
+}
 
 /// The access token lives only in memory.
 #[derive(Default)]
@@ -41,8 +64,12 @@ struct StoredSignIn {
 
 impl StoredSignIn {
     fn is_expired(&self) -> bool {
-        unix_now().saturating_sub(self.authorized_at) >= SIGN_IN_LIFETIME.as_secs()
+        is_past_lifetime(self.authorized_at)
     }
+}
+
+fn is_past_lifetime(authorized_at: u64) -> bool {
+    unix_now().saturating_sub(authorized_at) >= SIGN_IN_LIFETIME.as_secs()
 }
 
 #[derive(Deserialize)]
@@ -168,10 +195,34 @@ impl SpotifyClient {
     ///
     /// Fails if the credential store can't be read.
     pub async fn is_signed_in(&self) -> Result<bool> {
-        Ok(self
-            .load_sign_in()
-            .await?
-            .is_some_and(|stored| !stored.is_expired()))
+        let known = *self.inner.signed_in.borrow();
+        if known != SignIn::Unknown {
+            return Ok(known.is_current());
+        }
+        let stored = self.load_sign_in().await?;
+        // A sign-in or sign-out that happened while reading knows better.
+        self.inner.signed_in.send_if_modified(|current| {
+            let unknown = *current == SignIn::Unknown;
+            if unknown {
+                *current = stored.as_ref().into();
+            }
+            unknown
+        });
+        Ok(self.inner.signed_in.borrow().is_current())
+    }
+
+    /// Changes when the user signs in or out, including when Spotify ends the sign-in.
+    #[must_use]
+    pub fn sign_in_changes(&self) -> watch::Receiver<SignIn> {
+        self.inner.signed_in.subscribe()
+    }
+
+    fn set_signed_in(&self, state: SignIn) {
+        self.inner.signed_in.send_if_modified(|current| {
+            let changed = *current != state;
+            *current = state;
+            changed
+        });
     }
 
     /// A usable access token. Pass the token Spotify just refused as `rejected`.
@@ -186,6 +237,7 @@ impl SpotifyClient {
         session.access = None;
 
         let Some(mut stored) = self.load_sign_in().await? else {
+            self.set_signed_in(SignIn::SignedOut);
             return Err(signed_out("Sign in to Spotify."));
         };
         if stored.is_expired() {
@@ -264,11 +316,15 @@ impl SpotifyClient {
     async fn save_sign_in(&self, sign_in: &StoredSignIn) -> Result<()> {
         let json =
             serde_json::to_string(sign_in).map_err(|_| internal("Couldn't save the sign-in."))?;
-        self.with_secrets(move |store| store.save(&json)).await
+        self.with_secrets(move |store| store.save(&json)).await?;
+        self.set_signed_in(Some(sign_in).into());
+        Ok(())
     }
 
     async fn delete_sign_in(&self) -> Result<()> {
-        self.with_secrets(|store| store.delete()).await
+        self.with_secrets(|store| store.delete()).await?;
+        self.set_signed_in(SignIn::SignedOut);
+        Ok(())
     }
 
     async fn with_secrets<T: Send + 'static>(
@@ -508,6 +564,47 @@ mod tests {
         client.sign_out().await.unwrap();
 
         assert!(store.load().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_revoked_sign_in_is_announced() {
+        let server = Server::start(|_| Reply::new(400, r#"{"error":"invalid_grant"}"#)).await;
+        let client = server.client(Some(stored_sign_in()));
+        assert!(client.is_signed_in().await.unwrap());
+        let mut changes = client.sign_in_changes();
+        changes.mark_unchanged();
+
+        client.access_token(None).await.unwrap_err();
+
+        assert!(changes.has_changed().unwrap());
+        assert_eq!(*changes.borrow(), SignIn::SignedOut);
+        assert!(!client.is_signed_in().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_credential_store_is_read_once() {
+        #[derive(Default)]
+        struct Counting(std::sync::atomic::AtomicUsize);
+        impl SecretStore for Counting {
+            fn load(&self) -> Result<Option<String>> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(None)
+            }
+            fn save(&self, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn delete(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let store = Arc::new(Counting::default());
+        let client = SpotifyClient::with_store(store.clone()).unwrap();
+
+        for _ in 0..3 {
+            assert!(!client.is_signed_in().await.unwrap());
+        }
+
+        assert_eq!(store.0.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     #[test]

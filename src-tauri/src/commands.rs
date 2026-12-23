@@ -36,15 +36,12 @@ pub async fn sign_in(app: Shared<'_>, handle: AppHandle) -> Result<Profile> {
                 .map_err(|_| AppError::new(ErrorKind::Internal, "Couldn't open your browser."))
         })
         .await?;
-    app.setup_changed();
     app.spotify.profile().await
 }
 
 #[tauri::command]
 pub async fn sign_out(app: Shared<'_>) -> Result<()> {
-    app.spotify.sign_out().await?;
-    app.setup_changed();
-    Ok(())
+    app.spotify.sign_out().await
 }
 
 #[tauri::command]

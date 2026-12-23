@@ -55,24 +55,34 @@ fn archive_name(os: &str, arch: &str) -> Option<&'static str> {
     }
 }
 
-/// Replaces the folder holding `executable`, keeping the old one beside it as `.previous`.
-pub(super) async fn install(
+/// A verified build waiting beside the installed one.
+#[derive(Debug, Clone)]
+pub(super) struct Staged {
+    pub(super) folder: PathBuf,
+    pub(super) build: Build,
+}
+
+/// Downloads and checks a build without touching the installed one.
+///
+/// `tag` names the working folders, so that two downloads don't share them.
+pub(super) async fn prepare(
     executable: &Path,
+    tag: &str,
     progress: impl Fn(u64, Option<u64>) + Send,
-) -> Result<()> {
+) -> Result<Staged> {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let name = archive_name(os, arch).ok_or_else(|| {
         failed(format!(
             "Spotify has no Soloist for {os} on {arch}. See {DOWNLOADS_PAGE}"
         ))
     })?;
-    let (Some(folder), Some(program)) = (executable.parent(), executable.file_name()) else {
-        return Err(failed("The Soloist location is not a file path"));
-    };
-    let download = sibling(folder, "download");
-    let staging = sibling(folder, "staging");
+    let (folder, program) = split(executable)?;
+    let download = sibling(folder, &format!("{tag}.download"));
+    let staging = sibling(folder, tag);
+    let ready_folder = ready_folder(folder, tag);
 
     remove_dir(&staging).await?;
+    remove_dir(&ready_folder).await?;
     tokio::fs::create_dir_all(&staging)
         .await
         .map_err(disk_error)?;
@@ -87,11 +97,50 @@ pub(super) async fn install(
     let _ = tokio::fs::remove_file(&download).await;
 
     let root = find_root(&staging, Path::new(program)).await?;
-    if read_build(&root.join(program)).await.is_none() {
-        return Err(failed("The downloaded Soloist does not run"));
+    let build = read_build(&root.join(program))
+        .await
+        .ok_or_else(|| failed("The downloaded Soloist does not run"))?;
+    // The name marks the folder as complete for a later run.
+    tokio::fs::rename(&root, &ready_folder)
+        .await
+        .map_err(disk_error)?;
+    remove_dir(&staging).await?;
+    Ok(Staged {
+        folder: ready_folder,
+        build,
+    })
+}
+
+/// A build an earlier run prepared but never put in place.
+pub(super) async fn ready(executable: &Path, tag: &str) -> Option<Staged> {
+    let (folder, program) = split(executable).ok()?;
+    let folder = ready_folder(folder, tag);
+    let build = read_build(&folder.join(program)).await?;
+    Some(Staged { folder, build })
+}
+
+/// Replaces the folder holding `executable`, keeping the old one beside it as `.previous`.
+/// Soloist must not be running from it.
+pub(super) async fn commit(executable: &Path, staged: &Staged) -> Result<()> {
+    let (folder, _) = split(executable)?;
+    swap(&staged.folder, folder).await
+}
+
+pub(super) async fn discard(staged: &Staged) {
+    if let Err(error) = remove_dir(&staged.folder).await {
+        tracing::debug!(%error, "could not delete an unused download");
     }
-    swap(&root, folder).await?;
-    remove_dir(&staging).await
+}
+
+fn split(executable: &Path) -> Result<(&Path, &std::ffi::OsStr)> {
+    let (Some(folder), Some(program)) = (executable.parent(), executable.file_name()) else {
+        return Err(failed("The Soloist location is not a file path"));
+    };
+    Ok((folder, program))
+}
+
+fn ready_folder(folder: &Path, tag: &str) -> PathBuf {
+    sibling(folder, &format!("{tag}-ready"))
 }
 
 async fn fetch(

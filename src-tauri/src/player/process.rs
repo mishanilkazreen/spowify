@@ -4,21 +4,26 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
+use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep, timeout};
 
 use super::client::{Shared, Soloist, connect, run_session};
-use super::install::{self, Build};
+use super::install::{self, Build, Staged};
 use crate::error::{AppError, ErrorKind, Result};
-use crate::model::SoloistStatus;
+use crate::model::{PlaybackStatus, SoloistStatus};
 
 const EXIT_EXPIRED: i32 = 10;
 const EXIT_FAILURE: i32 = 1;
 const PORT_TIMEOUT: Duration = Duration::from_secs(20);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// For the system tools used to find and stop a stray process.
+const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 /// A run shorter than this counts as a failed start.
 const STABLE_RUN: Duration = Duration::from_secs(60);
 const MAX_QUICK_FAILURES: u32 = 5;
@@ -28,7 +33,7 @@ const KEY_MARKER: &str = "undertone-key-saved";
 /// Where Soloist lives and how to run it.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// The Soloist program. [`Soloist::install`] replaces its whole folder.
+    /// The Soloist program. Installing and updating replace its whole folder.
     pub executable: PathBuf,
     /// Holds the key and session. Must be outside the executable's folder.
     pub data_dir: PathBuf,
@@ -41,7 +46,13 @@ pub struct Config {
 pub(super) enum Control {
     Restart,
     SaveKey(String, oneshot::Sender<Result<()>>),
-    Install(oneshot::Sender<Result<()>>),
+    /// Puts a downloaded build in place. Replies `false` if it was to wait for quiet
+    /// and something is playing.
+    Swap {
+        staged: Staged,
+        only_if_quiet: bool,
+        reply: oneshot::Sender<Result<bool>>,
+    },
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -52,26 +63,34 @@ impl Soloist {
     pub async fn start(config: Config) -> Self {
         let shared = Arc::new(Shared::new(config.device_name.clone()));
         let (control, messages) = mpsc::channel(8);
+        let config = Arc::new(config);
         let supervisor = Supervisor {
-            config,
+            config: Arc::clone(&config),
             shared: Arc::clone(&shared),
             child: None,
         };
-        tokio::spawn(supervisor.run(messages));
-        Self { shared, control }
+        let supervisor = tokio::spawn(supervisor.run(messages)).abort_handle();
+        Self {
+            shared,
+            control,
+            config,
+            supervisor,
+            runtime: Handle::current(),
+        }
     }
 
     /// Saves the user's Soloist API key, then restarts.
     pub async fn save_key(&self, key: String) -> Result<()> {
+        // Refused here, so that a typo doesn't stop the music.
+        let key = key.trim().to_owned();
+        if !is_valid_key(&key) {
+            return Err(AppError::new(
+                ErrorKind::InvalidInput,
+                "That does not look like a Soloist API key",
+            ));
+        }
         let (reply, result) = oneshot::channel();
         self.tell(Control::SaveKey(key, reply)).await?;
-        result.await.map_err(|_| stopped())?
-    }
-
-    /// Downloads the current Soloist from Spotify, then restarts.
-    pub async fn install(&self) -> Result<()> {
-        let (reply, result) = oneshot::channel();
-        self.tell(Control::Install(reply)).await?;
         result.await.map_err(|_| stopped())?
     }
 
@@ -88,13 +107,43 @@ impl Soloist {
         }
     }
 
-    async fn tell(&self, message: Control) -> Result<()> {
+    /// Stops Soloist, killing it outright if that takes longer than `limit`.
+    ///
+    /// Blocks, so it is for the app's exit handler and not for async code.
+    pub fn shutdown_blocking(&self, limit: Duration) {
+        let (done, stopped) = std::sync::mpsc::channel();
+        let player = self.clone();
+        self.runtime.spawn(async move {
+            player.shutdown().await;
+            // Nobody is left to hear this once the limit has passed.
+            let _ = done.send(());
+        });
+        // A thread's timer, which works even if the async runtime is stuck.
+        if stopped.recv_timeout(limit).is_err() {
+            tracing::warn!("Soloist did not stop in time, so it is being killed");
+            self.kill_now();
+        }
+    }
+
+    fn kill_now(&self) {
+        // Keeps the supervisor from starting another one.
+        self.supervisor.abort();
+        let id = self.shared.child_id.swap(0, Ordering::SeqCst);
+        if id != 0 {
+            let status = kill_command(id).as_std_mut().status();
+            if !status.is_ok_and(|status| status.success()) {
+                tracing::warn!("could not kill Soloist");
+            }
+        }
+    }
+
+    pub(super) async fn tell(&self, message: Control) -> Result<()> {
         self.control.send(message).await.map_err(|_| stopped())
     }
 }
 
 struct Supervisor {
-    config: Config,
+    config: Arc<Config>,
     shared: Arc<Shared>,
     child: Option<Child>,
 }
@@ -102,10 +151,7 @@ struct Supervisor {
 impl Supervisor {
     async fn run(mut self, mut messages: mpsc::Receiver<Control>) {
         loop {
-            let message = tokio::select! {
-                message = messages.recv() => message,
-                () = self.keep_running() => messages.recv().await,
-            };
+            let message = self.next_message(&mut messages).await;
             self.stop().await;
             // Callers that stopped waiting don't need their reply.
             match message {
@@ -113,24 +159,43 @@ impl Supervisor {
                 Some(Control::SaveKey(key, reply)) => {
                     let _ = reply.send(self.save_key(&key).await);
                 }
-                Some(Control::Install(reply)) => {
-                    tokio::select! {
-                        result = self.install() => {
-                            let _ = reply.send(result);
-                        }
-                        done = shutdown_request(&mut messages) => {
-                            if let Some(done) = done {
-                                let _ = done.send(());
-                            }
-                            return;
-                        }
-                    }
+                Some(Control::Swap { staged, reply, .. }) => {
+                    let swapped = install::commit(&self.config.executable, &staged).await;
+                    self.shared.set_status(SoloistStatus::Starting);
+                    let _ = reply.send(swapped.map(|()| true));
                 }
                 Some(Control::Shutdown(done)) => {
                     let _ = done.send(());
                     return;
                 }
                 None => return,
+            }
+        }
+    }
+
+    /// Keeps Soloist running until there is a message that needs it stopped.
+    async fn next_message(&mut self, messages: &mut mpsc::Receiver<Control>) -> Option<Control> {
+        let shared = Arc::clone(&self.shared);
+        let running = self.keep_running();
+        tokio::pin!(running);
+        let mut gave_up = false;
+        loop {
+            let message = tokio::select! {
+                message = messages.recv() => message,
+                () = &mut running, if !gave_up => {
+                    gave_up = true;
+                    continue;
+                }
+            };
+            match message {
+                Some(Control::Swap {
+                    only_if_quiet: true,
+                    reply,
+                    ..
+                }) if is_playing(shared.state.borrow().status) => {
+                    let _ = reply.send(Ok(false));
+                }
+                other => return other,
             }
         }
     }
@@ -201,6 +266,9 @@ impl Supervisor {
             .spawn()
             .map_err(|error| format!("Could not start Soloist: {error}"))?;
         let child = self.child.insert(child);
+        self.shared
+            .child_id
+            .store(child.id().unwrap_or(0), Ordering::SeqCst);
         tokio::select! {
             status = child.wait() => status
                 .map(|status| status.code())
@@ -215,18 +283,12 @@ impl Supervisor {
         {
             tracing::warn!(%error, "could not stop Soloist");
         }
+        self.shared.child_id.store(0, Ordering::SeqCst);
         self.shared.disconnect();
         self.shared.clear_playback();
     }
 
     async fn save_key(&mut self, key: &str) -> Result<()> {
-        let key = key.trim();
-        if !is_valid_key(key) {
-            return Err(AppError::new(
-                ErrorKind::InvalidInput,
-                "That does not look like a Soloist API key",
-            ));
-        }
         let failed = |what: &str| AppError::new(ErrorKind::Internal, what.to_owned());
 
         tokio::fs::create_dir_all(&self.config.data_dir)
@@ -239,6 +301,9 @@ impl Supervisor {
             .stdin(Stdio::piped())
             .spawn()
             .map_err(|_| failed("Could not start Soloist to save the key"))?;
+        self.shared
+            .child_id
+            .store(child.id().unwrap_or(0), Ordering::SeqCst);
         let mut stdin = child
             .stdin
             .take()
@@ -249,6 +314,7 @@ impl Supervisor {
             child.wait().await
         })
         .await;
+        self.shared.child_id.store(0, Ordering::SeqCst);
         if !matches!(saved, Ok(Ok(status)) if status.success()) {
             return Err(failed("Soloist could not save the key"));
         }
@@ -256,16 +322,6 @@ impl Supervisor {
         tokio::fs::write(self.config.data_dir.join(KEY_MARKER), b"")
             .await
             .map_err(|_| failed("Saved the key, but could not record that"))
-    }
-
-    async fn install(&self) -> Result<()> {
-        install::install(&self.config.executable, |received_bytes, total_bytes| {
-            self.shared.set_status(SoloistStatus::Installing {
-                received_bytes,
-                total_bytes,
-            });
-        })
-        .await
     }
 
     /// Kills the process named in `soloist.pid`, but only if it runs our executable.
@@ -290,26 +346,6 @@ impl Supervisor {
     }
 }
 
-/// Waits for a shutdown while an install runs, turning other requests away.
-async fn shutdown_request(messages: &mut mpsc::Receiver<Control>) -> Option<oneshot::Sender<()>> {
-    let busy = || {
-        AppError::new(
-            ErrorKind::PlayerUnavailable,
-            "Soloist is being installed. Try again when it finishes.",
-        )
-    };
-    loop {
-        match messages.recv().await? {
-            Control::Shutdown(done) => return Some(done),
-            Control::SaveKey(_, reply) | Control::Install(reply) => {
-                let _ = reply.send(Err(busy()));
-            }
-            // An install ends with a restart anyway.
-            Control::Restart => {}
-        }
-    }
-}
-
 /// Connects to the running Soloist, reconnecting if the socket drops.
 /// Returns when it cannot be reached at all.
 async fn serve(data_dir: &Path, shared: &Shared) {
@@ -319,7 +355,7 @@ async fn serve(data_dir: &Path, shared: &Shared) {
     };
     let mut failures = 0;
     while failures < 10 {
-        match connect(address).await {
+        match connect(address, CONNECT_TIMEOUT).await {
             Ok(socket) => {
                 failures = 0;
                 run_session(socket, shared).await;
@@ -383,8 +419,8 @@ fn daemon(config: &Config) -> Command {
     daemon
 }
 
-/// Runs `--version` to get the build date, to tell when Soloist needs updating.
-pub async fn read_build(executable: &Path) -> Option<Build> {
+/// Runs `--version` to get the build date.
+pub(super) async fn read_build(executable: &Path) -> Option<Build> {
     let output = command(executable)
         .arg("--version")
         .stdout(Stdio::piped())
@@ -398,16 +434,13 @@ pub async fn read_build(executable: &Path) -> Option<Build> {
 
 #[cfg(windows)]
 async fn process_path(pid: u32) -> Option<PathBuf> {
-    let output = command("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command"])
-        .arg(format!("(Get-Process -Id {pid}).Path"))
-        .stdout(Stdio::piped())
-        .output()
+    // PowerShell writes in the console's code page unless told otherwise.
+    let script = format!(
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
+         (Get-Process -Id {pid}).Path"
+    );
+    tool_output(command("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]))
         .await
-        .ok()?;
-    let path = String::from_utf8(output.stdout).ok()?;
-    let path = path.trim();
-    (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
 #[cfg(target_os = "linux")]
@@ -417,18 +450,19 @@ async fn process_path(pid: u32) -> Option<PathBuf> {
 
 #[cfg(all(unix, not(target_os = "linux")))]
 async fn process_path(pid: u32) -> Option<PathBuf> {
-    let output = command("ps")
-        .args(["-p", &pid.to_string(), "-o", "comm="])
-        .stdout(Stdio::piped())
-        .output()
-        .await
-        .ok()?;
+    tool_output(command("ps").args(["-p", &pid.to_string(), "-o", "comm="])).await
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn tool_output(tool: &mut Command) -> Option<PathBuf> {
+    let output = tool.stdout(Stdio::piped()).output();
+    let output = timeout(TOOL_TIMEOUT, output).await.ok()?.ok()?;
     let path = String::from_utf8(output.stdout).ok()?;
     let path = path.trim();
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
-async fn kill_process(pid: u32) -> bool {
+fn kill_command(pid: u32) -> Command {
     #[cfg(windows)]
     let mut kill = command("taskkill");
     #[cfg(windows)]
@@ -437,8 +471,17 @@ async fn kill_process(pid: u32) -> bool {
     let mut kill = command("kill");
     #[cfg(not(windows))]
     kill.arg("-9");
-    let status = kill.arg(pid.to_string()).status().await;
-    status.is_ok_and(|status| status.success())
+    kill.arg(pid.to_string());
+    kill
+}
+
+async fn kill_process(pid: u32) -> bool {
+    let status = timeout(TOOL_TIMEOUT, kill_command(pid).status()).await;
+    matches!(status, Ok(Ok(status)) if status.success())
+}
+
+pub(super) fn is_playing(status: PlaybackStatus) -> bool {
+    matches!(status, PlaybackStatus::Playing | PlaybackStatus::Buffering)
 }
 
 async fn exists(path: &Path) -> bool {
@@ -454,7 +497,7 @@ fn backoff(failures: u32) -> Duration {
     Duration::from_secs(seconds.min(30))
 }
 
-fn stopped() -> AppError {
+pub(super) fn stopped() -> AppError {
     AppError::new(ErrorKind::PlayerUnavailable, "The player has shut down")
 }
 
@@ -462,7 +505,7 @@ fn stopped() -> AppError {
 mod tests {
     use super::*;
     use crate::player::Player;
-    use crate::player::fake::TempDir;
+    use crate::player::fake::{TempDir, detached};
 
     fn config(dir: &TempDir, executable: &str) -> Config {
         Config {
@@ -504,6 +547,102 @@ mod tests {
         let error = player.save_key("two words".into()).await.expect_err("bad");
 
         assert_eq!(error.kind, ErrorKind::InvalidInput);
+        player.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_mistyped_key_does_not_reach_the_supervisor() {
+        let (player, mut messages) = detached(Arc::new(Shared::new("Test".into())));
+
+        let error = player.save_key("two words".into()).await.expect_err("bad");
+
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert!(messages.try_recv().is_err());
+    }
+
+    fn sleeper() -> Child {
+        #[cfg(windows)]
+        let mut sleeper = command("ping");
+        #[cfg(windows)]
+        sleeper.args(["-n", "30", "127.0.0.1"]);
+        #[cfg(not(windows))]
+        let mut sleeper = command("sleep");
+        #[cfg(not(windows))]
+        sleeper.arg("30");
+        sleeper.spawn().expect("spawns")
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_that_takes_too_long_kills_the_process() {
+        let (player, messages) = detached(Arc::new(Shared::new("Test".into())));
+        let mut child = sleeper();
+        let id = child.id().expect("running");
+        player.shared.child_id.store(id, Ordering::SeqCst);
+
+        // Nothing reads `messages`, like a supervisor that is stuck.
+        let stuck = player.clone();
+        tokio::task::spawn_blocking(move || stuck.shutdown_blocking(Duration::from_millis(100)))
+            .await
+            .expect("returns");
+
+        let status = timeout(Duration::from_secs(5), child.wait())
+            .await
+            .expect("killed")
+            .expect("status");
+        assert!(!status.success());
+        drop(messages);
+    }
+
+    // The folder name checks that non-ASCII paths survive PowerShell.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn finds_the_program_of_a_process_in_a_non_ascii_folder() {
+        let dir = TempDir::new("p\u{e4}th-\u{4e2d}");
+        let program = dir.path().join("sleeper.exe");
+        let system = std::env::var_os("SystemRoot").expect("set on Windows");
+        std::fs::copy(Path::new(&system).join("System32/PING.EXE"), &program).expect("copy");
+        let mut child = command(&program)
+            .args(["-n", "30", "127.0.0.1"])
+            .spawn()
+            .expect("spawns");
+
+        let path = process_path(child.id().expect("running")).await;
+        child.kill().await.expect("kills");
+
+        let found = std::fs::canonicalize(path.expect("a path")).expect("exists");
+        assert_eq!(found, std::fs::canonicalize(&program).expect("exists"));
+    }
+
+    #[tokio::test]
+    async fn a_background_swap_waits_while_something_plays() {
+        let dir = TempDir::new("quiet-swap");
+        let config = config(&dir, "app/soloist");
+        for (folder, content) in [("app", "old"), ("app.update-ready", "new")] {
+            std::fs::create_dir_all(dir.path().join(folder)).expect("dir");
+            std::fs::write(dir.path().join(folder).join("soloist"), content).expect("write");
+        }
+        let player = Soloist::start(config).await;
+        settles_on(&player, SoloistStatus::NeedsKey).await;
+        let staged = Staged {
+            folder: dir.path().join("app.update-ready"),
+            build: Build { built_at: 2 },
+        };
+        let installed = || std::fs::read_to_string(dir.path().join("app/soloist")).expect("read");
+
+        player
+            .shared
+            .state
+            .send_modify(|state| state.status = PlaybackStatus::Playing);
+        assert!(!player.swap(staged.clone(), true).await.expect("asks"));
+        assert_eq!(installed(), "old");
+
+        player
+            .shared
+            .state
+            .send_modify(|state| state.status = PlaybackStatus::Paused);
+        assert!(player.swap(staged, true).await.expect("swaps"));
+        assert_eq!(installed(), "new");
+        settles_on(&player, SoloistStatus::NeedsKey).await;
         player.shutdown().await;
     }
 

@@ -8,9 +8,13 @@ mod settings;
 pub mod spotify;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use tauri::{Manager, RunEvent};
 use tracing_subscriber::EnvFilter;
+
+/// Closing the app waits this long for Soloist before killing it.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 pub fn run() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "undertone_lib=info".into());
@@ -80,7 +84,7 @@ pub fn run() {
             if let RunEvent::Exit = event
                 && let Some(state) = handle.try_state::<Arc<app::App>>()
             {
-                tauri::async_runtime::block_on(crate::player::Soloist::shutdown(&state.player));
+                state.player.shutdown_blocking(SHUTDOWN_LIMIT);
             }
         });
 }
