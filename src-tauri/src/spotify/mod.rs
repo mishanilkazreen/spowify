@@ -1,1 +1,151 @@
+//! Spotify sign-in and the Web API.
 
+mod auth;
+mod cache;
+mod callback;
+mod catalog;
+mod http;
+mod ids;
+mod library;
+mod playback;
+mod playlists;
+mod secrets;
+mod views;
+mod wire;
+
+#[cfg(test)]
+mod testing;
+
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use tokio::sync::watch;
+
+use crate::error::{AppError, ErrorKind, Result};
+
+pub use secrets::{KeyringStore, MemoryStore, SecretStore};
+pub use views::{
+    AlbumDetail, ArtistDetail, Card, CardKind, Device, HomeFeed, Page, PlayRequest, PlaylistDetail,
+    Profile, SearchResults, TrackRow,
+};
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Cheap to clone; all clones share one session.
+#[derive(Clone)]
+pub struct SpotifyClient {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    http: reqwest::Client,
+    endpoints: Endpoints,
+    secrets: Arc<dyn SecretStore>,
+    client_id: Mutex<Option<String>>,
+    /// Held while refreshing, so a refresh token is never used twice.
+    session: tokio::sync::Mutex<auth::Session>,
+    sign_in_attempt: watch::Sender<u64>,
+    sign_in_port: tokio::sync::Mutex<()>,
+    blocked_until: Mutex<Option<Instant>>,
+    cache: Mutex<cache::Cache>,
+}
+
+struct Endpoints {
+    accounts: String,
+    api: String,
+    redirect_port: u16,
+}
+
+impl SpotifyClient {
+    /// A client that keeps its sign-in in the system credential store.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the HTTP client can't be set up.
+    pub fn new() -> Result<Self> {
+        Self::with_store(Arc::new(KeyringStore))
+    }
+
+    /// A client that keeps its sign-in in `secrets`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the HTTP client can't be set up.
+    pub fn with_store(secrets: Arc<dyn SecretStore>) -> Result<Self> {
+        let endpoints = Endpoints {
+            accounts: "https://accounts.spotify.com".into(),
+            api: "https://api.spotify.com/v1".into(),
+            redirect_port: 8989,
+        };
+        Self::build(reqwest::Client::builder(), endpoints, secrets)
+    }
+
+    fn build(
+        http: reqwest::ClientBuilder,
+        endpoints: Endpoints,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Result<Self> {
+        let http = http
+            .timeout(REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| internal("Couldn't set up the connection to Spotify."))?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                http,
+                endpoints,
+                secrets,
+                client_id: Mutex::default(),
+                session: tokio::sync::Mutex::default(),
+                sign_in_attempt: watch::Sender::new(0),
+                sign_in_port: tokio::sync::Mutex::default(),
+                blocked_until: Mutex::default(),
+                cache: Mutex::default(),
+            }),
+        })
+    }
+
+    /// Sets the Client ID from Spotify's developer dashboard. It is not saved.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput` unless the ID is 32 hex characters.
+    pub fn set_client_id(&self, client_id: &str) -> Result<()> {
+        let client_id = client_id.trim();
+        if client_id.len() != 32 || !client_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid("A Client ID is 32 letters and digits (0-9, a-f)."));
+        }
+        *lock(&self.inner.client_id) = Some(client_id.to_owned());
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn has_client_id(&self) -> bool {
+        lock(&self.inner.client_id).is_some()
+    }
+
+    fn client_id(&self) -> Result<String> {
+        lock(&self.inner.client_id)
+            .clone()
+            .ok_or_else(|| invalid("Add your Spotify Client ID first."))
+    }
+}
+
+impl fmt::Debug for SpotifyClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SpotifyClient").finish_non_exhaustive()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn invalid(message: &str) -> AppError {
+    AppError::new(ErrorKind::InvalidInput, message)
+}
+
+fn internal(message: &str) -> AppError {
+    AppError::new(ErrorKind::Internal, message)
+}

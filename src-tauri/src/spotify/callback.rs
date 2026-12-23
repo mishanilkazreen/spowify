@@ -1,0 +1,210 @@
+//! The loopback listener Spotify redirects to after consent.
+
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::error::{AppError, ErrorKind, Result};
+
+use super::internal;
+
+pub(super) const TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const PATH: &str = "/login";
+const MAX_REQUEST: usize = 8 * 1024;
+const MAX_CONNECTIONS: usize = 16;
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, PartialEq)]
+enum Callback {
+    Code(String),
+    Denied,
+    Unrelated,
+}
+
+pub(super) struct CallbackListener(TcpListener);
+
+impl CallbackListener {
+    pub(super) async fn bind(port: u16) -> Result<Self> {
+        TcpListener::bind(("127.0.0.1", port))
+            .await
+            .map(Self)
+            .map_err(|_| internal("Couldn't start sign-in because port 8989 is in use."))
+    }
+
+    pub(super) fn redirect_uri(&self) -> Result<String> {
+        let address = self
+            .0
+            .local_addr()
+            .map_err(|_| internal("Couldn't start sign-in."))?;
+        Ok(format!("http://127.0.0.1:{}{PATH}", address.port()))
+    }
+
+    /// Consumes the listener, so the port is free once this returns.
+    pub(super) async fn wait_for_code(self, state: &str, timeout: Duration) -> Result<String> {
+        tokio::time::timeout(timeout, self.accept_until_answered(state))
+            .await
+            .map_err(|_| not_signed_in("Sign-in timed out. Try again."))?
+    }
+
+    async fn accept_until_answered(&self, state: &str) -> Result<String> {
+        // Browsers open spare connections that send nothing, so none may block the others.
+        let mut connections = FuturesUnordered::new();
+        loop {
+            tokio::select! {
+                accepted = self.0.accept(), if connections.len() < MAX_CONNECTIONS => {
+                    let (stream, _) = accepted.map_err(|_| internal("Sign-in was interrupted."))?;
+                    connections.push(serve(stream, state));
+                }
+                Some(callback) = connections.next() => match callback {
+                    Callback::Code(code) => return Ok(code),
+                    Callback::Denied => return Err(not_signed_in("Sign-in was declined.")),
+                    Callback::Unrelated => {}
+                },
+            }
+        }
+    }
+}
+
+async fn serve(mut stream: TcpStream, state: &str) -> Callback {
+    let callback = match tokio::time::timeout(IO_TIMEOUT, read_head(&mut stream)).await {
+        Ok(Some(head)) => parse(&head, state),
+        _ => Callback::Unrelated,
+    };
+    let (status, message) = match callback {
+        Callback::Code(_) => ("200 OK", "You can close this tab and return to Undertone."),
+        Callback::Denied => ("200 OK", "Sign-in was not completed. Return to Undertone."),
+        Callback::Unrelated => ("404 Not Found", "Nothing here."),
+    };
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\n\
+         Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{message}",
+        message.len()
+    );
+    // The answer is already known, so a browser that hung up changes nothing.
+    let _ = tokio::time::timeout(IO_TIMEOUT, async {
+        stream.write_all(response.as_bytes()).await?;
+        stream.shutdown().await
+    })
+    .await;
+    callback
+}
+
+/// Reads up to the end of the headers. `None` if the request is cut off or too big.
+async fn read_head(stream: &mut TcpStream) -> Option<String> {
+    let mut request = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+        let read = stream.read(&mut chunk).await.ok()?;
+        if read == 0 || request.len() + read > MAX_REQUEST {
+            return None;
+        }
+        request.extend_from_slice(&chunk[..read]);
+    }
+    String::from_utf8(request).ok()
+}
+
+fn parse(head: &str, state: &str) -> Callback {
+    let mut request_line = head.lines().next().unwrap_or_default().split(' ');
+    let (Some("GET"), Some(target)) = (request_line.next(), request_line.next()) else {
+        return Callback::Unrelated;
+    };
+    let Some((PATH, query)) = target.split_once('?') else {
+        return Callback::Unrelated;
+    };
+    let find = |name: &str| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.into_owned())
+    };
+    if !find("state").is_some_and(|given| same(&given, state)) {
+        return Callback::Unrelated;
+    }
+    match find("code") {
+        Some(code) if !code.is_empty() => Callback::Code(code),
+        _ if find("error").is_some() => Callback::Denied,
+        _ => Callback::Unrelated,
+    }
+}
+
+/// Compares without stopping at the first difference, to leak nothing through timing.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0, |diff, (x, y)| diff | (x ^ y))
+            == 0
+}
+
+fn not_signed_in(message: &str) -> AppError {
+    AppError::new(ErrorKind::NotSignedIn, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(target: &str) -> String {
+        format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    }
+
+    #[test]
+    fn reads_the_code_or_the_refusal() {
+        assert_eq!(
+            parse(&request("/login?code=a%2Bb&state=s1"), "s1"),
+            Callback::Code("a+b".into())
+        );
+        assert_eq!(
+            parse(&request("/login?error=access_denied&state=s1"), "s1"),
+            Callback::Denied
+        );
+    }
+
+    #[test]
+    fn ignores_wrong_state_path_and_method() {
+        for head in [
+            request("/login?code=a&state=other"),
+            request("/login?code=a"),
+            request("/favicon.ico"),
+            request("/login/extra?code=a&state=s1"),
+            "POST /login?code=a&state=s1 HTTP/1.1\r\n\r\n".into(),
+            String::new(),
+        ] {
+            assert_eq!(parse(&head, "s1"), Callback::Unrelated, "{head:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn times_out_and_frees_the_port() {
+        let listener = CallbackListener::bind(0).await.unwrap();
+        let port = listener.0.local_addr().unwrap().port();
+
+        let result = listener.wait_for_code("s", Duration::from_millis(10)).await;
+
+        assert_eq!(result.unwrap_err().kind, ErrorKind::NotSignedIn);
+        assert!(CallbackListener::bind(port).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_idle_or_oversized_connection_does_not_block_the_answer() {
+        let listener = CallbackListener::bind(0).await.unwrap();
+        let port = listener.0.local_addr().unwrap().port();
+        let browser = async {
+            let _idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let mut big = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            big.write_all(&[b'a'; MAX_REQUEST + 1]).await.unwrap();
+            let mut real = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            real.write_all(request("/login?code=ok&state=s").as_bytes())
+                .await
+                .unwrap();
+            let mut page = Vec::new();
+            real.read_to_end(&mut page).await.unwrap();
+        };
+
+        let (code, ()) = tokio::join!(listener.wait_for_code("s", IO_TIMEOUT), browser);
+
+        assert_eq!(code.unwrap(), "ok");
+    }
+}

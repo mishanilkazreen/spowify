@@ -1,0 +1,523 @@
+//! Sign-in with PKCE and the life of the tokens.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::error::{AppError, ErrorKind, Result};
+
+use super::callback::{self, CallbackListener};
+use super::{SecretStore, SpotifyClient, http, internal};
+
+const SCOPES: &str = "user-library-read user-library-modify user-follow-read user-follow-modify \
+    playlist-read-private playlist-read-collaborative playlist-modify-private \
+    playlist-modify-public user-read-playback-state user-modify-playback-state \
+    user-read-recently-played user-top-read";
+/// Refresh tokens stop working this long after sign-in, however often they are used.
+const SIGN_IN_LIFETIME: Duration = Duration::from_secs(180 * 24 * 60 * 60);
+const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
+
+/// The access token lives only in memory.
+#[derive(Default)]
+pub(super) struct Session {
+    access: Option<AccessToken>,
+}
+
+struct AccessToken {
+    token: String,
+    expires_at: Instant,
+}
+
+/// What goes in the credential store.
+#[derive(Serialize, Deserialize)]
+struct StoredSignIn {
+    refresh_token: String,
+    authorized_at: u64,
+}
+
+impl StoredSignIn {
+    fn is_expired(&self) -> bool {
+        unix_now().saturating_sub(self.authorized_at) >= SIGN_IN_LIFETIME.as_secs()
+    }
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    access_token: String,
+    expires_in: u64,
+    refresh_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TokenError {
+    error: String,
+}
+
+enum TokenFailure {
+    InvalidGrant,
+    Other(AppError),
+}
+
+impl SpotifyClient {
+    /// Opens Spotify's consent page with `open_url` and waits for the answer.
+    /// Starting another sign-in, or signing out, cancels this one.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a Client ID, if port 8989 is taken, if the user declines,
+    /// after 5 minutes without an answer, or if Spotify rejects the code.
+    pub async fn sign_in(&self, open_url: impl FnOnce(&str) -> Result<()>) -> Result<()> {
+        let client_id = self.client_id()?;
+        let mut attempt = 0;
+        self.inner.sign_in_attempt.send_modify(|current| {
+            *current += 1;
+            attempt = *current;
+        });
+        let mut attempts = self.inner.sign_in_attempt.subscribe();
+        let superseded = async move {
+            // The sender lives as long as `self`, so this only ends on a newer attempt.
+            let _ = attempts.wait_for(|current| *current != attempt).await;
+        };
+
+        let tokens = tokio::select! {
+            tokens = self.authorize(&client_id, open_url) => tokens?,
+            () = superseded => return Err(cancelled()),
+        };
+
+        let mut session = self.inner.session.lock().await;
+        if *self.inner.sign_in_attempt.borrow() != attempt {
+            return Err(cancelled());
+        }
+        let Some(refresh_token) = tokens.refresh_token else {
+            return Err(internal("Spotify didn't complete the sign-in. Try again."));
+        };
+        self.save_sign_in(&StoredSignIn {
+            refresh_token,
+            authorized_at: unix_now(),
+        })
+        .await?;
+        session.access = Some(AccessToken::new(tokens.access_token, tokens.expires_in));
+        self.clear_cache();
+        Ok(())
+    }
+
+    async fn authorize(
+        &self,
+        client_id: &str,
+        open_url: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<TokenResponse> {
+        let _port = self.inner.sign_in_port.lock().await;
+        let listener = CallbackListener::bind(self.inner.endpoints.redirect_port).await?;
+        let redirect_uri = listener.redirect_uri()?;
+        let verifier = random_token();
+        let state = random_token();
+        let url = url::Url::parse_with_params(
+            &format!("{}/authorize", self.inner.endpoints.accounts),
+            [
+                ("client_id", client_id),
+                ("response_type", "code"),
+                ("redirect_uri", &redirect_uri),
+                ("scope", SCOPES),
+                ("state", &state),
+                ("code_challenge_method", "S256"),
+                ("code_challenge", &challenge(&verifier)),
+            ],
+        )
+        .map_err(|_| internal("Couldn't build the sign-in address."))?;
+        open_url(url.as_str())?;
+        let code = listener.wait_for_code(&state, callback::TIMEOUT).await?;
+
+        self.request_token(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", &redirect_uri),
+            ("client_id", client_id),
+            ("code_verifier", &verifier),
+        ])
+        .await
+        .map_err(|failure| match failure {
+            TokenFailure::InvalidGrant => {
+                AppError::new(ErrorKind::NotSignedIn, "Sign-in took too long. Try again.")
+            }
+            TokenFailure::Other(error) => error,
+        })
+    }
+
+    /// Forgets the sign-in and everything cached for it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the stored tokens can't be deleted.
+    pub async fn sign_out(&self) -> Result<()> {
+        self.inner
+            .sign_in_attempt
+            .send_modify(|current| *current += 1);
+        let mut session = self.inner.session.lock().await;
+        session.access = None;
+        self.clear_cache();
+        self.delete_sign_in().await
+    }
+
+    /// Whether a sign-in is stored and still within its lifetime.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the credential store can't be read.
+    pub async fn is_signed_in(&self) -> Result<bool> {
+        Ok(self
+            .load_sign_in()
+            .await?
+            .is_some_and(|stored| !stored.is_expired()))
+    }
+
+    /// A usable access token. Pass the token Spotify just refused as `rejected`.
+    pub(super) async fn access_token(&self, rejected: Option<&str>) -> Result<String> {
+        let mut session = self.inner.session.lock().await;
+        if let Some(access) = &session.access
+            && access.expires_at > Instant::now()
+            && rejected != Some(access.token.as_str())
+        {
+            return Ok(access.token.clone());
+        }
+        session.access = None;
+
+        let Some(mut stored) = self.load_sign_in().await? else {
+            return Err(signed_out("Sign in to Spotify."));
+        };
+        if stored.is_expired() {
+            self.delete_sign_in().await?;
+            self.clear_cache();
+            return Err(signed_out("Your sign-in expired. Sign in again."));
+        }
+        let client_id = self.client_id()?;
+        let response = self
+            .request_token(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &stored.refresh_token),
+                ("client_id", &client_id),
+            ])
+            .await;
+        let tokens = match response {
+            Ok(tokens) => tokens,
+            Err(TokenFailure::InvalidGrant) => {
+                self.delete_sign_in().await?;
+                self.clear_cache();
+                return Err(signed_out("Your sign-in expired. Sign in again."));
+            }
+            Err(TokenFailure::Other(error)) => return Err(error),
+        };
+        // The old refresh token stops working once a new one is issued.
+        if let Some(refresh_token) = tokens.refresh_token {
+            stored.refresh_token = refresh_token;
+            self.save_sign_in(&stored).await?;
+        }
+        let token = tokens.access_token.clone();
+        session.access = Some(AccessToken::new(tokens.access_token, tokens.expires_in));
+        Ok(token)
+    }
+
+    async fn request_token(
+        &self,
+        form: &[(&str, &str)],
+    ) -> std::result::Result<TokenResponse, TokenFailure> {
+        let url = format!("{}/api/token", self.inner.endpoints.accounts);
+        let response = self
+            .inner
+            .http
+            .post(url)
+            .form(form)
+            .send()
+            .await
+            .map_err(|_| TokenFailure::Other(http::unreachable()))?;
+        let status = response.status();
+        if status.is_success() {
+            return response.json().await.map_err(|_| {
+                TokenFailure::Other(internal("Spotify sent an unexpected sign-in response."))
+            });
+        }
+        if status.as_u16() == 429 {
+            let wait = http::retry_after(&response);
+            return Err(TokenFailure::Other(http::rate_limited(wait)));
+        }
+        if status.is_server_error() {
+            return Err(TokenFailure::Other(http::server_error()));
+        }
+        Err(match response.json::<TokenError>().await {
+            Ok(body) if body.error == "invalid_grant" => TokenFailure::InvalidGrant,
+            Ok(body) if body.error == "invalid_client" => {
+                TokenFailure::Other(super::invalid("Spotify doesn't recognise this Client ID."))
+            }
+            _ => TokenFailure::Other(internal("Spotify refused the sign-in.")),
+        })
+    }
+
+    async fn load_sign_in(&self) -> Result<Option<StoredSignIn>> {
+        let secret = self.with_secrets(|store| store.load()).await?;
+        // A value that can't be read counts as signed out, so signing in replaces it.
+        Ok(secret.and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
+    async fn save_sign_in(&self, sign_in: &StoredSignIn) -> Result<()> {
+        let json =
+            serde_json::to_string(sign_in).map_err(|_| internal("Couldn't save the sign-in."))?;
+        self.with_secrets(move |store| store.save(&json)).await
+    }
+
+    async fn delete_sign_in(&self) -> Result<()> {
+        self.with_secrets(|store| store.delete()).await
+    }
+
+    async fn with_secrets<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&dyn SecretStore) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let store = Arc::clone(&self.inner.secrets);
+        tokio::task::spawn_blocking(move || action(store.as_ref()))
+            .await
+            .map_err(|_| internal("Couldn't use the system credential store."))?
+    }
+}
+
+impl AccessToken {
+    fn new(token: String, expires_in: u64) -> Self {
+        let lifetime = Duration::from_secs(expires_in.min(24 * 60 * 60));
+        Self {
+            token,
+            expires_at: Instant::now() + lifetime.saturating_sub(EXPIRY_MARGIN),
+        }
+    }
+}
+
+/// 43 URL-safe characters, which is the shortest verifier PKCE allows.
+fn random_token() -> String {
+    let mut bytes = [0_u8; 32];
+    rand::fill(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn challenge(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+fn signed_out(message: &str) -> AppError {
+    AppError::new(ErrorKind::NotSignedIn, message)
+}
+
+fn cancelled() -> AppError {
+    signed_out("Sign-in was cancelled.")
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    use super::super::testing::{Reply, Server, expired_sign_in, stored_sign_in};
+    use super::*;
+
+    const TOKEN: &str = r#"{"access_token":"new-access","expires_in":3600}"#;
+
+    fn query(url: &str, name: &str) -> String {
+        let url = url::Url::parse(url).unwrap();
+        url.query_pairs()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.into_owned())
+            .unwrap()
+    }
+
+    /// Plays the browser: follows the redirect back to the app.
+    async fn visit(redirect_uri: String, params: String) -> String {
+        let url = url::Url::parse(&redirect_uri).unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", url.port().unwrap()))
+            .await
+            .unwrap();
+        let request = format!("GET /login?{params} HTTP/1.1\r\nHost: x\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut page = String::new();
+        stream.read_to_string(&mut page).await.unwrap();
+        page
+    }
+
+    #[test]
+    fn challenge_matches_the_rfc_example() {
+        assert_eq!(
+            challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn random_tokens_are_valid_verifiers() {
+        let token = random_token();
+        assert_eq!(token.len(), 43);
+        assert_ne!(token, random_token());
+    }
+
+    #[tokio::test]
+    async fn sign_in_exchanges_the_code_with_its_verifier() {
+        let server = Server::start(|_| {
+            Reply::json(r#"{"access_token":"a","expires_in":3600,"refresh_token":"r"}"#)
+        })
+        .await;
+        let client = server.client(None);
+        let (seen, authorize_url) = tokio::sync::oneshot::channel();
+
+        client
+            .sign_in(|url| {
+                let redirect = query(url, "redirect_uri");
+                let params = format!("code=abc&state={}", query(url, "state"));
+                tokio::spawn(visit(redirect, params));
+                seen.send(url.to_owned()).unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let authorize_url = authorize_url.await.unwrap();
+        let form = server.requests()[0].form();
+        assert_eq!(form["grant_type"], "authorization_code");
+        assert_eq!(form["code"], "abc");
+        assert_eq!(
+            query(&authorize_url, "code_challenge"),
+            challenge(&form["code_verifier"])
+        );
+        assert!(client.is_signed_in().await.unwrap());
+        assert_eq!(client.access_token(None).await.unwrap(), "a");
+    }
+
+    #[tokio::test]
+    async fn a_second_sign_in_cancels_the_first() {
+        let server = Server::start(|_| Reply::json(TOKEN)).await;
+        let client = server.client(None);
+        let (opened, first_opened) = tokio::sync::oneshot::channel();
+        let first = tokio::spawn({
+            let client = client.clone();
+            async move {
+                client
+                    .sign_in(|_| {
+                        opened.send(()).unwrap();
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+        first_opened.await.unwrap();
+
+        let second = client
+            .sign_in(|url| {
+                let params = format!("error=access_denied&state={}", query(url, "state"));
+                tokio::spawn(visit(query(url, "redirect_uri"), params));
+                Ok(())
+            })
+            .await;
+
+        assert_eq!(
+            first.await.unwrap().unwrap_err().kind,
+            ErrorKind::NotSignedIn
+        );
+        assert_eq!(second.unwrap_err().kind, ErrorKind::NotSignedIn);
+        assert!(server.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refresh_stores_a_rotated_token_and_keeps_the_sign_in_date() {
+        let server = Server::start(|_| {
+            Reply::json(r#"{"access_token":"a","expires_in":3600,"refresh_token":"rotated"}"#)
+        })
+        .await;
+        let store = stored_sign_in();
+        let client = server.client(Some(store.clone()));
+        let before: StoredSignIn = serde_json::from_str(&store.load().unwrap().unwrap()).unwrap();
+
+        client.access_token(None).await.unwrap();
+
+        let after: StoredSignIn = serde_json::from_str(&store.load().unwrap().unwrap()).unwrap();
+        assert_eq!(after.refresh_token, "rotated");
+        assert_eq!(after.authorized_at, before.authorized_at);
+        assert_eq!(server.requests()[0].form()["refresh_token"], "refresh");
+    }
+
+    #[tokio::test]
+    async fn concurrent_callers_share_one_refresh() {
+        let server = Server::start(|_| Reply::json(TOKEN)).await;
+        let client = server.client(Some(stored_sign_in()));
+
+        let (a, b, c) = tokio::join!(
+            client.access_token(None),
+            client.access_token(None),
+            client.access_token(None)
+        );
+
+        assert!(a.is_ok() && b.is_ok() && c.is_ok());
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn invalid_grant_forgets_the_sign_in() {
+        let server = Server::start(|_| Reply::new(400, r#"{"error":"invalid_grant"}"#)).await;
+        let store = stored_sign_in();
+        let client = server.client(Some(store.clone()));
+
+        let error = client.access_token(None).await.unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NotSignedIn);
+        assert!(store.load().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_temporary_refresh_failure_keeps_the_sign_in() {
+        for (status, body) in [(503, ""), (429, ""), (400, r#"{"error":"invalid_client"}"#)] {
+            let server = Server::start(move |_| Reply::new(status, body)).await;
+            let store = stored_sign_in();
+            let client = server.client(Some(store.clone()));
+
+            client.access_token(None).await.unwrap_err();
+
+            assert!(store.load().unwrap().is_some(), "status {status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_old_sign_in_counts_as_signed_out() {
+        let server = Server::start(|_| Reply::json(TOKEN)).await;
+        let client = server.client(Some(expired_sign_in()));
+
+        assert!(!client.is_signed_in().await.unwrap());
+        let error = client.access_token(None).await.unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NotSignedIn);
+        assert!(server.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sign_out_deletes_the_stored_token() {
+        let server = Server::start(|_| Reply::json(TOKEN)).await;
+        let store = stored_sign_in();
+        let client = server.client(Some(store.clone()));
+
+        client.sign_out().await.unwrap();
+
+        assert!(store.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn client_id_must_be_32_hex_characters() {
+        let client =
+            SpotifyClient::with_store(Arc::new(super::super::MemoryStore::default())).unwrap();
+        assert!(client.set_client_id("abc").is_err());
+        assert!(client.set_client_id(&"g".repeat(32)).is_err());
+        assert!(!client.has_client_id());
+        assert!(client.set_client_id(&"0aF9".repeat(8)).is_ok());
+        assert!(client.has_client_id());
+    }
+}
