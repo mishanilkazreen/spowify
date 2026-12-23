@@ -45,3 +45,7 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+[target."cfg(not(windows))".dependencies]
+flate2 = "1"
+tar = "0.4"
