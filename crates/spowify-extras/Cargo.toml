@@ -1,0 +1,33 @@
+[package]
+name = "spowify-extras"
+version.workspace = true
+license.workspace = true
+description = "Spotify data that the Web API doesn't give, for Spowify"
+authors = ["Mishanil"]
+edition = "2024"
+publish = false
+
+# librespot-core 0.8 only builds with vergen 9.0.6, which Cargo.lock pins.
+[dependencies]
+futures-util = "0.3.34"
+iana-time-zone = "0.1"
+keyring = "4.2.0"
+librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots"] }
+librespot-protocol = { version = "0.8", default-features = false }
+# librespot writes access tokens to its trace log, so trace logging is left out of the build.
+log = { version = "0.4", features = ["max_level_debug", "release_max_level_debug"] }
+protobuf = "3.7"
+reqwest = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+serde = { workspace = true }
+serde_json = "1"
+spowify-core = { path = "../spowify-core" }
+thiserror = "2.0.24"
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = "2.5.9"
+
+[dev-dependencies]
+bytes = "1"
+http = "1"
+tokio = { workspace = true, features = ["test-util"] }

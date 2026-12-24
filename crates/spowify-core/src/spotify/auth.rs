@@ -176,7 +176,7 @@ impl SpotifyClient {
                 ("scope", SCOPES),
                 ("state", &state),
                 ("code_challenge_method", "S256"),
-                ("code_challenge", &challenge(&verifier)),
+                ("code_challenge", &pkce_challenge(&verifier)),
             ],
         )
         .map_err(|_| internal("Couldn't build the sign-in address."))?;
@@ -250,6 +250,11 @@ impl SpotifyClient {
             *current = state;
             changed
         });
+    }
+
+    /// Returns a Web API access token, for requests made outside this client. Never log it.
+    pub async fn web_token(&self) -> Result<String> {
+        self.access_token(None).await
     }
 
     /// Returns a valid access token that isn't `rejected`.
@@ -383,13 +388,16 @@ impl AccessToken {
 }
 
 /// Creates a random token of 43 characters, the shortest length PKCE allows.
-fn random_token() -> String {
+#[must_use]
+pub fn random_token() -> String {
     let mut bytes = [0_u8; 32];
     rand::fill(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn challenge(verifier: &str) -> String {
+/// Returns the PKCE challenge for `verifier`.
+#[must_use]
+pub fn pkce_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
@@ -441,7 +449,7 @@ mod tests {
     #[test]
     fn challenge_matches_the_rfc_example() {
         assert_eq!(
-            challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
     }
@@ -510,7 +518,7 @@ mod tests {
         assert_eq!(form["code"], "abc");
         assert_eq!(
             query(&authorize_url, "code_challenge"),
-            challenge(&form["code_verifier"])
+            pkce_challenge(&form["code_verifier"])
         );
         assert!(client.is_signed_in().await.unwrap());
         assert_eq!(client.access_token(None).await.unwrap(), "a");

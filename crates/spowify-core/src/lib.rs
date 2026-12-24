@@ -12,4 +12,4 @@ mod settings;
 pub mod spotify;
 
 pub use app::{App, SetupStatus};
-pub use settings::{PlayerSetup, PlaylistLayout, Preferences};
+pub use settings::{ExtrasChoice, PlayerSetup, PlaylistLayout, Preferences};

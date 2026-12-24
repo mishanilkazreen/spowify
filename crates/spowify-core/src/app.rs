@@ -13,7 +13,7 @@ use crate::lyrics::Lrclib;
 use crate::model::SoloistStatus;
 use crate::paths::Paths;
 use crate::player::{self, Player, Soloist};
-use crate::settings::{self, PlaylistLayout, Preferences, Settings};
+use crate::settings::{self, ExtrasChoice, PlaylistLayout, Preferences, Settings};
 use crate::spotify::{ConnectDevice, PlayRequest, Playback, SpotifyClient};
 
 const PLAYER_CACHE_MB: u32 = 1024;
@@ -287,6 +287,21 @@ impl App {
         let mut settings = self.settings.lock().await;
         let changed = Settings {
             playlist_layout: layout.cleaned(),
+            ..settings.clone()
+        };
+        changed.save(&self.settings_path)?;
+        *settings = changed;
+        Ok(())
+    }
+
+    pub async fn extras_choice(&self) -> ExtrasChoice {
+        self.settings.lock().await.extras
+    }
+
+    pub async fn save_extras_choice(&self, extras: ExtrasChoice) -> Result<()> {
+        let mut settings = self.settings.lock().await;
+        let changed = Settings {
+            extras,
             ..settings.clone()
         };
         changed.save(&self.settings_path)?;

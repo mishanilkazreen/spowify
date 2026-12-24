@@ -29,22 +29,23 @@ enum Callback {
     Unrelated,
 }
 
-pub(super) struct CallbackListener(TcpListener);
+/// The local server for one sign-in.
+pub struct CallbackListener(TcpListener);
 
 impl CallbackListener {
-    pub(super) async fn bind(port: u16) -> Result<Self> {
+    pub async fn bind(port: u16) -> Result<Self> {
         TcpListener::bind(("127.0.0.1", port))
             .await
             .map(Self)
             .map_err(|_| {
-                internal(
-                    "Couldn't start sign-in because another program is using port 8989. Close it, \
-                     then try again.",
-                )
+                internal(&format!(
+                    "Couldn't start sign-in because port {port} is in use by another program. \
+                     Close it, then try again."
+                ))
             })
     }
 
-    pub(super) fn redirect_uri(&self) -> Result<String> {
+    pub fn redirect_uri(&self) -> Result<String> {
         let address = self
             .0
             .local_addr()
@@ -53,7 +54,7 @@ impl CallbackListener {
     }
 
     /// Waits for the sign-in code. Takes `self`, so that the port is free afterwards.
-    pub(super) async fn wait_for_code(self, state: &str, timeout: Duration) -> Result<String> {
+    pub async fn wait_for_code(self, state: &str, timeout: Duration) -> Result<String> {
         tokio::time::timeout(timeout, self.accept_until_answered(state))
             .await
             .map_err(|_| not_signed_in("Sign-in timed out. Try again."))?

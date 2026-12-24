@@ -55,7 +55,7 @@ jobs:
       # opt-level=0 makes the build faster.
       - name: Check with clippy
         shell: bash
-        run: cargo clippy -p spowify-core -p spowify --all-targets --locked --config 'profile.dev.package."*".opt-level=0' -- -D warnings
+        run: cargo clippy -p spowify-core -p spowify-extras -p spowify --all-targets --locked --config 'profile.dev.package."*".opt-level=0' -- -D warnings
       - name: Run the tests
         shell: bash
-        run: cargo test -p spowify-core -p spowify --locked --config 'profile.dev.package."*".opt-level=0'
+        run: cargo test -p spowify-core -p spowify-extras -p spowify --locked --config 'profile.dev.package."*".opt-level=0'

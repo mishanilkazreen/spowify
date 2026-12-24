@@ -29,7 +29,8 @@ use tokio::sync::watch;
 use crate::error::{AppError, ErrorKind, Result};
 
 pub use account::AccountProblem;
-pub use auth::SignIn;
+pub use auth::{SignIn, pkce_challenge, random_token};
+pub use callback::CallbackListener;
 pub use catalog::SearchKind;
 pub use cover::PlaylistCover;
 pub use discover::{ArtistFacts, Release, ReleaseGroup, TimeRange};

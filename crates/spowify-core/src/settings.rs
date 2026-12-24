@@ -18,6 +18,17 @@ pub struct Settings {
     pub device_name: Option<String>,
     pub preferences: Preferences,
     pub playlist_layout: PlaylistLayout,
+    pub extras: ExtrasChoice,
+}
+
+/// Whether the user wants the extra features, as chosen during setup.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtrasChoice {
+    #[default]
+    NotAsked,
+    Accepted,
+    Declined,
 }
 
 /// What the user chose in the interface.
@@ -187,6 +198,7 @@ mod tests {
                 pinned: vec!["a".into()],
                 order: vec!["b".into(), "a".into()],
             },
+            extras: ExtrasChoice::Declined,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
@@ -196,6 +208,7 @@ mod tests {
         let older = Settings::load(&path);
         assert_eq!(older.client_id.as_deref(), Some("abc"));
         assert_eq!(older.preferences, Preferences::default());
+        assert_eq!(older.extras, ExtrasChoice::NotAsked);
 
         std::fs::write(
             &path,

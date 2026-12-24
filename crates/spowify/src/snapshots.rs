@@ -1058,7 +1058,7 @@ const SETUP: [(&str, Arrange); 21] = [
     ("sign-in-error", |scene| {
         scene.start_sign_in();
         let error = failure(
-            "Couldn't start sign-in because another program is using port 8989. Close it, then \
+            "Couldn't start sign-in because port 8989 is in use by another program. Close it, then \
              try again.",
         );
         scene.ui.event(Event::SignInEnded(Err(error)));
