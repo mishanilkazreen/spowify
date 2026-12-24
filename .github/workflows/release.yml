@@ -1,7 +1,6 @@
 name: Release
 
-# A version tag builds the installers and puts them in a draft release. Starting it by hand only
-# builds them, as downloads on the run's page.
+# A version tag builds the installers and creates a draft release. A manual run only builds them.
 on:
   push:
     tags: ["v*"]
@@ -37,7 +36,7 @@ jobs:
           - os: windows-latest
             formats: nsis
             files: target/release/*-setup.exe
-          # The oldest image, because programs built here don't run on older systems.
+          # Programs built here don't run on older versions of Ubuntu.
           - os: ubuntu-22.04
             formats: deb,appimage
             files: |
