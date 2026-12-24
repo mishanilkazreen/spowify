@@ -103,6 +103,23 @@ impl SpotifyClient {
     /// Opens Spotify's sign-in page with `open_url` and waits for the answer. Signing out or
     /// starting again cancels it.
     pub async fn sign_in(&self, open_url: impl FnOnce(&str) -> Result<()>) -> Result<()> {
+        self.sign_in_with(false, open_url).await
+    }
+
+    /// Signs in like [`Self::sign_in`], but Spotify always shows its consent page, where the user
+    /// can switch accounts.
+    pub async fn sign_in_choosing_account(
+        &self,
+        open_url: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<()> {
+        self.sign_in_with(true, open_url).await
+    }
+
+    async fn sign_in_with(
+        &self,
+        show_dialog: bool,
+        open_url: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<()> {
         let client_id = self.client_id()?;
         let mut attempt = 0;
         self.inner.sign_in_attempt.send_modify(|current| {
@@ -116,7 +133,7 @@ impl SpotifyClient {
         };
 
         let tokens = tokio::select! {
-            tokens = self.authorize(&client_id, open_url) => tokens?,
+            tokens = self.authorize(&client_id, show_dialog, open_url) => tokens?,
             () = superseded => return Err(cancelled()),
         };
 
@@ -142,6 +159,7 @@ impl SpotifyClient {
     async fn authorize(
         &self,
         client_id: &str,
+        show_dialog: bool,
         open_url: impl FnOnce(&str) -> Result<()>,
     ) -> Result<TokenResponse> {
         let _port = self.inner.sign_in_port.lock().await;
@@ -149,7 +167,7 @@ impl SpotifyClient {
         let redirect_uri = listener.redirect_uri()?;
         let verifier = random_token();
         let state = random_token();
-        let url = url::Url::parse_with_params(
+        let mut url = url::Url::parse_with_params(
             &format!("{}/authorize", self.inner.endpoints.accounts),
             [
                 ("client_id", client_id),
@@ -162,6 +180,9 @@ impl SpotifyClient {
             ],
         )
         .map_err(|_| internal("Couldn't build the sign-in address."))?;
+        if show_dialog {
+            url.query_pairs_mut().append_pair("show_dialog", "true");
+        }
         open_url(url.as_str())?;
         let code = listener.wait_for_code(&state, callback::TIMEOUT).await?;
 
@@ -430,6 +451,37 @@ mod tests {
         let token = random_token();
         assert_eq!(token.len(), 43);
         assert_ne!(token, random_token());
+    }
+
+    #[tokio::test]
+    async fn the_consent_page_is_only_forced_when_choosing_an_account() {
+        let server = Server::start(|_| Reply::json("{}")).await;
+        let client = server.client(None);
+
+        for choosing in [false, true] {
+            let refuse = |url: &str| {
+                let found = url::Url::parse(url).unwrap();
+                let forced = found
+                    .query_pairs()
+                    .any(|(name, value)| name == "show_dialog" && value == "true");
+                assert_eq!(forced, choosing);
+                Err(super::super::internal("stop here"))
+            };
+            let result = if choosing {
+                client.sign_in_choosing_account(refuse).await
+            } else {
+                client.sign_in(refuse).await
+            };
+            assert_eq!(result.unwrap_err().message, "stop here");
+        }
+    }
+
+    #[test]
+    fn the_redirect_address_is_the_one_sign_in_listens_on() {
+        let address = url::Url::parse(crate::spotify::REDIRECT_URI).unwrap();
+        assert_eq!(address.port(), Some(crate::spotify::REDIRECT_PORT));
+        assert_eq!(address.host_str(), Some("127.0.0.1"));
+        assert_eq!(address.path(), "/login");
     }
 
     #[tokio::test]

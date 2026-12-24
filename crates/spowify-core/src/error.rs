@@ -6,6 +6,8 @@ pub enum ErrorKind {
     NotSignedIn,
     PlayerUnavailable,
     Forbidden,
+    /// The account that signed in doesn't have Premium.
+    PremiumRequired,
     NotFound,
     RateLimited,
     /// The app's quota is used up, so nothing should retry by itself.

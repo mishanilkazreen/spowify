@@ -108,6 +108,14 @@ impl Server {
         .await
     }
 
+    /// Returns the address of a server that isn't there.
+    pub(super) fn offline() -> Self {
+        Self {
+            url: "http://127.0.0.1:1".into(),
+            seen: Arc::default(),
+        }
+    }
+
     pub(crate) fn url(&self) -> &str {
         &self.url
     }

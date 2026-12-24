@@ -2,7 +2,7 @@ import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { About } from "about.slint";
 import { Button, Label, Toggle } from "controls.slint";
-import { Field } from "field.slint";
+import { ClientIdField, KeyField } from "setup_parts.slint";
 import { Lyrics, Nav, Page, Setup, SoloistStage } from "state.slint";
 
 component Heading inherits Label {
@@ -44,14 +44,12 @@ export component SetupPage inherits ScrollView {
             Explain {
                 text: Setup.has-client-id
                     ? "Sign in opens your browser. Come back here when you've agreed."
-                    : "Create an app at developer.spotify.com/dashboard, add the redirect address http://127.0.0.1:8989/login, then paste its Client ID here.";
+                    : "Create an app at developer.spotify.com/dashboard, add the redirect address " + Setup.redirect-address + ", then paste its Client ID here.";
             }
             HorizontalLayout {
                 spacing: Theme.gap;
-                client-id := Field {
+                client-id := ClientIdField {
                     horizontal-stretch: 1;
-                    placeholder: "Client ID";
-                    label: "Spotify Client ID";
                     accepted(text) => { Setup.save-client-id(text); }
                 }
                 Button { text: "Save Client ID"; clicked => { Setup.save-client-id(client-id.text); } }
@@ -88,10 +86,8 @@ export component SetupPage inherits ScrollView {
             Explain { text: "Paste your own Soloist API key. It is handed to Soloist and not kept by Spowify."; }
             HorizontalLayout {
                 spacing: Theme.gap;
-                key := Field {
+                key := KeyField {
                     horizontal-stretch: 1;
-                    placeholder: "Soloist API key";
-                    input-type: password;
                     accepted(text) => { Setup.save-key(text); self.text = ""; }
                 }
                 Button { text: "Save key"; primary: true; clicked => { Setup.save-key(key.text); key.text = ""; } }

@@ -18,21 +18,22 @@ use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEv
 use slint::{
     ComponentHandle, LogicalPosition, LogicalSize, Model, PlatformError, Rgb8Pixel, SharedString,
 };
-use spowify_core::model::{PlaybackStatus, PlayerState, Track};
-use spowify_core::spotify::{Card, Playback, PlaylistCover, Profile};
-use spowify_core::{PlaylistLayout, Preferences};
+use spowify_core::error::{AppError, ErrorKind};
+use spowify_core::model::{PlaybackStatus, PlayerState, SoloistStatus, Track};
+use spowify_core::spotify::{AccountProblem, Card, Playback, PlaylistCover, Profile};
+use spowify_core::{PlaylistLayout, Preferences, SetupStatus};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use crate::backend::Backend;
-use crate::controller::{self, Event, Placed, Request};
+use crate::controller::{self, Event, Placed, Request, SetupAction};
 use crate::covers::{Fetch, Loader};
 use crate::frame::WindowInput;
 use crate::mock::{self, Mock, Scenario, album, artist, playlist, track_row};
 use crate::ui::Ui;
 use crate::{
-    AppWindow, Artist, Burrow, Dialogs, Library, Lyrics, Nav, Page, ReleaseKind, Search, Side,
-    Songs,
+    AppWindow, Artist, Burrow, Dialogs, Library, Lyrics, Nav, Page, ReleaseKind, Search, Setup,
+    Side, Songs,
 };
 
 /// Longer than the pauses before covers reload and searches start.
@@ -127,6 +128,37 @@ impl Scene {
         self.ui.setup(&status.expect("a status"));
         self.ui.player(self.mock.player_state().borrow().clone());
         self.ui.queue(self.mock.queue_updates().borrow().clone());
+    }
+
+    /// Reports a setup status with a saved Client ID.
+    fn status(&self, signed_in: bool, soloist: SoloistStatus) {
+        self.ui.setup(&SetupStatus {
+            has_client_id: true,
+            signed_in,
+            soloist,
+        });
+    }
+
+    fn type_client_id(&self, text: &str) {
+        let field = ElementHandle::find_by_accessible_label(&self.window, "Spotify Client ID")
+            .next()
+            .expect("the field");
+        field.set_accessible_value(text.to_owned());
+    }
+
+    /// Presses the sign-in button and leaves the browser open.
+    fn start_sign_in(&mut self) {
+        self.status(false, SoloistStatus::NotInstalled);
+        self.press("Get started");
+        self.answers = false;
+        self.window.global::<Setup>().invoke_sign_in();
+    }
+
+    /// Signs in and leaves the account check unanswered.
+    fn finish_sign_in(&mut self) {
+        self.start_sign_in();
+        self.status(true, SoloistStatus::NotInstalled);
+        self.ui.event(Event::SignInEnded(Ok(())));
     }
 
     /// Answers requests and delivers covers until nothing new has happened for a while.
@@ -359,6 +391,7 @@ impl Scene {
             library_width: Some(library),
             panel_width: Some(panel),
             show_lyrics: true,
+            ..Preferences::default()
         });
     }
 
@@ -727,7 +760,7 @@ const HALFWAY: [Halfway; 10] = [
 /// Screens that are drawn once: the name, scenario, theme and size.
 type Screen = (&'static str, Scenario, bool, LogicalSize, Arrange);
 
-const ONCE: [Screen; 62] = [
+const ONCE: [Screen; 59] = [
     ("tip-repeat", Scenario::Ready, true, SMALL, |scene| {
         scene.show_tip(|label| label.starts_with("Repeat"));
     }),
@@ -984,16 +1017,124 @@ const ONCE: [Screen; 62] = [
     ("about", Scenario::Ready, true, FULL, |scene| {
         scene.open(Page::About);
     }),
-    ("setup", Scenario::Setup, true, FULL, |_| {}),
-    ("setup-small", Scenario::Setup, true, SMALL, |_| {}),
     ("settings", Scenario::Ready, false, FULL, |scene| {
         scene.open(Page::Settings);
     }),
-    ("signed-out", Scenario::Setup, true, FULL, |scene| {
-        scene.open(Page::Home);
-    }),
     ("error", Scenario::Error, true, FULL, |scene| {
         scene.click(scene.find(|label| label.starts_with("Notifications")));
+    }),
+];
+
+const PAIRING_NAME: &str = "Spowify (DESKTOP)";
+
+fn pairing() -> SoloistStatus {
+    SoloistStatus::NeedsPairing {
+        device_name: PAIRING_NAME.into(),
+    }
+}
+
+fn failure(message: &str) -> AppError {
+    AppError::new(ErrorKind::Internal, message)
+}
+
+/// Every step and state of the setup. Each scene starts at the welcome.
+const SETUP: [(&str, Arrange); 21] = [
+    ("welcome", |_| {}),
+    ("app", |scene| scene.press("Get started")),
+    ("app-wrong", |scene| {
+        scene.press("Get started");
+        scene.type_client_id("https://developer.spotify.com/dashboard");
+    }),
+    ("app-ready", |scene| {
+        scene.press("Get started");
+        scene.type_client_id("0123456789abcdef0123456789abcdef");
+        scene.press("Copy");
+    }),
+    ("sign-in", |scene| {
+        scene.status(false, SoloistStatus::NotInstalled);
+        scene.press("Get started");
+    }),
+    ("sign-in-waiting", |scene| scene.start_sign_in()),
+    ("sign-in-error", |scene| {
+        scene.start_sign_in();
+        let error = failure(
+            "Couldn't start sign-in because another program is using port 8989. Close it, then \
+             try again.",
+        );
+        scene.ui.event(Event::SignInEnded(Err(error)));
+    }),
+    ("sign-in-checking", |scene| scene.finish_sign_in()),
+    ("free-account", |scene| {
+        scene.finish_sign_in();
+        scene
+            .ui
+            .event(Event::Account(Some(AccountProblem::NoPremium)));
+    }),
+    ("refused-account", |scene| {
+        scene.finish_sign_in();
+        scene
+            .ui
+            .event(Event::Account(Some(AccountProblem::Refused)));
+    }),
+    ("player", |scene| {
+        scene.status(true, SoloistStatus::NotInstalled)
+    }),
+    ("player-downloading", |scene| {
+        scene.status(true, SoloistStatus::NotInstalled);
+        scene.status(
+            true,
+            SoloistStatus::Installing {
+                received_bytes: 12 << 20,
+                total_bytes: Some(31 << 20),
+            },
+        );
+    }),
+    ("player-key", |scene| {
+        scene.status(true, SoloistStatus::NeedsKey)
+    }),
+    ("player-error", |scene| {
+        scene.status(true, SoloistStatus::NotInstalled);
+        let error = failure("Could not download Soloist. Check your connection and try again.");
+        scene
+            .ui
+            .event(Event::SetupEnded(SetupAction::Install, Err(error)));
+    }),
+    ("pairing-starting", |scene| {
+        scene.status(true, SoloistStatus::NeedsKey);
+        scene.ui.event(Event::SetupEnded(SetupAction::Key, Ok(())));
+        scene.status(true, SoloistStatus::Starting);
+    }),
+    ("pairing", |scene| scene.status(true, pairing())),
+    ("pairing-help", |scene| {
+        scene.status(true, pairing());
+        scene.window.global::<Setup>().set_pairing_stuck(true);
+    }),
+    ("pairing-failed", |scene| {
+        scene.status(true, pairing());
+        let message = "Soloist keeps stopping. Restart the player, or enter the key again.";
+        scene.status(
+            true,
+            SoloistStatus::Failed {
+                message: message.into(),
+            },
+        );
+    }),
+    ("done", |scene| {
+        scene.status(true, pairing());
+        scene.status(
+            true,
+            SoloistStatus::Ready {
+                device_name: PAIRING_NAME.into(),
+            },
+        );
+    }),
+    ("key-again", |scene| {
+        scene.status(true, pairing());
+        scene.window.global::<Setup>().invoke_edit_key();
+    }),
+    ("later-home", |scene| {
+        scene.status(true, SoloistStatus::NotInstalled);
+        scene.press("Do this later");
     }),
 ];
 
@@ -1004,6 +1145,17 @@ fn shots() -> Vec<Shot> {
             shots.extend(EVERYWHERE.map(|(name, arrange)| Shot {
                 name: format!("{name}-{theme}{size_name}"),
                 scenario: Scenario::Ready,
+                dark,
+                size,
+                arrange,
+            }));
+        }
+    }
+    for (theme, dark) in [("dark", true), ("light", false)] {
+        for (size_name, size) in [("", FULL), ("-small", SMALL)] {
+            shots.extend(SETUP.map(|(name, arrange)| Shot {
+                name: format!("setup-{name}-{theme}{size_name}"),
+                scenario: Scenario::Setup,
                 dark,
                 size,
                 arrange,
@@ -1378,6 +1530,45 @@ fn time_scrolling() {
     scene.search("e");
     painter.paint();
     report("Search", scene.scroll(&mut painter, page, 60, -10.0));
+}
+
+#[test]
+#[ignore = "measures what the setup's waiting dots cost"]
+fn time_waiting() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    let platform = Headless {
+        screen: Rc::clone(&screen),
+        clock: Clock::Real(Instant::now()),
+    };
+    slint::platform::set_platform(Box::new(platform)).expect("platform");
+    let mut scene = Scene::new(Scenario::Setup);
+    screen.set_size(FULL);
+    let mut painter = Painter::new(&screen, FULL);
+    scene.window.show().expect("shown");
+    scene.start();
+    scene.status(true, pairing());
+    scene.settle();
+    for active in [false, true] {
+        scene.window.global::<crate::Frame>().set_active(active);
+        scene.settle();
+        painter.paint();
+        let mut busy = Duration::ZERO;
+        let mut frames = 0;
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(8) {
+            let started = Instant::now();
+            slint::platform::update_timers_and_animations();
+            if screen.draw_if_needed(|renderer| {
+                renderer.render(&mut painter.pixels, painter.width);
+            }) {
+                frames += 1;
+            }
+            busy += started.elapsed();
+            thread::sleep(Duration::from_millis(5));
+        }
+        let share = busy.as_secs_f64() / began.elapsed().as_secs_f64() * 100.0;
+        println!("Waiting, window active {active}: {frames} frames, {share:.2} % of one core");
+    }
 }
 
 #[test]

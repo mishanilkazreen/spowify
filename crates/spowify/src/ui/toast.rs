@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
 use spowify_core::error::{AppError, ErrorKind};
+use spowify_core::spotify::AccountProblem;
 
 use super::Ui;
 use crate::{AppWindow, Toast};
@@ -58,6 +59,9 @@ impl Ui {
 
     /// Shows the error of a failed request. A limit is only mentioned once.
     pub(super) fn report(&self, error: &AppError) {
+        if error.kind == ErrorKind::PremiumRequired && self.is_signed_in() {
+            return self.block_account(AccountProblem::NoPremium);
+        }
         if matches!(
             error.kind,
             ErrorKind::RateLimited | ErrorKind::QuotaExceeded

@@ -9,18 +9,23 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::error::{AppError, ErrorKind, Result};
 
-use super::internal;
+use super::{internal, page};
 
 pub(super) const TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const PATH: &str = "/login";
 const MAX_REQUEST: usize = 8 * 1024;
 const MAX_CONNECTIONS: usize = 16;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\n\
+    Content-Length: 13\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nNothing here.";
 
 #[derive(Debug, PartialEq)]
 enum Callback {
     Code(String),
+    /// The user pressed Cancel.
     Denied,
+    /// Spotify reported another error.
+    Failed,
     Unrelated,
 }
 
@@ -31,7 +36,12 @@ impl CallbackListener {
         TcpListener::bind(("127.0.0.1", port))
             .await
             .map(Self)
-            .map_err(|_| internal("Couldn't start sign-in because port 8989 is in use."))
+            .map_err(|_| {
+                internal(
+                    "Couldn't start sign-in because another program is using port 8989. Close it, \
+                     then try again.",
+                )
+            })
     }
 
     pub(super) fn redirect_uri(&self) -> Result<String> {
@@ -61,6 +71,9 @@ impl CallbackListener {
                 Some(callback) = connections.next() => match callback {
                     Callback::Code(code) => return Ok(code),
                     Callback::Denied => return Err(not_signed_in("Sign-in was declined.")),
+                    Callback::Failed => {
+                        return Err(not_signed_in("Spotify couldn't sign you in. Try again."));
+                    }
                     Callback::Unrelated => {}
                 },
             }
@@ -73,16 +86,21 @@ async fn serve(mut stream: TcpStream, state: &str) -> Callback {
         Ok(Some(head)) => parse(&head, state),
         _ => Callback::Unrelated,
     };
-    let (status, message) = match callback {
-        Callback::Code(_) => ("200 OK", "You can close this tab and return to Spowify."),
-        Callback::Denied => ("200 OK", "Sign-in was not completed. Return to Spowify."),
-        Callback::Unrelated => ("404 Not Found", "Nothing here."),
+    let response = match callback {
+        Callback::Code(_) => page::response(
+            "You're signed in",
+            "Go back to Spowify. You can close this tab.",
+        ),
+        Callback::Denied => page::response(
+            "Sign-in cancelled",
+            "You pressed Cancel at Spotify. Go back to Spowify and try again.",
+        ),
+        Callback::Failed => page::response(
+            "Something went wrong",
+            "Spotify couldn't sign you in. Go back to Spowify and try again.",
+        ),
+        Callback::Unrelated => NOT_FOUND.to_owned(),
     };
-    let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\n\
-         Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{message}",
-        message.len()
-    );
     // The code is already known, so ignore errors when replying to the browser.
     let _ = tokio::time::timeout(IO_TIMEOUT, async {
         stream.write_all(response.as_bytes()).await?;
@@ -124,8 +142,11 @@ fn parse(head: &str, state: &str) -> Callback {
     }
     match find("code") {
         Some(code) if !code.is_empty() => Callback::Code(code),
-        _ if find("error").is_some() => Callback::Denied,
-        _ => Callback::Unrelated,
+        _ => match find("error").as_deref() {
+            Some("access_denied") => Callback::Denied,
+            Some(_) => Callback::Failed,
+            None => Callback::Unrelated,
+        },
     }
 }
 
@@ -173,6 +194,79 @@ mod tests {
             String::new(),
         ] {
             assert_eq!(parse(&head, "s1"), Callback::Unrelated, "{head:?}");
+        }
+    }
+
+    /// Follows a redirect and returns what the browser receives.
+    async fn visit(query: &str) -> String {
+        let listener = CallbackListener::bind(0).await.unwrap();
+        let port = listener.0.local_addr().unwrap().port();
+        let browser = async {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let head = request(&format!("/login?{query}&state=s"));
+            stream.write_all(head.as_bytes()).await.unwrap();
+            let mut received = String::new();
+            stream.read_to_string(&mut received).await.unwrap();
+            received
+        };
+        let (_, received) = tokio::join!(listener.wait_for_code("s", IO_TIMEOUT), browser);
+        received
+    }
+
+    #[tokio::test]
+    async fn each_outcome_has_a_whole_page_that_repeats_nothing_from_the_address() {
+        for (query, title) in [
+            ("code=SECRET123", "You're signed in"),
+            ("error=access_denied&extra=SECRET123", "Sign-in cancelled"),
+            ("error=%3Cscript%3ESECRET123", "Something went wrong"),
+        ] {
+            let received = visit(query).await;
+            let (head, body) = received.split_once("\r\n\r\n").unwrap();
+
+            assert!(body.contains(&format!("<h1>{title}</h1>")), "{body}");
+            assert!(body.ends_with("</html>"));
+            assert!(head.contains(&format!("Content-Length: {}", body.len())));
+            assert!(!received.contains("SECRET123"), "{query}");
+            for header in [
+                "Content-Type: text/html; charset=utf-8",
+                "Cache-Control: no-store",
+                "Referrer-Policy: no-referrer",
+                "Content-Security-Policy: default-src 'none'; style-src 'sha256-",
+                "Connection: close",
+            ] {
+                assert!(head.contains(header), "{header}");
+            }
+            // Nothing is loaded from the network.
+            assert!(!body.contains("http://") && !body.contains("https://"));
+            assert!(body.len() < 8 * 1024);
+        }
+    }
+
+    #[test]
+    #[ignore = "writes the pages into SPOWIFY_SNAPSHOTS"]
+    fn save_the_pages() {
+        let folder = std::env::var_os("SPOWIFY_SNAPSHOTS").expect("a folder");
+        let folder = std::path::PathBuf::from(folder);
+        std::fs::create_dir_all(&folder).expect("folder");
+        for (name, title, text) in [
+            (
+                "browser-signed-in",
+                "You're signed in",
+                "Go back to Spowify. You can close this tab.",
+            ),
+            (
+                "browser-cancelled",
+                "Sign-in cancelled",
+                "You pressed Cancel at Spotify. Go back to Spowify and try again.",
+            ),
+            (
+                "browser-failed",
+                "Something went wrong",
+                "Spotify couldn't sign you in. Go back to Spowify and try again.",
+            ),
+        ] {
+            let path = folder.join(format!("{name}.html"));
+            std::fs::write(path, page::page(title, text)).expect("saves");
         }
     }
 

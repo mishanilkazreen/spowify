@@ -17,7 +17,9 @@ export struct Tint {
 export global Theme {
     // 0 follows the system, 1 is light, 2 is dark.
     in property <int> mode: 0;
-    out property <bool> dark: mode == 2 || (mode == 0 && Palette.color-scheme == ColorScheme.dark);
+    // True while the setup shows, which is always dark.
+    in property <bool> night;
+    out property <bool> dark: night || mode == 2 || (mode == 0 && Palette.color-scheme == ColorScheme.dark);
 
     out property <color> background: dark ? #111316 : #fafbfc;
     out property <color> surface: dark ? #191c21 : #f0f2f5;

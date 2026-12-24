@@ -1,5 +1,6 @@
 //! Handles Spotify sign-in and the Web API.
 
+mod account;
 mod auth;
 mod cache;
 mod callback;
@@ -9,6 +10,7 @@ mod discover;
 mod http;
 mod ids;
 mod library;
+mod page;
 mod playback;
 mod playlists;
 mod secrets;
@@ -26,6 +28,7 @@ use tokio::sync::watch;
 
 use crate::error::{AppError, ErrorKind, Result};
 
+pub use account::AccountProblem;
 pub use auth::SignIn;
 pub use catalog::SearchKind;
 pub use cover::PlaylistCover;
@@ -42,6 +45,9 @@ pub use views::{
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const REDIRECT_PORT: u16 = 8989;
+/// The address the user adds to their app on Spotify's developer dashboard.
+pub const REDIRECT_URI: &str = "http://127.0.0.1:8989/login";
 
 /// The Web API client. Clones are cheap and share one session.
 #[derive(Clone)]
@@ -88,7 +94,7 @@ impl SpotifyClient {
         let endpoints = Endpoints {
             accounts: "https://accounts.spotify.com".into(),
             api: "https://api.spotify.com/v1".into(),
-            redirect_port: 8989,
+            redirect_port: REDIRECT_PORT,
         };
         Self::build(reqwest::Client::builder(), endpoints, secrets)
     }

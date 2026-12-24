@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use slint::platform::WindowEvent;
 use slint::winit_030::winit::event::{ElementState, TouchPhase, WindowEvent as WinitEvent};
-use slint::winit_030::winit::window::WindowAttributes;
+use slint::winit_030::winit::window::{UserAttentionType, WindowAttributes};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{BackendSelector, ComponentHandle, LogicalPosition, PlatformError};
 
@@ -43,6 +43,16 @@ fn attributes(attributes: WindowAttributes) -> WindowAttributes {
     attributes
 }
 
+/// Restores the window and asks for the focus. Where the system refuses, the window asks for
+/// attention in the taskbar.
+pub fn bring_forward(window: &AppWindow) {
+    window.window().with_winit_window(|window| {
+        window.set_minimized(false);
+        window.focus_window();
+        window.request_user_attention(Some(UserAttentionType::Informational));
+    });
+}
+
 /// Something that happens to the window that Slint doesn't report.
 pub enum WindowInput {
     /// A press anywhere, before Slint handles it.
@@ -65,6 +75,12 @@ pub fn connect(window: &AppWindow, mut report: impl FnMut(WindowInput) + 'static
         if let Some(window) = weak.upgrade() {
             // The system's own close button sends the same event.
             window.window().dispatch_event(WindowEvent::CloseRequested);
+        }
+    });
+    let weak = window.as_weak();
+    frame.on_bring_forward(move || {
+        if let Some(window) = weak.upgrade() {
+            bring_forward(&window);
         }
     });
     let weak = window.as_weak();

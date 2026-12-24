@@ -1,0 +1,12 @@
+// The inputs that the setup and the settings share.
+import { Field } from "field.slint";
+
+export component ClientIdField inherits Field {
+    placeholder: "Client ID";
+    label: "Spotify Client ID";
+}
+
+export component KeyField inherits Field {
+    placeholder: "Soloist API key";
+    input-type: password;
+}

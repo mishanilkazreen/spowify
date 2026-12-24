@@ -20,6 +20,7 @@ mod matching;
 #[cfg(any(debug_assertions, feature = "mock", test))]
 mod mock;
 mod models;
+mod onboarding;
 mod playlist_art;
 mod positions;
 mod recent;
@@ -37,7 +38,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use slint::winit_030::WinitWindowAccessor;
 use spowify_core::App;
 use spowify_core::instance::PLAYER_LOCK;
 use spowify_core::paths::Paths;
@@ -251,12 +251,7 @@ fn show_on_second_start(primary: &single::Primary, window: &AppWindow) -> std::i
     let window = window.as_weak();
     primary.on_second_start(move || {
         // This only fails after the window has closed.
-        let _ = window.upgrade_in_event_loop(|window| {
-            window.window().with_winit_window(|window| {
-                window.set_minimized(false);
-                window.focus_window();
-            });
-        });
+        let _ = window.upgrade_in_event_loop(|window| frame::bring_forward(&window));
     })
 }
 

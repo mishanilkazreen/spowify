@@ -71,6 +71,12 @@ export enum SoloistStage {
     failed,
 }
 
+// The full-window setup. `closed` shows the app.
+export enum SetupStep { closed, welcome, app, sign-in, player, pairing, done }
+
+// Why the signed-in account can't be used.
+export enum Blocked { none, free, refused }
+
 // `about` is the end of the settings.
 export enum Page { home, playlists, songs, artist, releases, search, settings, about }
 
@@ -136,6 +142,45 @@ export global Setup {
     // The download progress, device name or error, depending on the stage.
     in property <string> detail;
 
+    in property <SetupStep> step;
+    // The place of the step among the numbered ones, or 0.
+    in property <int> step-number;
+    in property <int> step-count;
+    // What went wrong in the open step.
+    in property <string> error;
+    // True while the step's action runs.
+    in property <bool> busy;
+    // The share of Soloist that has downloaded, or -1 if unknown.
+    in property <float> progress: -1;
+    in property <string> redirect-address;
+    // What was typed into the setup's Client ID field.
+    in-out property <string> client-id;
+    in property <bool> copied;
+    in property <bool> checking-account;
+    in property <bool> choosing-account;
+    in property <bool> editing-key;
+    in property <Blocked> blocked;
+    // True if the user chose to set up the player later.
+    in property <bool> player-later;
+    // True once pairing has taken long enough to offer help.
+    in-out property <bool> pairing-stuck;
+
+    pure callback client-id-problem(string) -> string;
+    pure callback is-client-id(string) -> bool;
+    callback start();
+    callback back();
+    callback open-dashboard();
+    callback open-key-page();
+    callback copy-address();
+    callback later();
+    callback resume();
+    callback finish();
+    callback edit-key();
+    callback check-account();
+    callback see-premium();
+    callback other-account();
+    callback change-app();
+
     callback save-client-id(string);
     callback sign-in();
     callback sign-out();
@@ -177,6 +222,8 @@ export global Frame {
     // True while the user works in this window.
     in property <bool> active;
     callback close();
+    // Restores the window and asks for the focus.
+    callback bring-forward();
     // Opens the system's window menu at a position in the window.
     callback show-menu(length, length);
     // Shows or hides the mouse pointer until it moves onto something else.

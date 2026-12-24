@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use chrono::{SecondsFormat, TimeDelta, Utc};
 
@@ -14,10 +15,10 @@ use spowify_core::model::{
     NamedRef, PlaybackStatus, PlayerState, Queue, QueueEntry, QueueSource, SoloistStatus, Track,
 };
 use spowify_core::spotify::{
-    AlbumDetail, AlbumKind, ArtistDetail, ArtistFacts, Card, CardKind, ConnectDevice, HeardTrack,
-    Page, PlayRequest, Playback, PlaylistAbout, PlaylistCover, PlaylistDetail, PlaylistEdit,
-    PlaylistSettings, Profile, Release, ReleaseGroup, RemoteCommand, SearchKind, SearchResults,
-    TimeRange, TrackRow,
+    AccountProblem, AlbumDetail, AlbumKind, ArtistDetail, ArtistFacts, Card, CardKind,
+    ConnectDevice, HeardTrack, Page, PlayRequest, Playback, PlaylistAbout, PlaylistCover,
+    PlaylistDetail, PlaylistEdit, PlaylistSettings, Profile, Release, ReleaseGroup, RemoteCommand,
+    SearchKind, SearchResults, TimeRange, TrackRow,
 };
 use spowify_core::{PlaylistLayout, Preferences, SetupStatus};
 use tokio::sync::watch;
@@ -34,6 +35,7 @@ const FOUND: usize = 10;
 const HEARD: u32 = 50;
 const PAGE: u32 = 50;
 const DEVICE_NAME: &str = "Spowify (mock)";
+const MOCK_STEP: Duration = Duration::from_millis(300);
 
 const TITLES: [&str; 12] = [
     "Harbour Lights",
@@ -413,6 +415,8 @@ pub struct Mock {
     /// What plays on another device.
     elsewhere: Mutex<Option<Playback>>,
     fail_songs: AtomicBool,
+    /// True if the mock starts signed out, like a new user.
+    first_run: bool,
     /// Makes the next change to a playlist fail.
     refuses: AtomicBool,
 }
@@ -491,6 +495,7 @@ impl Mock {
             elsewhere: Mutex::default(),
             fail_songs: AtomicBool::new(scenario == Scenario::Error),
             refuses: AtomicBool::new(false),
+            first_run: scenario == Scenario::Setup,
         };
         if signed_in {
             mock.play_context(&playlist(0).uri, None);
@@ -624,6 +629,31 @@ impl Mock {
         });
     }
 
+    /// Waits a moment in the mock setup, so that its waiting states can be seen.
+    async fn pause_like_a_person(&self) {
+        if self.first_run {
+            tokio::time::sleep(MOCK_STEP).await;
+        }
+    }
+
+    /// Waits to be paired, and then gets paired by itself.
+    fn pair_later(&self) {
+        self.set_up(|status| {
+            status.soloist = SoloistStatus::NeedsPairing {
+                device_name: DEVICE_NAME.into(),
+            };
+        });
+        let setup = self.setup.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(MOCK_STEP * 20).await;
+            setup.send_modify(|status| {
+                if let Some(status) = status {
+                    status.soloist = ready();
+                }
+            });
+        });
+    }
+
     fn set_up(&self, change: impl FnOnce(&mut SetupStatus)) {
         self.setup.send_modify(|status| {
             if let Some(status) = status {
@@ -649,6 +679,12 @@ impl Mock {
                 about.snapshot_id.push('+');
             }
         }
+    }
+}
+
+fn ready() -> SoloistStatus {
+    SoloistStatus::Ready {
+        device_name: DEVICE_NAME.into(),
     }
 }
 
@@ -683,6 +719,10 @@ impl Backend for Mock {
             .borrow()
             .clone()
             .ok_or_else(|| AppError::new(ErrorKind::Internal, "No setup status."))
+    }
+
+    async fn account_problem(&self) -> Option<AccountProblem> {
+        None
     }
 
     async fn preferences(&self) -> Preferences {
@@ -1005,15 +1045,26 @@ impl Backend for Mock {
     async fn run(&self, command: Command) -> Result<()> {
         match command {
             Command::SaveClientId(_) => self.set_up(|status| status.has_client_id = true),
-            Command::SignIn => self.set_up(|status| status.signed_in = true),
+            Command::SignIn | Command::SignInAsking => {
+                self.pause_like_a_person().await;
+                self.set_up(|status| status.signed_in = true);
+            }
             Command::SignOut => self.set_up(|status| status.signed_in = false),
             Command::InstallSoloist => {
+                for tenth in 0..10 {
+                    self.set_up(|status| {
+                        status.soloist = SoloistStatus::Installing {
+                            received_bytes: (tenth * 3) << 20,
+                            total_bytes: Some(30 << 20),
+                        };
+                    });
+                    self.pause_like_a_person().await;
+                }
                 self.set_up(|status| status.soloist = SoloistStatus::NeedsKey);
             }
+            Command::SaveSoloistKey(_) if self.first_run => self.pair_later(),
             Command::SaveSoloistKey(_) | Command::RestartSoloist => self.set_up(|status| {
-                status.soloist = SoloistStatus::Ready {
-                    device_name: DEVICE_NAME.into(),
-                };
+                status.soloist = ready();
             }),
             Command::Play(PlayRequest::Tracks { uris, start_index }) => {
                 *lock(&self.playing) = Playing {

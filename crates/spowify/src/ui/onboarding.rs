@@ -1,0 +1,371 @@
+//! Runs the full-window setup.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use slint::{ComponentHandle, SharedString, Timer, TimerMode};
+use spowify_core::PlayerSetup;
+use spowify_core::error::{AppError, ErrorKind, Result};
+use spowify_core::spotify::{AccountProblem, REDIRECT_URI};
+
+use super::{Place, Ui};
+use crate::backend::{Command, HelpPage};
+use crate::controller::{Request, SetupAction};
+use crate::onboarding::{self, Facts};
+use crate::{AppWindow, Blocked, Clipboard, Setup, SetupStep, SoloistStage, Theme};
+
+/// How long the Copy button says that it copied.
+const COPIED_FOR: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+pub struct OnboardingState {
+    has_client_id: Cell<bool>,
+    /// True until the player's state says whether the setup has to open.
+    undecided: Cell<bool>,
+    /// True from the start of a sign-in until the account is known to work.
+    holding: Cell<bool>,
+    /// True if the user stepped back while the browser was open.
+    left_sign_in: Cell<bool>,
+    copied: Timer,
+}
+
+impl Ui {
+    pub(super) fn connect_onboarding(self: &Rc<Self>, window: &AppWindow) {
+        let setup = window.global::<Setup>();
+        setup.set_redirect_address(REDIRECT_URI.into());
+        setup.set_step_count(onboarding::NUMBERED.len() as i32);
+        setup.on_client_id_problem(|text| onboarding::client_id_problem(&text).into());
+        setup.on_is_client_id(|text| onboarding::is_client_id(&text));
+        setup.on_start(self.on(|ui| ui.start_setup()));
+        setup.on_back(self.on(|ui| ui.step_back()));
+        setup.on_later(self.on(|ui| ui.set_up_later()));
+        setup.on_resume(self.on(|ui| {
+            let step = onboarding::player_step(ui.stage.get(), SetupStep::Pairing);
+            ui.show_step(step);
+        }));
+        setup.on_finish(self.on(|ui| {
+            ui.show_step(SetupStep::Closed);
+            ui.open_page(Place::Home);
+        }));
+        setup.on_edit_key(self.on(|ui| {
+            ui.show_step(SetupStep::Player);
+            ui.with_window(|window| window.global::<Setup>().set_editing_key(true));
+        }));
+        setup.on_copy_address(self.on(|ui| ui.copy_redirect_address()));
+        setup.on_open_dashboard(self.on(|ui| ui.open_web_page(HelpPage::Dashboard)));
+        setup.on_open_key_page(self.on(|ui| ui.open_web_page(HelpPage::SoloistKey)));
+        setup.on_see_premium(self.on(|ui| ui.open_web_page(HelpPage::Premium)));
+        setup.on_check_account(self.on(|ui| ui.check_account()));
+        setup.on_other_account(self.on(|ui| ui.use_another_account()));
+        setup.on_change_app(self.on(|ui| ui.change_developer_app()));
+        setup.on_save_client_id(self.on_value(|ui, id: SharedString| ui.save_client_id(&id)));
+        setup.on_install(self.on(|ui| {
+            ui.start_action();
+            ui.run(Command::InstallSoloist);
+        }));
+        setup.on_save_key(self.on_value(|ui, key: SharedString| {
+            ui.start_action();
+            ui.run(Command::SaveSoloistKey(key.into()));
+        }));
+    }
+
+    pub(super) fn setup_step(&self) -> SetupStep {
+        let window = self.window.upgrade();
+        window.map_or(SetupStep::Closed, |window| {
+            window.global::<Setup>().get_step()
+        })
+    }
+
+    fn facts(&self) -> Facts {
+        Facts {
+            has_client_id: self.onboarding.has_client_id.get(),
+            signed_in: self.is_signed_in(),
+            stage: self.stage.get(),
+            player: self.preferences.get().player_setup,
+        }
+    }
+
+    fn show_step(&self, step: SetupStep) {
+        let previous = self.setup_step();
+        if step == previous {
+            return;
+        }
+        self.with_window(|window| {
+            let setup = window.global::<Setup>();
+            let number = onboarding::NUMBERED.iter().position(|other| *other == step);
+            setup.set_step_number(number.map_or(0, |index| index as i32 + 1));
+            setup.set_error(SharedString::default());
+            setup.set_busy(false);
+            setup.set_editing_key(false);
+            setup.set_copied(false);
+            setup.set_checking_account(false);
+            setup.set_pairing_stuck(false);
+            window
+                .global::<Theme>()
+                .set_night(step != SetupStep::Closed);
+            setup.set_step(step);
+            if step == SetupStep::Closed {
+                window.invoke_leave_field();
+            }
+        });
+    }
+
+    /// Opens, moves or closes the setup after the setup status changed.
+    pub(super) fn follow_setup(&self, before: Option<bool>, has_client_id: bool) {
+        let state = &self.onboarding;
+        state.has_client_id.set(has_client_id);
+        let signed_in = self.is_signed_in();
+
+        if before == Some(true) && !signed_in {
+            state.holding.set(false);
+            self.forget_account_problem();
+            // The user may be changing the developer app.
+            if self.setup_step() != SetupStep::App {
+                self.show_step(if has_client_id {
+                    SetupStep::SignIn
+                } else {
+                    SetupStep::App
+                });
+            }
+            return;
+        }
+        if before.is_none() || state.undecided.get() {
+            if !signed_in {
+                self.forget_account_problem();
+            } else if self.preferences.get().account_problem.is_some() {
+                return self.show_step(SetupStep::SignIn);
+            }
+            let step = onboarding::at_start(self.facts());
+            state.undecided.set(step.is_none());
+            if let Some(step) = step {
+                self.show_step(step);
+            }
+            return;
+        }
+        if state.holding.get() || self.preferences.get().account_problem.is_some() {
+            return;
+        }
+        let editing_key = self
+            .window
+            .upgrade()
+            .is_some_and(|window| window.global::<Setup>().get_editing_key());
+        if editing_key && self.stage.get() != SoloistStage::Ready {
+            return;
+        }
+        let step = self.setup_step();
+        // A sign-in can finish after the user stepped back.
+        let signed_in_late = before == Some(false) && signed_in && step == SetupStep::App;
+        self.show_step(if signed_in_late {
+            onboarding::after_sign_in(self.facts())
+        } else {
+            onboarding::follow(step, self.facts())
+        });
+    }
+
+    fn start_setup(&self) {
+        let facts = self.facts();
+        self.show_step(if !facts.has_client_id {
+            SetupStep::App
+        } else if facts.signed_in {
+            onboarding::after_sign_in(facts)
+        } else {
+            SetupStep::SignIn
+        });
+    }
+
+    fn step_back(&self) {
+        match self.setup_step() {
+            SetupStep::App => self.show_step(SetupStep::Welcome),
+            SetupStep::SignIn => {
+                self.onboarding.left_sign_in.set(true);
+                self.onboarding.holding.set(false);
+                self.with_window(|window| window.global::<Setup>().set_signing_in(false));
+                self.show_step(SetupStep::App);
+            }
+            SetupStep::Player => self.show_step(SetupStep::Pairing),
+            _ => {}
+        }
+    }
+
+    fn set_up_later(&self) {
+        self.change_preferences(|preferences| preferences.player_setup = PlayerSetup::Later);
+        self.show_step(SetupStep::Closed);
+    }
+
+    /// Clears the last error and marks the open step as working.
+    fn start_action(&self) {
+        if self.setup_step() == SetupStep::Closed {
+            return;
+        }
+        self.with_window(|window| {
+            let setup = window.global::<Setup>();
+            setup.set_error(SharedString::default());
+            setup.set_busy(true);
+        });
+    }
+
+    fn save_client_id(&self, id: &str) {
+        let id = id.trim();
+        // An empty field keeps the saved ID.
+        let keeps_saved = id.is_empty() && self.onboarding.has_client_id.get();
+        if keeps_saved && self.setup_step() == SetupStep::App {
+            return self.show_step(SetupStep::SignIn);
+        }
+        self.start_action();
+        self.run(Command::SaveClientId(id.to_owned()));
+    }
+
+    pub(super) fn setup_ended(&self, action: SetupAction, result: Result<()>) {
+        self.with_window(|window| window.global::<Setup>().set_busy(false));
+        if let Err(error) = result {
+            return self.command_failed(&error);
+        }
+        match (action, self.setup_step()) {
+            (SetupAction::ClientId, SetupStep::App) => {
+                self.onboarding.has_client_id.set(true);
+                self.show_step(SetupStep::SignIn);
+            }
+            (SetupAction::Key, SetupStep::Player) => {
+                // The status may not have caught up with the saved key yet.
+                self.show_step(if self.stage.get() == SoloistStage::Ready {
+                    SetupStep::Done
+                } else {
+                    SetupStep::Pairing
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Shows why something the user asked for failed, inside the setup if it is open.
+    pub(super) fn command_failed(&self, error: &AppError) {
+        if self.setup_step() == SetupStep::Closed || error.kind == ErrorKind::PremiumRequired {
+            return self.report(error);
+        }
+        self.with_window(|window| {
+            let setup = window.global::<Setup>();
+            setup.set_busy(false);
+            setup.set_error((&error.message).into());
+        });
+    }
+
+    /// Notes a new sign-in and returns the command that starts it.
+    pub(super) fn begin_sign_in(&self) -> Command {
+        let mut choosing = false;
+        if self.setup_step() != SetupStep::Closed {
+            self.onboarding.holding.set(true);
+            self.onboarding.left_sign_in.set(false);
+        }
+        self.with_window(|window| {
+            let setup = window.global::<Setup>();
+            setup.set_error(SharedString::default());
+            choosing = setup.get_choosing_account();
+        });
+        if choosing {
+            Command::SignInAsking
+        } else {
+            Command::SignIn
+        }
+    }
+
+    pub(super) fn finish_sign_in(&self, result: Result<()>) {
+        let abandoned = self.onboarding.left_sign_in.replace(false);
+        match result {
+            Ok(()) => {
+                self.with_window(|window| window.global::<Setup>().set_choosing_account(false));
+                if self.onboarding.holding.get() {
+                    self.check_account();
+                }
+            }
+            Err(_) if abandoned => return,
+            Err(error) => {
+                self.onboarding.holding.set(false);
+                self.command_failed(&error);
+            }
+        }
+        self.with_window(|window| {
+            window.global::<crate::Frame>().invoke_bring_forward();
+        });
+    }
+
+    fn check_account(&self) {
+        self.onboarding.holding.set(true);
+        self.with_window(|window| window.global::<Setup>().set_checking_account(true));
+        self.send(Request::CheckAccount);
+    }
+
+    pub(super) fn account_checked(&self, problem: Option<AccountProblem>) {
+        let waiting = self
+            .window
+            .upgrade()
+            .is_some_and(|window| window.global::<Setup>().get_checking_account());
+        // The user can sign out before the answer arrives.
+        if !waiting {
+            return;
+        }
+        self.with_window(|window| window.global::<Setup>().set_checking_account(false));
+        if let Some(problem) = problem {
+            return self.block_account(problem);
+        }
+        self.onboarding.holding.set(false);
+        self.forget_account_problem();
+        if self.is_signed_in() {
+            self.show_step(onboarding::after_sign_in(self.facts()));
+        }
+    }
+
+    /// Opens the setup with a popup that says why the account can't be used.
+    pub(super) fn block_account(&self, problem: AccountProblem) {
+        self.change_preferences(|preferences| preferences.account_problem = Some(problem));
+        self.show_step(SetupStep::SignIn);
+    }
+
+    fn forget_account_problem(&self) {
+        self.change_preferences(|preferences| preferences.account_problem = None);
+    }
+
+    fn use_another_account(&self) {
+        self.onboarding.holding.set(true);
+        self.with_window(|window| window.global::<Setup>().set_choosing_account(true));
+        self.forget_account_problem();
+        self.run(Command::SignOut);
+    }
+
+    fn change_developer_app(&self) {
+        self.onboarding.holding.set(false);
+        self.forget_account_problem();
+        self.show_step(SetupStep::App);
+        self.run(Command::SignOut);
+    }
+
+    fn open_web_page(&self, page: HelpPage) {
+        self.run(Command::OpenHelp(page));
+    }
+
+    fn copy_redirect_address(&self) {
+        self.with_window(|window| {
+            let clipboard = window.global::<Clipboard>();
+            clipboard.set_text(REDIRECT_URI.into());
+            clipboard.set_copied(clipboard.get_copied() + 1);
+            window.global::<Setup>().set_copied(true);
+        });
+        let window = self.window.clone();
+        self.onboarding
+            .copied
+            .start(TimerMode::SingleShot, COPIED_FOR, move || {
+                if let Some(window) = window.upgrade() {
+                    window.global::<Setup>().set_copied(false);
+                }
+            });
+    }
+}
+
+/// Returns what the popup says for a problem with the account.
+pub(super) fn blocked(problem: Option<AccountProblem>) -> Blocked {
+    match problem {
+        None => Blocked::None,
+        Some(AccountProblem::NoPremium) => Blocked::Free,
+        Some(AccountProblem::Refused) => Blocked::Refused,
+    }
+}

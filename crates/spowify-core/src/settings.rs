@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, ErrorKind, Result};
+use crate::spotify::AccountProblem;
 
 const MAX_COMPUTER_NAME: usize = 32;
 
@@ -33,6 +34,21 @@ pub struct Preferences {
     pub own_order: bool,
     /// True once the user was told that only Spowify knows this order.
     pub order_explained: bool,
+    pub player_setup: PlayerSetup,
+    /// Why the signed-in account can't be used, until a check passes or the user signs out.
+    pub account_problem: Option<AccountProblem>,
+}
+
+/// How far the user got with setting up the player.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlayerSetup {
+    #[default]
+    Pending,
+    /// The user chose to set it up later.
+    Later,
+    /// The player has been paired.
+    Done,
 }
 
 impl Default for Preferences {
@@ -43,6 +59,8 @@ impl Default for Preferences {
             show_lyrics: true,
             own_order: false,
             order_explained: false,
+            player_setup: PlayerSetup::Pending,
+            account_problem: None,
         }
     }
 }
@@ -162,6 +180,8 @@ mod tests {
                 show_lyrics: false,
                 own_order: true,
                 order_explained: true,
+                player_setup: PlayerSetup::Later,
+                account_problem: Some(AccountProblem::NoPremium),
             },
             playlist_layout: PlaylistLayout {
                 pinned: vec!["a".into()],

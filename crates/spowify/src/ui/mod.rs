@@ -14,6 +14,7 @@ mod liked;
 mod lyrics;
 mod menus;
 mod now;
+mod onboarding;
 mod picture;
 mod player;
 mod saving;
@@ -33,7 +34,7 @@ use slint::{
 use spowify_core::error::Result;
 use spowify_core::model::{PlayerState, SoloistStatus, Track};
 use spowify_core::spotify::{Card, Profile, ReleaseGroup};
-use spowify_core::{Preferences, SetupStatus};
+use spowify_core::{PlayerSetup, Preferences, SetupStatus};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::backend::Command;
@@ -46,7 +47,7 @@ use crate::history::History;
 use crate::links;
 use crate::{
     AppWindow, ColumnWidths, CoverSizes, Ears, Held, Library, Lyrics, MessageRow, Nav, Notice,
-    Page, Saving, Search, Setup, SoloistStage, Theme,
+    Page, Saving, Search, Setup, SetupStep, SoloistStage, Theme,
 };
 use artist::ArtistState;
 use burrow::BurrowState;
@@ -60,6 +61,7 @@ use liked::LikedState;
 use lyrics::LyricsState;
 use menus::MenuState;
 use now::NowState;
+use onboarding::OnboardingState;
 use picture::PictureState;
 use player::QueueState;
 use saving::SavingState;
@@ -142,6 +144,7 @@ pub struct Ui {
     stage: Cell<SoloistStage>,
     preferences: Cell<Preferences>,
     lyrics: LyricsState,
+    onboarding: OnboardingState,
 }
 
 impl Ui {
@@ -183,6 +186,7 @@ impl Ui {
             stage: Cell::new(SoloistStage::Checking),
             preferences: Cell::default(),
             lyrics: LyricsState::default(),
+            onboarding: OnboardingState::default(),
         });
         ui.connect(window);
         ui
@@ -206,15 +210,8 @@ impl Ui {
 
         let setup = window.global::<Setup>();
         setup.set_version(env!("CARGO_PKG_VERSION").into());
-        setup.on_save_client_id(self.on_value(|ui, id: SharedString| {
-            ui.run(Command::SaveClientId(id.into()));
-        }));
         setup.on_sign_in(self.on(|ui| ui.sign_in()));
         setup.on_sign_out(self.on(|ui| ui.run(Command::SignOut)));
-        setup.on_install(self.on(|ui| ui.run(Command::InstallSoloist)));
-        setup.on_save_key(self.on_value(|ui, key: SharedString| {
-            ui.run(Command::SaveSoloistKey(key.into()));
-        }));
         setup.on_restart(self.on(|ui| ui.run(Command::RestartSoloist)));
 
         window
@@ -277,6 +274,7 @@ impl Ui {
         self.connect_menus(window);
         self.connect_picture(window);
         self.connect_toast(window);
+        self.connect_onboarding(window);
         gliding::connect(window);
     }
 
@@ -289,6 +287,9 @@ impl Ui {
             window
                 .global::<Lyrics>()
                 .set_enabled(preferences.show_lyrics);
+            let setup = window.global::<Setup>();
+            setup.set_player_later(preferences.player_setup == PlayerSetup::Later);
+            setup.set_blocked(onboarding::blocked(preferences.account_problem));
         });
     }
 
@@ -504,11 +505,23 @@ impl Ui {
             setup.set_signed_in(status.signed_in);
             setup.set_soloist(stage);
             setup.set_detail((&detail).into());
+            setup.set_progress(progress(&status.soloist));
         });
-        if before.is_none() && (!status.signed_in || needs_the_user(stage)) {
+        let changed = self.stage.replace(stage) != stage;
+        if status.signed_in && stage == SoloistStage::Ready {
+            self.change_preferences(|preferences| preferences.player_setup = PlayerSetup::Done);
+        }
+        self.follow_setup(before, status.has_client_id);
+        // Settings handles what the setup doesn't.
+        let later = self.preferences.get().player_setup == PlayerSetup::Later;
+        if before.is_none()
+            && self.setup_step() == SetupStep::Closed
+            && needs_the_user(stage)
+            && !later
+        {
             self.open_page(Place::Settings);
         }
-        if self.stage.replace(stage) != stage {
+        if changed {
             self.notify_stage(stage, &detail);
         }
         match (before, status.signed_in) {
@@ -532,7 +545,8 @@ impl Ui {
     fn sign_in(&self) {
         self.sign_ins_waiting.set(self.sign_ins_waiting.get() + 1);
         self.with_window(|window| window.global::<Setup>().set_signing_in(true));
-        self.run(Command::SignIn);
+        let command = self.begin_sign_in();
+        self.run(command);
     }
 
     fn sign_in_ended(&self, result: Result<()>) {
@@ -544,9 +558,7 @@ impl Ui {
         }
         self.with_window(|window| window.global::<Setup>().set_signing_in(false));
         self.picture_sign_in_ended(&result);
-        if let Err(error) = result {
-            self.report(&error);
-        }
+        self.finish_sign_in(result);
     }
 
     fn is_signed_in(&self) -> bool {
@@ -649,8 +661,10 @@ impl Ui {
 
     pub fn event(self: &Rc<Self>, event: Event) {
         match event {
-            Event::Failed(error) => self.report(&error),
+            Event::Failed(error) => self.command_failed(&error),
             Event::SignInEnded(result) => self.sign_in_ended(result),
+            Event::SetupEnded(action, result) => self.setup_ended(action, result),
+            Event::Account(problem) => self.account_checked(problem),
             Event::Cover { key, picture } => self.cover_arrived(key, picture),
             // Ignore results that arrive after signing out.
             _ if !self.is_signed_in() => {}
@@ -910,6 +924,17 @@ fn stage(status: &SoloistStatus) -> (SoloistStage, String) {
         SoloistStatus::Ready { device_name } => (SoloistStage::Ready, device_name.clone()),
         SoloistStatus::Expired => (SoloistStage::Expired, String::new()),
         SoloistStatus::Failed { message } => (SoloistStage::Failed, message.clone()),
+    }
+}
+
+/// Returns the share of Soloist that has downloaded, or -1 if unknown.
+fn progress(status: &SoloistStatus) -> f32 {
+    match status {
+        SoloistStatus::Installing {
+            received_bytes,
+            total_bytes: Some(total @ 1..),
+        } => (*received_bytes as f64 / *total as f64) as f32,
+        _ => -1.0,
     }
 }
 

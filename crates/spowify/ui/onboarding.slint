@@ -1,0 +1,680 @@
+// The full-window setup that takes a new user from nothing to a working player.
+import { ScrollView } from "scroll.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, Icon, Label, TextButton } from "controls.slint";
+import { ClientIdField, KeyField } from "setup_parts.slint";
+import { Logo } from "logo.slint";
+import { DragBar, WindowButtons } from "topbar.slint";
+import { Blocked, Devices, Frame, Setup, SetupStep, SoloistStage } from "state.slint";
+
+// The card is near black in both themes.
+global Look {
+    out property <color> card: #0c0e10;
+    out property <color> inset: #171a1f;
+    out property <color> line: #ffffff1c;
+    out property <color> groove: #ffffff12;
+}
+
+// The part of the card that has the keyboard focus, so that it can be scrolled into view.
+global Seen {
+    in-out property <length> top;
+    in-out property <length> bottom;
+    in-out property <int> asked;
+
+    public function show(top: length, height: length) {
+        self.top = top;
+        self.bottom = top + height;
+        self.asked += 1;
+    }
+}
+
+component Title inherits Text {
+    color: Theme.text;
+    font-size: 24px;
+    font-weight: Theme.bold;
+    horizontal-alignment: center;
+    wrap: word-wrap;
+}
+
+component Words inherits Text {
+    color: Theme.muted;
+    font-size: Theme.text-song;
+    horizontal-alignment: center;
+    wrap: word-wrap;
+}
+
+component Line inherits Text {
+    color: Theme.text;
+    font-size: Theme.text-size;
+    vertical-alignment: center;
+    wrap: word-wrap;
+}
+
+component Small inherits Text {
+    color: Theme.muted;
+    font-size: Theme.text-small;
+    wrap: word-wrap;
+}
+
+component Action inherits Button {
+    // A greyed out button is easier to read than a faded green one.
+    in property <bool> main;
+    primary: main && self.enabled;
+    height: 42px;
+    border-radius: 21px;
+    tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
+}
+
+component Quiet inherits HorizontalLayout {
+    in property <string> text;
+    in property <image> icon;
+    callback clicked();
+    alignment: center;
+    TextButton {
+        text: root.text;
+        icon: root.icon;
+        clicked => { root.clicked(); }
+        tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
+    }
+}
+
+component Number inherits Rectangle {
+    in property <int> at;
+    width: 22px;
+    height: 22px;
+    border-radius: 11px;
+    background: Look.inset;
+    border-width: 1px;
+    border-color: Look.line;
+    Text {
+        text: root.at;
+        color: Theme.accent;
+        font-size: Theme.text-small;
+        font-weight: Theme.bold;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Instruction inherits HorizontalLayout {
+    in property <int> at;
+    spacing: Theme.gap-medium;
+    VerticalLayout {
+        alignment: start;
+        Number { at: root.at; }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 6px;
+        @children
+    }
+}
+
+// Three dots that take turns, while the app waits for something outside it.
+component Waiting inherits HorizontalLayout {
+    in property <string> text;
+    property <int> lit;
+    alignment: center;
+    spacing: 6px;
+    Timer {
+        interval: 400ms;
+        running: Frame.active && !Frame.minimized;
+        triggered => { root.lit = mod(root.lit + 1, 3); }
+    }
+    for dot in 3: VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: dot == root.lit ? Theme.accent : Theme.accent.with-alpha(30%);
+        }
+    }
+    Rectangle { width: 4px; }
+    Text {
+        text: root.text;
+        color: Theme.muted;
+        font-size: Theme.text-size;
+        vertical-alignment: center;
+    }
+}
+
+component Box inherits Rectangle {
+    background: Look.inset;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Look.line;
+    layout := VerticalLayout {
+        padding: Theme.gap-medium;
+        spacing: Theme.gap;
+        @children
+    }
+}
+
+component Problem inherits Rectangle {
+    background: Theme.danger.with-alpha(12%);
+    border-radius: Theme.radius;
+    accessible-role: text;
+    accessible-label: Setup.error;
+    HorizontalLayout {
+        padding: Theme.gap-medium;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Icon { source: Icons.alert; tone: Theme.danger; }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: Setup.error;
+            color: Theme.danger;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component Progress inherits HorizontalLayout {
+    alignment: center;
+    cross-axis-alignment: center;
+    spacing: 6px;
+    accessible-role: progress-indicator;
+    accessible-label: "Step " + Setup.step-number + " of " + Setup.step-count;
+    for index in Setup.step-count: Rectangle {
+        width: index + 1 == Setup.step-number ? 22px : 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: index < Setup.step-number ? Theme.accent : Look.line;
+    }
+    Rectangle { width: 4px; }
+    Text {
+        text: "Step " + Setup.step-number + " of " + Setup.step-count;
+        color: Theme.muted;
+        font-size: Theme.text-small;
+        accessible-role: none;
+    }
+}
+
+component RedirectAddress inherits Rectangle {
+    height: 40px;
+    background: Look.inset;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Look.line;
+    HorizontalLayout {
+        padding-left: Theme.gap-medium;
+        padding-right: 3px;
+        spacing: Theme.gap;
+        cross-axis-alignment: center;
+        // Read-only, but the text can be selected.
+        TextInput {
+            horizontal-stretch: 1;
+            text: Setup.redirect-address;
+            read-only: true;
+            single-line: true;
+            color: Theme.text;
+            font-size: Theme.text-size;
+            selection-background-color: Theme.accent;
+            selection-foreground-color: Theme.on-accent;
+            accessible-role: text-input;
+            accessible-label: "Redirect address";
+        }
+        Button {
+            width: 90px;
+            text: Setup.copied ? "Copied" : "Copy";
+            icon: Setup.copied ? Icons.check : Icons.restore;
+            clicked => { Setup.copy-address(); }
+            tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
+        }
+    }
+}
+
+component Welcome inherits VerticalLayout {
+    spacing: Theme.gap-medium;
+    // The ears rise once the card is on screen.
+    property <bool> raised;
+    Timer {
+        interval: 150ms;
+        running: !root.raised;
+        triggered => { root.raised = true; }
+    }
+    HorizontalLayout {
+        alignment: center;
+        Logo { width: 96px; height: 96px; playing: root.raised; }
+    }
+    Title { text: "Welcome to Spowify"; font-size: Theme.text-hero; }
+    Words { text: "A light, fast desktop player for your Spotify music."; }
+    Box {
+        Label { text: "You'll need"; font-weight: Theme.strong; }
+        for need in ["Spotify Premium", "About five minutes", "A phone or computer with Spotify, for the last step"]: HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Icon { source: Icons.check; size: Theme.icon-small; tone: Theme.accent; }
+            }
+            Line { horizontal-stretch: 1; text: need; }
+        }
+    }
+    Action {
+        text: "Get started";
+        main: true;
+        clicked => { Setup.start(); }
+        init => { self.take-focus(); }
+    }
+}
+
+component DeveloperApp inherits VerticalLayout {
+    property <string> problem: Setup.client-id-problem(Setup.client-id);
+    property <bool> valid: Setup.is-client-id(Setup.client-id);
+    property <bool> keeps-saved: Setup.client-id == "" && Setup.has-client-id;
+    property <bool> can-go-on: (valid || keeps-saved) && !Setup.busy;
+    spacing: 10px;
+    function next() {
+        if (can-go-on) { Setup.save-client-id(Setup.client-id); }
+    }
+    Title { text: "Connect your Spotify developer app"; }
+    Instruction {
+        at: 1;
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Open Spotify's developer site";
+                icon: Icons.open;
+                clicked => { Setup.open-dashboard(); }
+                tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
+            }
+        }
+    }
+    Instruction { at: 2; Line { text: "Create an app. Any name will do."; } }
+    Instruction {
+        at: 3;
+        Line { text: "Add this as its redirect address:"; }
+        RedirectAddress { }
+    }
+    Instruction { at: 4; Line { text: "Tick \"Web API\", then save."; } }
+    Instruction {
+        at: 5;
+        Line { text: "Copy the app's Client ID and paste it here:"; }
+        field := ClientIdField {
+            text <=> Setup.client-id;
+            accepted => { root.next(); }
+            init => { self.take-focus(); }
+        }
+        Small {
+            text: root.problem != "" ? root.problem
+                : root.keeps-saved ? "Leave it empty to keep the one you saved."
+                : "You don't need the client secret.";
+            color: root.problem != "" ? Theme.danger : Theme.muted;
+        }
+    }
+    if Setup.error != "": Problem { }
+    Action {
+        text: Setup.busy ? "Saving..." : "Next";
+        main: true;
+        enabled: root.can-go-on;
+        clicked => { root.next(); }
+    }
+    Quiet { text: "Back"; clicked => { Setup.back(); } }
+}
+
+component SignIn inherits VerticalLayout {
+    property <bool> blocked: Setup.blocked != Blocked.none;
+    property <bool> waiting: Setup.signing-in || Setup.checking-account;
+    spacing: Theme.gap-medium;
+    Title { text: "Sign in with Spotify"; }
+    Words { text: "Your browser opens. Sign in, press Agree, then come back here."; }
+    if Setup.choosing-account: Words {
+        text: "To use another account, choose \"Not you?\" on Spotify's page.";
+        color: Theme.text;
+    }
+    if Setup.checking-account: Waiting { text: "Checking your account..."; }
+    if Setup.signing-in && !Setup.checking-account: Waiting { text: "Waiting for your browser..."; }
+    if Setup.error != "": Problem { }
+    if !Setup.checking-account: Action {
+        text: Setup.signing-in ? "Open the browser again" : "Sign in with Spotify";
+        icon: Icons.open;
+        main: true;
+        enabled: !root.blocked;
+        clicked => { Setup.sign-in(); }
+        init => { if (!root.blocked) { self.take-focus(); } }
+    }
+    if Setup.signing-in && !Setup.checking-account: Box {
+        Label { text: "Seeing an error in the browser?"; font-weight: Theme.strong; }
+        Small { text: "Check the Client ID, and that your app has exactly this redirect address:"; }
+        RedirectAddress { }
+    }
+    Quiet {
+        text: Setup.signing-in ? "Back to step 1" : "Back";
+        clicked => {
+            if (!root.blocked) { Setup.back(); }
+        }
+    }
+}
+
+component Player inherits VerticalLayout {
+    property <SoloistStage> stage: Setup.soloist;
+    property <bool> downloading: stage == SoloistStage.installing;
+    property <bool> missing: stage == SoloistStage.not-installed || stage == SoloistStage.expired;
+    property <bool> can-go-on: !downloading && !missing && key.text != "" && !Setup.busy;
+    spacing: Theme.gap-medium;
+    function next() {
+        if (can-go-on) {
+            Setup.save-key(key.text);
+            key.text = "";
+        }
+    }
+    Title { text: "Get the player"; }
+    Words { text: "Spotify's own player, Soloist, plays the music. It's free and comes from Spotify."; }
+
+    if root.missing: Action {
+        text: Setup.busy ? "Starting the download..." : "Download the player";
+        main: true;
+        enabled: !Setup.busy;
+        clicked => { Setup.install(); }
+        init => { self.take-focus(); }
+    }
+    if root.downloading: VerticalLayout {
+        spacing: 6px;
+        Rectangle {
+            height: 8px;
+            border-radius: 4px;
+            background: Look.inset;
+            accessible-role: progress-indicator;
+            accessible-label: "Downloading the player: " + Setup.detail;
+            Rectangle {
+                x: 0px;
+                width: parent.width * clamp(Setup.progress, 0, 1);
+                border-radius: 4px;
+                background: Theme.accent;
+            }
+        }
+        Small { text: "Downloading: " + Setup.detail; horizontal-alignment: center; }
+    }
+    if !root.missing && !root.downloading && stage != SoloistStage.failed: HorizontalLayout {
+        alignment: center;
+        spacing: Theme.gap;
+        Icon { source: Icons.check; tone: Theme.accent; }
+        Line { text: "The player is downloaded."; }
+    }
+    if stage == SoloistStage.failed: Box {
+        Line { text: Setup.detail; color: Theme.danger; }
+        HorizontalLayout {
+            alignment: start;
+            Button { text: "Restart the player"; icon: Icons.reload; clicked => { Setup.restart(); } }
+        }
+    }
+
+    Box {
+        Label { text: "Your Soloist key"; font-weight: Theme.strong; }
+        Small { text: "Open the key page, sign in if it asks, make a key and copy it."; }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Open the key page";
+                icon: Icons.open;
+                clicked => { Setup.open-key-page(); }
+                tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
+            }
+        }
+        key := KeyField {
+            accepted => { root.next(); }
+            init => {
+                if (!root.missing) { self.take-focus(); }
+            }
+        }
+        Small { text: "The key goes straight to Soloist. Spowify doesn't keep it."; }
+    }
+    if Setup.error != "": Problem { }
+    if !root.missing: Action {
+        text: root.downloading ? "Waiting for the download..." : Setup.busy ? "Saving..." : "Continue";
+        main: true;
+        enabled: root.can-go-on;
+        clicked => { root.next(); }
+    }
+    if Setup.editing-key: Quiet { text: "Back"; clicked => { Setup.back(); } }
+    Quiet { text: "Do this later"; clicked => { Setup.later(); } }
+}
+
+component Pairing inherits VerticalLayout {
+    property <SoloistStage> stage: Setup.soloist;
+    property <bool> named: stage == SoloistStage.needs-pairing;
+    spacing: Theme.gap-medium;
+    Timer {
+        interval: 45s;
+        running: root.named && !Setup.pairing-stuck;
+        triggered => { Setup.pairing-stuck = true; }
+    }
+    Title { text: "Connect the player"; }
+    Words { text: "Only needed once, because the player has no other way to sign in."; }
+    if root.named: VerticalLayout {
+        spacing: Theme.gap-medium;
+        Instruction { at: 1; Line { text: "Open Spotify on your phone or computer, on the same Wi-Fi."; } }
+        Instruction {
+            at: 2;
+            HorizontalLayout {
+                spacing: Theme.gap;
+                Line { text: "Tap the devices icon"; wrap: no-wrap; }
+                VerticalLayout {
+                    alignment: center;
+                    Icon { source: Icons.devices; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+        Instruction { at: 3; Line { text: "Choose this player:"; } }
+        Box {
+            Text {
+                text: Setup.detail;
+                color: Theme.text;
+                font-size: Theme.text-title;
+                font-weight: Theme.bold;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        Waiting { text: "Waiting for you to choose it..."; }
+    }
+    if root.stage == SoloistStage.starting || root.stage == SoloistStage.checking: Waiting { text: "Starting the player..."; }
+    if root.stage == SoloistStage.failed: Line { text: Setup.detail; color: Theme.danger; horizontal-alignment: center; }
+    if Setup.error != "": Problem { }
+    if Setup.pairing-stuck || root.stage == SoloistStage.failed: Box {
+        Label { text: "Not showing up?"; font-weight: Theme.strong; }
+        Small { text: "Use the same Wi-Fi on both, turn off any VPN, and allow Soloist through your firewall. It needs Premium, and a key that was copied in full."; }
+        HorizontalLayout {
+            spacing: Theme.gap;
+            alignment: start;
+            Button {
+                text: "Restart the player";
+                clicked => { Setup.restart(); }
+                tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
+            }
+            Button {
+                text: "Enter the key again";
+                clicked => { Setup.edit-key(); }
+                tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            TextButton { text: "Spotify's help"; icon: Icons.open; clicked => { Devices.missing-help(); } }
+        }
+    }
+    Quiet { text: "Do this later"; clicked => { Setup.later(); } }
+}
+
+component Done inherits VerticalLayout {
+    spacing: Theme.gap-large;
+    property <bool> raised;
+    Timer {
+        interval: 150ms;
+        running: !root.raised;
+        triggered => { root.raised = true; }
+    }
+    HorizontalLayout {
+        alignment: center;
+        Logo { width: 96px; height: 96px; playing: root.raised; }
+    }
+    Title { text: "You're all set"; font-size: Theme.text-hero; }
+    Words { text: "Pick something to play."; }
+    Action {
+        text: "Go to Home";
+        main: true;
+        clicked => { Setup.finish(); }
+        init => { self.take-focus(); }
+    }
+}
+
+// Says why the signed-in account can't be used. It can't be dismissed.
+component BlockedCard inherits VerticalLayout {
+    property <bool> free: Setup.blocked == Blocked.free;
+    padding: 28px;
+    spacing: Theme.gap-medium;
+    accessible-role: groupbox;
+    accessible-label: free ? "Spotify Premium is needed" : "Spotify refused this account";
+    Title { text: root.accessible-label; }
+    Words {
+        text: root.free
+            ? "Spowify can't be used with a free account, because Spotify only lets apps like this one work with Premium."
+            : "The developer app must belong to an account with Premium, and any other account has to be added to the app under User Management.";
+    }
+    if Setup.checking-account: Waiting { text: "Checking your account..."; }
+    if Setup.error != "": Problem { }
+    Action {
+        text: root.free ? "See Spotify Premium" : "Check step 1";
+        main: true;
+        clicked => {
+            if (root.free) {
+                Setup.see-premium();
+            } else {
+                Setup.change-app();
+            }
+        }
+        init => { self.take-focus(); }
+    }
+    Action { text: "Use another account"; clicked => { Setup.other-account(); } }
+    Quiet { text: "Check again"; icon: Icons.reload; clicked => { Setup.check-account(); } }
+}
+
+// Our own backdrop: a green gradient, two soft lights and the grooves of a record.
+component Backdrop inherits Rectangle {
+    background: @linear-gradient(150deg, #1b6e42 0%, #0b4a55 46%, #06191f 100%);
+    clip: true;
+    Rectangle {
+        x: -450px;
+        y: -450px;
+        width: 1000px;
+        height: 1000px;
+        background: @radial-gradient(circle, #3ee07a52 0%, #3ee07a00 70%);
+    }
+    Rectangle {
+        x: root.width - 500px;
+        y: root.height - 500px;
+        width: 1000px;
+        height: 1000px;
+        background: @radial-gradient(circle, #16a3a352 0%, #16a3a300 70%);
+    }
+    for index in 11: Rectangle {
+        property <length> radius: 170px + index * 46px;
+        x: root.width * 88% - radius;
+        y: root.height * 92% - radius;
+        width: 2 * radius;
+        height: 2 * radius;
+        border-radius: radius;
+        border-width: 1px;
+        border-color: Look.groove;
+    }
+}
+
+export component SetupScreen inherits Rectangle {
+    property <length> margin: 14px;
+    property <length> room: self.height - Theme.top-height - margin;
+    property <SetupStep> step: Setup.step;
+    changed step => { arrive(); }
+    init => { arrive(); }
+    property <length> rise;
+    property <bool> jumps;
+    animate rise { duration: root.jumps ? 0ms : Theme.motion; easing: ease-out; }
+    function arrive() {
+        scroll.content-y = 0px;
+        jumps = true;
+        rise = 14px;
+        jumps = false;
+        rise = 0px;
+    }
+    property <int> asked: Seen.asked;
+    changed asked => {
+        let top = scroll.absolute-position.y;
+        if (Seen.bottom > top + scroll.height) {
+            scroll.content-y -= Seen.bottom - top - scroll.height + Theme.gap-large;
+        } else if (Seen.top < top) {
+            scroll.content-y += top - Seen.top + Theme.gap-large;
+        }
+    }
+
+    Backdrop { }
+    // Keeps clicks and the wheel from reaching what is underneath.
+    TouchArea {
+        scroll-event => { accept }
+    }
+    DragBar { y: 0px; height: Theme.top-height; }
+    if Setup.step != SetupStep.welcome: HorizontalLayout {
+        x: Theme.gap-large + Frame.left-room;
+        y: 0px;
+        width: self.preferred-width;
+        height: Theme.top-height;
+        spacing: Theme.gap;
+        cross-axis-alignment: center;
+        Logo { width: 30px; height: 30px; playing: true; }
+        Text { text: "Spowify"; color: Theme.text; font-size: Theme.text-heading; font-weight: Theme.bold; }
+    }
+
+    card := Rectangle {
+        width: min(520px, root.width - 4 * Theme.gap-large);
+        height: min(root.room, Setup.blocked != Blocked.none ? popup.preferred-height : inside.preferred-height);
+        x: (root.width - self.width) / 2;
+        y: Theme.top-height + max(0px, (root.room - self.height) / 2 - Theme.gap) + root.rise;
+        background: Look.card;
+        border-radius: 24px;
+        border-width: 1px;
+        border-color: Look.line;
+        clip: true;
+        scroll := ScrollView {
+            visible: Setup.blocked == Blocked.none;
+            width: parent.width;
+            height: parent.height;
+            content-width: self.visible-width;
+            content-height: inside.preferred-height;
+            inside := VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: scroll.visible-width;
+                height: self.preferred-height;
+                padding: 24px;
+                padding-top: 18px;
+                padding-bottom: 18px;
+                spacing: Theme.gap-medium;
+                if Setup.step-number > 0: Progress { }
+                if Setup.step == SetupStep.welcome: Welcome { }
+                if Setup.step == SetupStep.app: DeveloperApp { }
+                if Setup.step == SetupStep.sign-in: SignIn { }
+                if Setup.step == SetupStep.player: Player { }
+                if Setup.step == SetupStep.pairing: Pairing { }
+                if Setup.step == SetupStep.done: Done { }
+            }
+        }
+        popup := VerticalLayout {
+            y: 0px;
+            height: self.preferred-height;
+            if Setup.blocked != Blocked.none: BlockedCard { }
+        }
+    }
+
+    if Frame.own-buttons: WindowButtons {
+        x: root.width - self.width;
+        y: 0px;
+        width: self.preferred-width;
+        height: Theme.top-height;
+    }
+}

@@ -8,9 +8,10 @@ use spowify_core::lyrics::{Lyrics, LyricsSource, Song};
 use spowify_core::model::{PlayerState, Queue, RepeatMode, Track};
 use spowify_core::player::Player;
 use spowify_core::spotify::{
-    AlbumDetail, ArtistDetail, ArtistFacts, Card, ConnectDevice, HeardTrack, Page, PlayRequest,
-    Playback, PlaylistCover, PlaylistDetail, PlaylistEdit, PlaylistMove, PlaylistSettings, Profile,
-    Release, ReleaseGroup, RemoteCommand, SearchKind, SearchResults, TimeRange, TrackRow,
+    AccountProblem, AlbumDetail, ArtistDetail, ArtistFacts, Card, ConnectDevice, HeardTrack, Page,
+    PlayRequest, Playback, PlaylistCover, PlaylistDetail, PlaylistEdit, PlaylistMove,
+    PlaylistSettings, Profile, Release, ReleaseGroup, RemoteCommand, SearchKind, SearchResults,
+    TimeRange, TrackRow,
 };
 use spowify_core::{App, PlaylistLayout, Preferences, SetupStatus};
 use tokio::sync::watch;
@@ -21,6 +22,8 @@ use crate::links;
 pub enum Command {
     SaveClientId(String),
     SignIn,
+    /// Signs in with Spotify's consent page shown, so that the user can switch accounts.
+    SignInAsking,
     SignOut,
     InstallSoloist,
     SaveSoloistKey(String),
@@ -74,9 +77,12 @@ pub enum Command {
     SavePlaylistLayout(PlaylistLayout),
 }
 
-/// A page of Spotify's help.
+/// A page of Spotify's website.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpPage {
+    Dashboard,
+    SoloistKey,
+    Premium,
     MissingDevice,
     SupportedDevices,
 }
@@ -99,6 +105,8 @@ pub trait Backend: Send + Sync + 'static {
     /// Returns setup status updates. Call it only once, inside a tokio runtime.
     fn setup_updates(&self) -> watch::Receiver<Option<SetupStatus>>;
     fn setup_status(&self) -> impl Future<Output = Result<SetupStatus>> + Send;
+    /// Returns why the signed-in account can't be used, if something shows that it can't.
+    fn account_problem(&self) -> impl Future<Output = Option<AccountProblem>> + Send;
     fn preferences(&self) -> impl Future<Output = Preferences> + Send;
     fn playlist_layout(&self) -> impl Future<Output = PlaylistLayout> + Send;
     fn profile(&self) -> impl Future<Output = Result<Profile>> + Send;
@@ -219,6 +227,10 @@ impl Backend for Live {
 
     async fn setup_status(&self) -> Result<SetupStatus> {
         self.0.setup_status().await
+    }
+
+    async fn account_problem(&self) -> Option<AccountProblem> {
+        self.0.spotify.account_problem().await
     }
 
     async fn preferences(&self) -> Preferences {
@@ -398,6 +410,7 @@ impl Backend for Live {
         match command {
             Command::SaveClientId(id) => app.save_client_id(&id).await,
             Command::SignIn => app.spotify.sign_in(open_in_browser).await,
+            Command::SignInAsking => app.spotify.sign_in_choosing_account(open_in_browser).await,
             Command::SignOut => app.spotify.sign_out().await,
             Command::InstallSoloist => app.install_soloist().await,
             Command::SaveSoloistKey(key) => app.player.save_key(key).await,

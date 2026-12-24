@@ -7,9 +7,9 @@ use spowify_core::error::{AppError, ErrorKind, Result};
 use spowify_core::lyrics::{Lyrics, Song};
 use spowify_core::model::Track;
 use spowify_core::spotify::{
-    AlbumDetail, ArtistDetail, ArtistFacts, Card, ConnectDevice, HeardTrack, Page, Playback,
-    PlaylistCover, PlaylistDetail, PlaylistEdit, PlaylistSettings, Profile, Release, ReleaseGroup,
-    SearchKind, SearchResults, TimeRange, TrackRow,
+    AccountProblem, AlbumDetail, ArtistDetail, ArtistFacts, Card, ConnectDevice, HeardTrack, Page,
+    Playback, PlaylistCover, PlaylistDetail, PlaylistEdit, PlaylistSettings, Profile, Release,
+    ReleaseGroup, SearchKind, SearchResults, TimeRange, TrackRow,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -65,8 +65,17 @@ pub enum HomeFound {
     },
 }
 
+/// A step of setting up whose result the interface waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupAction {
+    ClientId,
+    Install,
+    Key,
+}
+
 pub enum Request {
     Do(Command),
+    CheckAccount,
     Profile,
     History,
     /// Loads the number of Liked songs.
@@ -195,6 +204,8 @@ pub enum Placed {
 pub enum Event {
     Failed(AppError),
     SignInEnded(Result<()>),
+    SetupEnded(SetupAction, Result<()>),
+    Account(Option<AccountProblem>),
     Profile(Result<Profile>),
     History(Result<Vec<HeardTrack>>),
     LikedCount(u32),
@@ -346,7 +357,19 @@ pub async fn serve<B: Backend>(
 /// Runs one request. Returns `None` if there is nothing to report.
 pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> {
     Some(match request {
-        Request::Do(Command::SignIn) => Event::SignInEnded(backend.run(Command::SignIn).await),
+        Request::Do(command @ (Command::SignIn | Command::SignInAsking)) => {
+            Event::SignInEnded(backend.run(command).await)
+        }
+        Request::Do(command @ Command::SaveClientId(_)) => {
+            Event::SetupEnded(SetupAction::ClientId, backend.run(command).await)
+        }
+        Request::Do(command @ Command::InstallSoloist) => {
+            Event::SetupEnded(SetupAction::Install, backend.run(command).await)
+        }
+        Request::Do(command @ Command::SaveSoloistKey(_)) => {
+            Event::SetupEnded(SetupAction::Key, backend.run(command).await)
+        }
+        Request::CheckAccount => Event::Account(backend.account_problem().await),
         Request::Do(Command::SetSaved { uri, saved }) => {
             let command = Command::SetSaved {
                 uri: uri.clone(),
@@ -664,6 +687,19 @@ mod tests {
         let state = player.borrow();
         let playing = state.track.as_ref().expect("a track");
         assert_eq!(playing.uri, track_row(7).track.uri);
+    }
+
+    #[tokio::test]
+    async fn the_setups_steps_report_that_they_ended() {
+        let mock = Mock::new(Scenario::Ready);
+
+        let request = Request::Do(Command::SaveClientId("a".repeat(32)));
+        let event = handle(&mock, request).await;
+
+        assert!(matches!(
+            event,
+            Some(Event::SetupEnded(SetupAction::ClientId, Ok(())))
+        ));
     }
 
     #[tokio::test]

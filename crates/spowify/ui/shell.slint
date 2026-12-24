@@ -6,7 +6,7 @@ import { Copier, MenuHost, ToastCard } from "context.slint";
 import { DragLayer } from "drag.slint";
 import { SaveHost } from "saving.slint";
 import { LyricsView } from "lyrics.slint";
-import { Burrow, ColumnWidths, Devices, Drag, Frame, Held, Library, Lyrics, Nav, Origin, Page, Search, Side, Toast } from "state.slint";
+import { Burrow, ColumnWidths, Devices, Drag, Frame, Held, Library, Lyrics, Nav, Origin, Page, Search, Setup, SetupStep, Side, Toast } from "state.slint";
 import { Suggestions } from "suggestions.slint";
 import { TopBar } from "topbar.slint";
 import { LibraryColumn } from "library.slint";
@@ -15,6 +15,7 @@ import { SidePanel } from "side.slint";
 import { Player } from "player.slint";
 import { GlideClock } from "names.slint";
 import { DialogHost } from "dialogs.slint";
+import { SetupScreen } from "onboarding.slint";
 
 // The column that opens the side panel.
 component PanelEdge inherits Press {
@@ -223,7 +224,11 @@ export component Shell inherits FocusScope {
         root.wake();
         reject
     }
+    property <bool> setting-up: Setup.step != SetupStep.closed;
     key-pressed(event) => {
+        if (root.setting-up) {
+            return reject;
+        }
         if (event.text == Key.Escape && Search.showing-suggestions) {
             Search.suggesting = false;
             return accept;
@@ -282,6 +287,7 @@ export component Shell inherits FocusScope {
         changed at => { root.wake(); }
 
         DragLayer {
+            visible: !root.setting-up;
             // Keeps the bars first for the Tab key, so `z` puts them over the lyrics.
             top := TopBar {
                 y: -self.height * root.away;
@@ -313,7 +319,7 @@ export component Shell inherits FocusScope {
                 }
             }
         }
-        if Toast.text != "": ToastCard {
+        if Toast.text != "" && !root.setting-up: ToastCard {
             room: root.width - 2 * Theme.gap-large;
             x: (parent.width - self.width) / 2;
             y: Theme.top-height + Theme.gap;
@@ -321,6 +327,7 @@ export component Shell inherits FocusScope {
         SaveHost { }
         MenuHost { }
         DialogHost { }
+        if root.setting-up: SetupScreen { }
         DragCard { }
         Copier { }
         GlideClock { }

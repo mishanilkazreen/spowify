@@ -6,6 +6,7 @@ mod home;
 mod measure;
 mod playlists;
 mod search;
+mod setup;
 mod tips;
 
 use std::cell::RefCell;
@@ -20,7 +21,7 @@ use spowify_core::error::{AppError, ErrorKind};
 use spowify_core::model::{NamedRef, PlaybackStatus, PlayerState, SoloistStatus};
 use spowify_core::model::{Queue, QueueEntry, QueueSource};
 use spowify_core::spotify::{Card, Page, PlayRequest, PlaylistDetail, SearchResults, TrackRow};
-use spowify_core::{Preferences, SetupStatus};
+use spowify_core::{PlayerSetup, Preferences, SetupStatus};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
@@ -55,7 +56,11 @@ fn harness() -> Harness {
     window.window().set_size(LogicalSize::new(1280.0, 820.0));
     let (sender, requests) = mpsc::unbounded_channel();
     let ui = Ui::new(&window, sender, loader.clone());
-    ui.apply_preferences(Preferences::default());
+    // A user who has set up the player, so that signing in saves nothing.
+    ui.apply_preferences(Preferences {
+        player_setup: PlayerSetup::Done,
+        ..Preferences::default()
+    });
     Harness {
         window,
         ui,

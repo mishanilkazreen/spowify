@@ -11,7 +11,7 @@ Spowify is an unofficial, independent project. It is not made by, endorsed by or
 - Search, album pages and artist pages
 - A tray for collecting songs before playing them or saving them as a playlist
 - Seeing what is playing on your other devices, and moving it to this one
-- Lyrics, turned off by default (see [below](#lyrics))
+- Lyrics (see [below](#lyrics))
 
 Spowify is developed and used on Windows. It is also meant to run on Linux and on Macs with Apple silicon, but nobody has tried it there yet.
 
@@ -23,12 +23,14 @@ Spowify is developed and used on Windows. It is also meant to run on Linux and o
 
 ## First start
 
-Install a release, or [run Spowify from source](#run-from-source). Then open "Account and player" from the profile menu at the top right:
+Install a release, or [run Spowify from source](#run-from-source). The first time you open it, a setup takes you through four steps:
 
-1. Save your Client ID and sign in with your browser.
-2. Download Soloist. Spowify fetches it from Spotify and keeps it up to date.
-3. Paste your Soloist API key. It goes straight to Soloist, and Spowify keeps no copy.
+1. Create an app on Spotify's developer site and paste its Client ID.
+2. Sign in with Spotify in your browser. A free account can't go further.
+3. Download Soloist, which Spowify fetches from Spotify and keeps up to date, and paste your Soloist API key. The key goes straight to Soloist, and Spowify keeps no copy.
 4. Open Spotify on your phone or computer and pick Spowify from the device list. You only do this once.
+
+You can leave the last two for later. To change any of this afterwards, open "Account and player" from the profile menu at the top right.
 
 The installers aren't signed. Windows may show "Windows protected your PC": choose "More info", then "Run anyway". macOS may refuse to open the app at first, because it only trusts signed downloads.
 
@@ -36,7 +38,7 @@ On Windows, Spowify installs for your user only and needs no admin rights. Unins
 
 ## Lyrics
 
-Lyrics are off until you turn them on under "Account and player". They come from [LRCLIB](https://lrclib.net), a separate service that receives the title, artist, album and length of each song. Spotify's rules don't allow apps to show lyrics from other services, so turning this on could put your developer access at risk.
+Lyrics are on by default, and you can turn them off under "Account and player". They come from [LRCLIB](https://lrclib.net), a separate service that receives the title, artist, album and length of each song. Spotify's rules don't allow apps to show lyrics from other services, so leaving them on could put your developer access at risk.
 
 ## Run from source
 

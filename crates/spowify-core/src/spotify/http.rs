@@ -14,6 +14,7 @@ use crate::error::{AppError, ErrorKind, Result};
 
 use super::{SpotifyClient, internal, invalid, lock};
 
+const PREMIUM_REQUIRED: &str = "PREMIUM_REQUIRED";
 /// The longest delay to wait for before retrying a read.
 const SHORT_WAIT: Duration = Duration::from_secs(5);
 const MAX_WAIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -149,10 +150,7 @@ impl SpotifyClient {
             }
             if status == StatusCode::TOO_MANY_REQUESTS {
                 let wait = retry_after(&response);
-                let quota = response
-                    .json::<ErrorBody>()
-                    .await
-                    .is_ok_and(|body| body.error.reason.as_deref() == Some("QUOTA_EXCEEDED"));
+                let quota = reason(response).await == "QUOTA_EXCEEDED";
                 tracing::warn!(%method, path = %without_ids(path), quota, wait_secs = wait.as_secs(), "Spotify limit reached");
                 self.remember_limit(path, quota, wait);
                 let retry = safe && !self.background && wait <= SHORT_WAIT;
@@ -169,6 +167,9 @@ impl SpotifyClient {
                 server_error_retries += 1;
                 tokio::time::sleep(BACKOFF * server_error_retries).await;
                 continue;
+            }
+            if status == StatusCode::FORBIDDEN && reason(response).await == PREMIUM_REQUIRED {
+                return Err(premium_required());
             }
             return Err(status_error(status));
         }
@@ -222,6 +223,19 @@ impl SpotifyClient {
         *last_start = Some(Instant::now());
         last_start
     }
+}
+
+/// Returns the reason in an error response, or an empty string.
+async fn reason(response: Response) -> String {
+    let body = response.json::<ErrorBody>().await.ok();
+    body.and_then(|body| body.error.reason).unwrap_or_default()
+}
+
+fn premium_required() -> AppError {
+    AppError::new(
+        ErrorKind::PremiumRequired,
+        "Spotify Premium is needed for this.",
+    )
 }
 
 pub(super) async fn read_json<T: DeserializeOwned>(response: Response) -> Result<T> {
@@ -482,6 +496,22 @@ mod tests {
 
             assert_eq!(error.kind, kind);
             assert_eq!(server.api_requests().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_for_lack_of_premium_is_told_apart() {
+        let premium = r#"{"error":{"status":403,"reason":"PREMIUM_REQUIRED"}}"#;
+        for (body, kind) in [
+            (premium, ErrorKind::PremiumRequired),
+            (r#"{"error":{"status":403}}"#, ErrorKind::Forbidden),
+            ("Forbidden", ErrorKind::Forbidden),
+        ] {
+            let server = server(vec![Reply::new(403, body)]).await;
+
+            let error = call(&server, Method::PUT).await.unwrap_err();
+
+            assert_eq!(error.kind, kind, "{body}");
         }
     }
 
