@@ -5,7 +5,7 @@ Follow [README.md](README.md) to run Spowify from source first.
 ## Layout
 
 - `crates/spowify-core/`: playback, sign-in, Spotify requests, lyrics and settings, with no interface code
-- `crates/spowify/`: the app itself, in the package `spowify-native`
+- `crates/spowify/`: the app itself, in the package `spowify`
   - `ui/`: the interface in Slint. `theme.slint` holds the colours and sizes, and `shell.slint` places the regions of the window.
   - `src/`: the code that connects the interface to `spowify-core`
 - `assets/icon.svg`: the logo
@@ -15,7 +15,7 @@ Tokens and playback logic stay in `spowify-core`.
 ## Working on the interface
 
 ```
-cargo run -p spowify-native -- --mock
+cargo run -p spowify -- --mock
 ```
 
 `--mock` uses invented songs and no account. These can follow it:
@@ -29,7 +29,7 @@ Release builds need `--features mock` for it. `--features femtovg` adds a GPU re
 To save pictures of the interface without opening a window, set `SPOWIFY_SNAPSHOTS` to a folder and run:
 
 ```
-cargo test -p spowify-native save_snapshots -- --ignored
+cargo test -p spowify save_snapshots -- --ignored
 ```
 
 Set `SPOWIFY_SNAPSHOT_FILTER=album,small` to draw only the pictures whose names contain one of those words.
@@ -58,7 +58,7 @@ CI runs these on Linux and Windows for pull requests that change code. macOS min
 
 ```
 cargo install cargo-packager --version 0.11.8 --locked
-cargo packager --release -p spowify-native
+cargo packager --release -p spowify
 ```
 
 They are saved in `target/release`: a setup program on Windows, and a `.dmg` on macOS. On Linux, add `--formats deb,appimage` to the second command.

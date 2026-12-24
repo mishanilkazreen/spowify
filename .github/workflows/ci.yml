@@ -53,5 +53,5 @@ jobs:
         with:
           # Pull requests can read main's cache, but not each other's.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy -p spowify-core -p spowify-native --all-targets --locked -- -D warnings
-      - run: cargo test -p spowify-core -p spowify-native --locked
+      - run: cargo clippy -p spowify-core -p spowify --all-targets --locked -- -D warnings
+      - run: cargo test -p spowify-core -p spowify --locked

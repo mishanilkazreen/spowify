@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/spowify", "crates/spowify-core", "src-tauri"]
+members = ["crates/spowify", "crates/spowify-core"]
 resolver = "3"
 
 [workspace.package]

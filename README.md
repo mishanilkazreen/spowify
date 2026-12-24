@@ -43,7 +43,7 @@ Lyrics are off until you turn them on under "Account and player". They come from
 Install [Rust](https://rustup.rs). On Debian or Ubuntu, also run `sudo apt install build-essential libfontconfig-dev libxkbcommon-dev`. Then:
 
 ```
-cargo run -p spowify-native
+cargo run -p spowify
 ```
 
 The first build takes several minutes.

@@ -1,5 +1,5 @@
 //! Saves pictures of the interface with made-up data, without opening a window:
-//! `SPOWIFY_SNAPSHOTS=<folder> cargo test -p spowify-native -- --ignored`
+//! `SPOWIFY_SNAPSHOTS=<folder> cargo test -p spowify -- --ignored`
 //!
 //! `SPOWIFY_SNAPSHOT_FILTER=album,small` only draws those whose name contains one of the words.
 

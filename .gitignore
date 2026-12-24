@@ -1,5 +1,3 @@
-node_modules/
-dist/
 target/
 
 # Secrets and Soloist's private data
