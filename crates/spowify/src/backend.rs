@@ -162,6 +162,8 @@ pub trait Backend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Page<Track>>> + Send;
     /// Loads an artist and their first page of albums.
     fn artist(&self, id: &str) -> impl Future<Output = Result<ArtistDetail>> + Send;
+    /// Loads an artist's name and picture.
+    fn artist_card(&self, id: &str) -> impl Future<Output = Result<Card>> + Send;
     fn artist_releases(
         &self,
         id: &str,
@@ -325,6 +327,10 @@ impl Backend for Live {
 
     async fn artist(&self, id: &str) -> Result<ArtistDetail> {
         self.0.spotify.artist(id).await
+    }
+
+    async fn artist_card(&self, id: &str) -> Result<Card> {
+        self.0.spotify.artist_card(id).await
     }
 
     async fn artist_releases(

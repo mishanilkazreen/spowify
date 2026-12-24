@@ -26,7 +26,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{
+    ComponentHandle, Image, LogicalPosition, Model, ModelRc, SharedString, Timer, TimerMode,
+    VecModel,
+};
 use spowify_core::error::Result;
 use spowify_core::model::{PlayerState, SoloistStatus, Track};
 use spowify_core::spotify::{Card, Profile, ReleaseGroup};
@@ -38,12 +41,12 @@ use crate::controller::{Event, Request, Source};
 use crate::covers::{CoverKey, Loader, Picture, Shape};
 use crate::ears::ear_path;
 use crate::format::{now_ms, wall_clock};
-use crate::frame;
+use crate::frame::{self, WindowInput};
 use crate::history::History;
 use crate::links;
 use crate::{
-    AppWindow, ColumnWidths, CoverSizes, Ears, Library, Lyrics, MessageRow, Nav, Notice, Page,
-    Saving, Search, Setup, SoloistStage, Theme,
+    AppWindow, ColumnWidths, CoverSizes, Ears, Held, Library, Lyrics, MessageRow, Nav, Notice,
+    Page, Saving, Search, Setup, SoloistStage, Theme,
 };
 use artist::ArtistState;
 use burrow::BurrowState;
@@ -69,6 +72,8 @@ const DEFAULT_VOLUME: u8 = 50;
 const MESSAGE_LIMIT: usize = 20;
 /// How long to wait after a resize before loading covers in the new size.
 const RESIZE_PAUSE: Duration = Duration::from_millis(200);
+/// How long to wait before loading failed covers again.
+const COVER_RETRY: Duration = Duration::from_secs(2 * 60);
 /// How long a page can load before it shows placeholders.
 const SLOW: Duration = Duration::from_millis(150);
 /// Endings for "What do you want to ...?" in the search field.
@@ -127,6 +132,8 @@ pub struct Ui {
     volume_before_mute: Cell<u8>,
     ticker: Timer,
     resized: Timer,
+    /// Runs while failed covers wait to be loaded again.
+    cover_retry: Timer,
     messages: Rc<VecModel<MessageRow>>,
     profile: RefCell<Option<Profile>>,
     /// `None` until the setup status is known.
@@ -168,6 +175,7 @@ impl Ui {
             volume_before_mute: Cell::new(DEFAULT_VOLUME),
             ticker: Timer::default(),
             resized: Timer::default(),
+            cover_retry: Timer::default(),
             messages: Rc::default(),
             profile: RefCell::default(),
             signed_in: Cell::new(None),
@@ -253,7 +261,9 @@ impl Ui {
         self.connect_burrow(window);
         self.connect_now(window);
         self.connect_lyrics(window);
-        frame::connect(window);
+        frame::connect(window, self.on_value(|ui, input| ui.window_input(input)));
+        let held = window.global::<Held>();
+        held.on_leave_field(self.on(|ui| ui.leave_field()));
         window
             .global::<Ears>()
             .on_shape(|bend, left| ear_path(bend, left).into());
@@ -333,20 +343,18 @@ impl Ui {
         }
     }
 
-    pub fn show_error(&self, message: &str) {
-        self.with_window(|window| window.global::<Notice>().set_error(message.into()));
-        self.notify(message);
-    }
-
     /// Adds a message to the notifications.
-    fn notify(&self, text: &str) {
-        self.messages.insert(
-            0,
-            MessageRow {
-                text: text.into(),
-                time: wall_clock(now_ms()).into(),
-            },
-        );
+    pub(super) fn notify(&self, text: &str) {
+        let message = MessageRow {
+            text: text.into(),
+            time: wall_clock(now_ms()).into(),
+        };
+        // The same message again only moves its time.
+        let newest = self.messages.row_data(0);
+        if newest.is_some_and(|newest| newest.text == text) {
+            return self.messages.set_row_data(0, message);
+        }
+        self.messages.insert(0, message);
         if self.messages.row_count() > MESSAGE_LIMIT {
             self.messages.remove(MESSAGE_LIMIT);
         }
@@ -354,6 +362,37 @@ impl Ui {
             let notice = window.global::<Notice>();
             notice.set_unread(notice.get_unread() + 1);
         });
+    }
+
+    /// Handles what Slint doesn't report about the window.
+    pub(crate) fn window_input(&self, input: WindowInput) {
+        match input {
+            WindowInput::Pressed(at) => self.pressed_at(at),
+            WindowInput::FileOver => self.file_over(true),
+            WindowInput::FileLeft => self.file_over(false),
+            WindowInput::FileDropped(path) => self.file_dropped(path),
+        }
+    }
+
+    /// Leaves the text field and closes the suggestions if the press is outside both.
+    fn pressed_at(&self, at: LogicalPosition) {
+        self.with_window(|window| {
+            let held = window.global::<Held>();
+            let field = held.get_field();
+            let in_field = (field.x..field.x + field.width).contains(&at.x)
+                && (field.y..field.y + field.height).contains(&at.y);
+            if in_field || window.get_over_suggestions() {
+                return;
+            }
+            window.global::<Search>().set_suggesting(false);
+            if held.get_typing() {
+                window.invoke_leave_field();
+            }
+        });
+    }
+
+    fn leave_field(&self) {
+        self.with_window(|window| window.invoke_leave_field());
     }
 
     /// Closes what covers the page.
@@ -420,8 +459,8 @@ impl Ui {
         });
         match place {
             Place::Home => {
-                self.retry_parts();
                 self.load_history();
+                self.refresh_parts();
             }
             Place::Liked => self.show_songs_of(Source::Liked),
             Place::Playlist(id) => self.show_songs_of(Source::Playlist(id)),
@@ -506,7 +545,7 @@ impl Ui {
         self.with_window(|window| window.global::<Setup>().set_signing_in(false));
         self.picture_sign_in_ended(&result);
         if let Err(error) = result {
-            self.show_error(&error.message);
+            self.report(&error);
         }
     }
 
@@ -522,7 +561,6 @@ impl Ui {
         self.load_songs();
         self.check_saved(self.shared.song.borrow().as_deref().into_iter());
         self.show_now();
-        self.count_liked_by_artist();
         self.follow_after(Duration::ZERO);
     }
 
@@ -611,7 +649,7 @@ impl Ui {
 
     pub fn event(self: &Rc<Self>, event: Event) {
         match event {
-            Event::Failed(message) => self.show_error(&message),
+            Event::Failed(error) => self.report(&error),
             Event::SignInEnded(result) => self.sign_in_ended(result),
             Event::Cover { key, picture } => self.cover_arrived(key, picture),
             // Ignore results that arrive after signing out.
@@ -620,7 +658,7 @@ impl Ui {
                 self.profile.replace(Some(profile));
                 self.show_profile();
             }
-            Event::Profile(Err(error)) => self.show_error(&error.message),
+            Event::Profile(Err(error)) => self.report(&error),
             Event::History(history) => self.history_arrived(history),
             Event::LikedCount(count) => self.show_liked_count(count),
             Event::Library { shelf, epoch, page } => self.library_arrived(shelf, epoch, page),
@@ -628,8 +666,12 @@ impl Ui {
             Event::Playlist { epoch, detail } => self.playlist_arrived(epoch, detail),
             Event::Album { epoch, detail } => self.album_arrived(epoch, detail),
             Event::Artist { epoch, detail } => self.artist_arrived(epoch, detail),
-            Event::NowArtist { id, detail } => self.now_artist_arrived(id, detail),
-            Event::ArtistFacts { id, facts } => self.artist_facts_arrived(&id, facts),
+            Event::NowArtist { id, card } => self.now_artist_arrived(id, card),
+            Event::ArtistFacts { id, facts } => {
+                if let Ok(facts) = facts {
+                    self.learn_artist_facts(&id, facts);
+                }
+            }
             Event::TopArtists(artists) => self.top_artists_arrived(artists),
             Event::LikedPage { epoch, page } => self.liked_page_arrived(epoch, page),
             Event::Lyrics { uri, found } => self.lyrics_arrived(uri, found),
@@ -740,8 +782,24 @@ impl Ui {
 
     fn cover_arrived(&self, key: CoverKey, picture: Option<Picture>) {
         let url = key.url.clone();
+        if picture.is_none() && !self.cover_retry.running() {
+            self.retry_covers_later();
+        }
         self.shared.store_cover(key, picture);
         self.refresh_covers(|other| other == Some(url.as_str()));
+        self.show_edit_picture();
+    }
+
+    fn retry_covers_later(&self) {
+        let ui = self.myself.clone();
+        self.cover_retry
+            .start(TimerMode::SingleShot, COVER_RETRY, move || {
+                if let Some(ui) = ui.upgrade() {
+                    ui.cover_retry.stop();
+                    ui.shared.forget_failed_covers();
+                    ui.refresh_covers(|_| true);
+                }
+            });
     }
 
     fn resize_covers(&self) {
@@ -772,7 +830,6 @@ impl Ui {
         self.saving.rows.refresh(|spot| of_card(&spot.card));
         self.search.refresh_cards(of_card);
         self.artist.refresh_cards(of_card);
-        self.now.more.refresh(of_card);
         self.search
             .offers
             .refresh(|offer| matches(offer.image_url()));

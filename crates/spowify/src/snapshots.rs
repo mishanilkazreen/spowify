@@ -27,6 +27,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 use crate::backend::Backend;
 use crate::controller::{self, Event, Placed, Request};
 use crate::covers::{Fetch, Loader};
+use crate::frame::WindowInput;
 use crate::mock::{self, Mock, Scenario, album, artist, playlist, track_row};
 use crate::ui::Ui;
 use crate::{
@@ -264,6 +265,15 @@ impl Scene {
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
     }
 
+    /// Opens the picture popup and reads a made-up file into it.
+    fn choose_picture(&mut self) {
+        self.window.global::<Songs>().invoke_change_picture();
+        self.settle();
+        let file = mock::png(640, 480, [40, 90, 200]);
+        let picture = self.runtime.block_on(PlaylistCover::from_picture(file));
+        self.ui.event(Event::PictureRead(picture));
+    }
+
     /// Lets another device play instead of this one.
     fn play_elsewhere(&mut self, device: usize) {
         self.ui.player(PlayerState::default());
@@ -404,6 +414,11 @@ impl Scene {
         self.settle();
     }
 
+    fn has(&self, label: &str) -> bool {
+        let mut found = ElementHandle::find_by_accessible_label(&self.window, label);
+        found.next().is_some()
+    }
+
     fn press(&self, label: &str) {
         ElementHandle::find_by_accessible_label(&self.window, label)
             .next()
@@ -427,7 +442,7 @@ const FULL: LogicalSize = LogicalSize::new(1440.0, 900.0);
 const SMALL: LogicalSize = LogicalSize::new(860.0, 560.0);
 
 /// Screens that are drawn in both themes and both sizes.
-const EVERYWHERE: [(&str, Arrange); 45] = [
+const EVERYWHERE: [(&str, Arrange); 50] = [
     ("artist-many", |scene| {
         scene.load_liked();
         scene.open_item(&artist(0));
@@ -595,6 +610,34 @@ const EVERYWHERE: [(&str, Arrange); 45] = [
         scene.load_liked();
         scene.scroll_panel(-600.0);
     }),
+    ("floating-message", |scene| {
+        scene
+            .ui
+            .show_error("Spotify can't be reached. Check your connection.");
+    }),
+    ("notifications-full", |scene| {
+        for n in 1..=20 {
+            let message = format!("Message {n}: Spotify can't be reached. Check your connection.");
+            scene.ui.show_error(&message);
+        }
+        scene.press("Notifications, 20 new");
+    }),
+    ("details-picture", |scene| {
+        scene.open_item(&playlist(0));
+        scene.choose_picture();
+        scene.window.global::<Dialogs>().invoke_use_picture();
+    }),
+    ("banner-hover", |scene| {
+        scene.hover(|label| label.starts_with("Carry on with "));
+    }),
+    ("home-playing", |scene| {
+        scene.window.global::<crate::Frame>().set_active(true);
+        let state = scene.mock.player_state().borrow().clone();
+        scene.ui.player(PlayerState {
+            context_uri: Some(playlist(1).uri),
+            ..state
+        });
+    }),
 ];
 
 /// A picture drawn some milliseconds after `act`, while something still moves.
@@ -609,8 +652,15 @@ const HALFWAY: [Halfway; 10] = [
     Halfway {
         name: "shelf-moving",
         after_ms: 60,
-        prepare: |scene| scene.wheel(LogicalPosition::new(500.0, 300.0), -200.0),
-        act: |scene| scene.press("More playlists"),
+        prepare: |scene| {
+            for _ in 0..10 {
+                if scene.has("More new albums") {
+                    break;
+                }
+                scene.scroll_home(1);
+            }
+        },
+        act: |scene| scene.press("More new albums"),
     },
     Halfway {
         name: "line-changing",
@@ -677,7 +727,7 @@ const HALFWAY: [Halfway; 10] = [
 /// Screens that are drawn once: the name, scenario, theme and size.
 type Screen = (&'static str, Scenario, bool, LogicalSize, Arrange);
 
-const ONCE: [Screen; 61] = [
+const ONCE: [Screen; 62] = [
     ("tip-repeat", Scenario::Ready, true, SMALL, |scene| {
         scene.show_tip(|label| label.starts_with("Repeat"));
     }),
@@ -777,17 +827,22 @@ const ONCE: [Screen; 61] = [
     }),
     ("picture-sign-in", Scenario::Ready, false, FULL, |scene| {
         scene.open_item(&playlist(0));
-        scene.window.global::<Songs>().invoke_change_picture();
-        scene.settle();
+        scene.choose_picture();
+        let dialogs = scene.window.global::<Dialogs>();
+        dialogs.invoke_use_picture();
+        dialogs.invoke_submit(dialogs.get_name(), dialogs.get_description());
         scene.ui.event(Event::CanUploadCovers(Ok(false)));
+        scene.answers = false;
     }),
     ("picture-ready", Scenario::Ready, true, SMALL, |scene| {
         scene.open_item(&playlist(0));
-        scene.window.global::<Songs>().invoke_change_picture();
+        scene.choose_picture();
+    }),
+    ("picture-drop", Scenario::Ready, true, FULL, |scene| {
+        scene.open_item(&playlist(0));
+        scene.press("Playlist details");
         scene.settle();
-        let file = mock::png(640, 480, [40, 90, 200]);
-        let picture = scene.runtime.block_on(PlaylistCover::from_picture(file));
-        scene.ui.event(Event::PictureRead(picture));
+        scene.ui.window_input(WindowInput::FileOver);
     }),
     ("remove-playlist", Scenario::Ready, true, FULL, |scene| {
         scene.open_item(&playlist(0));
@@ -902,7 +957,7 @@ const ONCE: [Screen; 61] = [
     }),
     ("details", Scenario::Ready, true, FULL, |scene| {
         scene.open_item(&playlist(0));
-        scene.press("Name and details");
+        scene.press("Playlist details");
     }),
     ("add-songs", Scenario::Ready, true, FULL, |scene| {
         scene.open_item(&playlist(0));
@@ -938,7 +993,7 @@ const ONCE: [Screen; 61] = [
         scene.open(Page::Home);
     }),
     ("error", Scenario::Error, true, FULL, |scene| {
-        scene.press("Notifications, 1 new");
+        scene.click(scene.find(|label| label.starts_with("Notifications")));
     }),
 ];
 

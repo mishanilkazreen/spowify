@@ -86,17 +86,19 @@ impl Ui {
             let playlist = ui.dialogs.playlist.borrow().clone();
             ui.send(Request::RemovePlaylist(playlist));
         }));
-        dialogs.on_closed(self.on(|ui| ui.picture.clear()));
+        dialogs.on_closed(self.on(|ui| {
+            ui.picture.clear();
+            ui.with_window(|window| window.global::<Dialogs>().set_file_over(false));
+        }));
     }
 
     /// Opens a dialog about the open playlist.
     pub(super) fn open_dialog(&self, kind: DialogKind, first_songs: FirstSongs) {
         let playlist = self.songs.playlist_id().unwrap_or_default();
-        let (name, description) = match kind {
-            DialogKind::Details => self.songs.details(),
-            _ => Default::default(),
-        };
-        self.open_playlist_dialog(kind, &playlist, &name, &description);
+        if kind == DialogKind::Details {
+            return self.open_details(&playlist);
+        }
+        self.open_playlist_dialog(kind, &playlist, "", "");
         *self.dialogs.first_songs.borrow_mut() = first_songs;
     }
 
@@ -108,6 +110,7 @@ impl Ui {
         description: &str,
     ) {
         self.dialogs.first_songs.take();
+        self.picture.clear();
         *self.dialogs.playlist.borrow_mut() = playlist.to_owned();
         self.dialogs.search.set(self.dialogs.search.get() + 1);
         self.dialogs.found.show(Vec::new());
@@ -126,17 +129,13 @@ impl Ui {
     fn submit_playlist(&self, name: SharedString, description: SharedString) {
         self.with_window(|window| {
             let dialogs = window.global::<Dialogs>();
-            dialogs.set_busy(true);
             dialogs.set_error(SharedString::default());
             let (name, description) = (name.into(), description.into());
-            self.send(match dialogs.get_kind() {
-                DialogKind::Details => Request::UpdatePlaylist {
-                    playlist: self.dialogs.playlist.borrow().clone(),
-                    name,
-                    description,
-                },
-                _ => Request::CreatePlaylist { name, description },
-            });
+            if dialogs.get_kind() == DialogKind::Details {
+                return self.save_details(name, description);
+            }
+            dialogs.set_busy(true);
+            self.send(Request::CreatePlaylist { name, description });
         });
     }
 
@@ -174,17 +173,20 @@ impl Ui {
         description: &str,
         result: Result<()>,
     ) {
-        if let Err(error) = result {
-            return self.dialog_ended(Some(&error.message));
+        if result.is_ok() {
+            self.change_playlist(id, |card| {
+                card.name = name.trim().to_owned();
+                if let Some(about) = &mut card.playlist {
+                    about.description = description.to_owned();
+                }
+            });
+            self.rename_opened_playlist(id, name.trim(), description);
         }
-        self.dialog_ended(None);
-        self.change_playlist(id, |card| {
-            card.name = name.trim().to_owned();
-            if let Some(about) = &mut card.playlist {
-                about.description = description.to_owned();
-            }
-        });
-        self.rename_opened_playlist(id, name.trim(), description);
+        if !self.details_saved(id, &result)
+            && let Err(error) = result
+        {
+            self.report(&error);
+        }
     }
 
     fn find_songs(&self, text: SharedString) {

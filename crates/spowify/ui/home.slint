@@ -3,31 +3,41 @@ import { Theme } from "theme.slint";
 import { Button, CardPlay, Cover, Detail, Label, Placeholder, PlayButton, Press, TextButton } from "controls.slint";
 import { CardShelf } from "cards.slint";
 import { SongGrid } from "song_row.slint";
-import { BecauseRow, CardRow, Home, Nav, Page, PartState, Playlists, Setup, Side, Span } from "state.slint";
+import { PlayingMark } from "playing.slint";
+import { BecauseRow, CardRow, Home, Nav, Page, PartState, Playlists, Setup, Side } from "state.slint";
 
-component CarryOn inherits Rectangle {
+component CarryOn inherits Press {
     property <color> tint: Theme.tinted(Home.carry-tint);
     // Hides the cover when the card is narrow.
     property <bool> roomy: root.width > 420px;
-    height: Theme.cover-hero + 28px;
+    label: "Open " + Home.carry-title;
+    height: Theme.cover-hero + 32px;
     border-radius: Theme.radius-hero;
-    background: @linear-gradient(100deg, tint 0%, tint.mix(Theme.card-end, 55%) 45%, Theme.card-end 100%);
+    border-width: 1px;
+    border-color: root.ring ? Theme.accent : root.hovered ? Theme.muted : Theme.border;
+    background: @linear-gradient(100deg, tint 0%, tint.mix(Theme.card-end, 60%) 50%, Theme.card-end 100%);
+    clicked => { Home.open-carry-on(); }
 
+    // Lights up the card below the cover and the text.
+    Rectangle {
+        border-radius: root.border-radius;
+        background: root.hovered ? Theme.text.with-alpha(0.06) : transparent;
+    }
     HorizontalLayout {
-        padding: 14px;
-        padding-right: 20px;
-        spacing: Theme.gap-large;
+        padding: Theme.gap-large;
+        padding-right: 24px;
+        spacing: 20px;
         cross-axis-alignment: center;
         if root.roomy: Cover { side: Theme.cover-hero; large: true; source: Home.carry-cover; }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            spacing: Theme.gap-tiny;
-            Label { text: "Carry on where you stopped"; font-size: Theme.text-small; font-weight: Theme.strong; }
-            Label { text: Home.carry-title; font-size: Theme.text-hero; font-weight: Theme.bold; }
-            Label { text: Home.carry-detail; }
-            Rectangle { height: 6px; }
-            Label { text: "Last heard: " + Home.carry-song; font-size: Theme.text-small; }
+            Label { text: "Carry on where you stopped"; font-size: Theme.text-small; font-weight: Theme.strong; opacity: 0.8; }
+            Rectangle { height: Theme.gap-small; }
+            Label { text: Home.carry-title; font-size: Theme.text-hero; font-weight: Theme.bold; letter-spacing: -0.5px; }
+            Label { text: Home.carry-detail; font-size: Theme.text-size; font-weight: Theme.strong; }
+            Rectangle { height: Theme.gap-medium; }
+            Label { text: "Last heard: " + Home.carry-song; font-size: Theme.text-small; opacity: 0.8; }
         }
         PlayButton { label: "Carry on with " + Home.carry-title; clicked => { Home.carry-on(); } }
     }
@@ -47,6 +57,7 @@ component Tile inherits Press {
         cross-axis-alignment: center;
         Cover { side: Theme.cover-tile; source: card.cover; }
         Label { text: card.name; font-weight: Theme.strong; horizontal-stretch: 1; color: card.playing ? Theme.accent-text : Theme.text; }
+        if card.playing: PlayingMark { }
         if root.hovered || root.has-focus || root.play-held: CardPlay { card: root.card; held <=> root.play-held; }
     }
 }
@@ -97,36 +108,11 @@ component Waiting inherits VerticalLayout {
     }
 }
 
-component SpanChip inherits Press {
-    in property <string> text;
-    in property <Span> span;
-    label: "Top songs of " + text;
-    checkable: true;
-    checked: Home.span == span;
-    height: Theme.chip-height;
-    border-radius: self.height / 2;
-    background: root.checked ? Theme.text : root.hovered ? Theme.border : Theme.selected;
-    clicked => { Home.pick-span(span); }
-    HorizontalLayout {
-        padding-left: Theme.gap-medium;
-        padding-right: Theme.gap-medium;
-        Label { text: root.text; font-size: Theme.text-small; font-weight: Theme.strong; color: root.checked ? Theme.background : Theme.text; }
-    }
-}
-
 component TopSongs inherits VerticalLayout {
     spacing: Theme.gap;
-    HorizontalLayout {
-        height: 36px;
-        spacing: 6px;
-        cross-axis-alignment: center;
-        Label { text: "Your top songs"; font-size: Theme.text-heading; font-weight: Theme.bold; horizontal-stretch: 1; }
-        SpanChip { text: "This month"; span: Span.month; }
-        SpanChip { text: "6 months"; span: Span.half-year; }
-        SpanChip { text: "A year"; span: Span.year; }
-    }
+    Label { height: 36px; text: "Your recent top songs"; font-size: Theme.text-heading; font-weight: Theme.bold; }
     if Home.top-songs.length == 0: Detail { text: "Nothing from this time."; }
-    SongGrid { label: "Your top songs"; songs: Home.top-songs; play(index) => { Home.play-top(index); } }
+    SongGrid { label: "Your recent top songs"; songs: Home.top-songs; play(index) => { Home.play-top(index); } }
 }
 
 component Because inherits VerticalLayout {
@@ -171,6 +157,11 @@ export component HomePage inherits Rectangle {
                 if Home.can-carry-on: CarryOn { }
                 if Home.tiles.length > 0: Tiles { cards: Home.tiles; }
             }
+            property <length> view-bottom: scroll.visible-height - scroll.content-y;
+            if Home.parts[0] == PartState.waiting: Waiting { index: 0; title: "Your recent top songs"; view-bottom: page.view-bottom; }
+            if Home.parts[0] == PartState.ready: TopSongs { }
+            if Home.parts[3] == PartState.waiting: Waiting { index: 3; title: "New albums"; view-bottom: page.view-bottom; }
+            if Home.parts[3] == PartState.ready: CardShelf { title: "New albums"; kind: "new albums"; cards: Home.new-albums; }
             if Playlists.rows.length > 0: CardShelf {
                 title: "Your playlists";
                 kind: "playlists";
@@ -181,13 +172,6 @@ export component HomePage inherits Rectangle {
             }
             if Home.heard.length > 0: HeardLately { }
             if Home.loading && Home.heard.length == 0: Detail { text: "Loading what you heard lately..."; }
-            if Home.failed: HorizontalLayout {
-                alignment: start;
-                Button { text: "Try loading your history again"; clicked => { Home.retry(); } }
-            }
-            property <length> view-bottom: scroll.visible-height - scroll.content-y;
-            if Home.parts[0] == PartState.waiting: Waiting { index: 0; title: "Your top songs"; view-bottom: page.view-bottom; }
-            if Home.parts[0] == PartState.ready: TopSongs { }
             if Home.parts[1] == PartState.waiting: Waiting { index: 1; title: "Your top artists"; view-bottom: page.view-bottom; }
             if Home.parts[1] == PartState.ready: CardShelf { title: "Your top artists"; kind: "artists"; cards: Home.top-artists; }
             if Home.parts[2] == PartState.waiting: Waiting { index: 2; title: "New from artists you like"; view-bottom: page.view-bottom; }
@@ -202,8 +186,6 @@ export component HomePage inherits Rectangle {
             }
             if Home.parts[6] == PartState.waiting: Waiting { index: 6; title: "Because you listen to"; view-bottom: page.view-bottom; }
             if Home.parts[6] == PartState.ready: Because { found: Home.because[1]; }
-            if Home.parts[3] == PartState.waiting: Waiting { index: 3; title: "New albums"; view-bottom: page.view-bottom; }
-            if Home.parts[3] == PartState.ready: CardShelf { title: "New albums"; kind: "new albums"; cards: Home.new-albums; }
             if Home.parts[7] == PartState.waiting: Waiting { index: 7; title: "Because you listen to"; view-bottom: page.view-bottom; }
             if Home.parts[7] == PartState.ready: Because { found: Home.because[2]; }
         }

@@ -7,6 +7,7 @@ use spowify_core::spotify::{PlaylistCover, PlaylistEdit, PlaylistSettings};
 
 use super::*;
 use crate::backend::SongEdit;
+use crate::frame::WindowInput;
 use crate::{Clipboard, Drag, Menu, MenuAction, Origin, PictureStep, Sort, Toast};
 
 fn failure() -> AppError {
@@ -62,10 +63,6 @@ impl Harness {
 
     fn toast(&self) -> String {
         self.window.global::<Toast>().get_text().into()
-    }
-
-    fn error(&self) -> String {
-        self.window.global::<Notice>().get_error().into()
     }
 
     fn library_names(&self) -> Vec<String> {
@@ -283,7 +280,11 @@ fn the_menu_of_a_playlist_only_offers_what_is_allowed() {
 
     app.ask_playlist(0);
     let own = app.actions();
-    assert!(own.contains(&MenuAction::Picture) && own.contains(&MenuAction::MakePublic));
+    assert!(own.contains(&MenuAction::Picture) && own.contains(&MenuAction::LetOthersAdd));
+    assert!(
+        !own.contains(&MenuAction::MakePrivate),
+        "it is already private"
+    );
     assert!(own.contains(&MenuAction::RemovePlaylist));
     assert!(!own.contains(&MenuAction::MoveUp), "it is the first one");
 
@@ -292,7 +293,6 @@ fn the_menu_of_a_playlist_only_offers_what_is_allowed() {
     for action in [
         MenuAction::Picture,
         MenuAction::Details,
-        MenuAction::MakePublic,
         MenuAction::MakePrivate,
         MenuAction::LetOthersAdd,
     ] {
@@ -307,16 +307,61 @@ fn the_menu_of_a_playlist_only_offers_what_is_allowed() {
 }
 
 #[test]
-fn a_privacy_change_shows_what_spotify_saved() {
+fn the_page_menu_leaves_playing_and_moving_to_the_library() {
+    let app = harness();
+    app.load_playlist(3);
+    app.window.global::<Menu>().invoke_ask_page();
+    let actions = app.actions();
+    for action in [
+        MenuAction::Play,
+        MenuAction::Pause,
+        MenuAction::Pin,
+        MenuAction::MoveUp,
+        MenuAction::MoveDown,
+    ] {
+        assert!(!actions.contains(&action), "{action:?}");
+    }
+    assert!(actions.contains(&MenuAction::Details) && actions.contains(&MenuAction::Reload));
+
+    let entries = app.window.global::<Menu>().get_entries();
+    let separated: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.separated)
+        .map(|entry| entry.action)
+        .collect();
+    assert_eq!(
+        separated,
+        [
+            MenuAction::LetOthersAdd,
+            MenuAction::CopyLink,
+            MenuAction::RemovePlaylist
+        ]
+    );
+}
+
+#[test]
+fn share_copies_the_link_of_the_open_playlist() {
+    let app = harness();
+    app.load_playlist(3);
+
+    app.window.global::<Songs>().invoke_share();
+
+    let clipboard = app.window.global::<Clipboard>();
+    assert_eq!(clipboard.get_text(), "https://open.spotify.com/playlist/p0");
+    assert_eq!(app.toast(), "Link copied");
+}
+
+#[test]
+fn a_public_playlist_can_only_be_made_private() {
     let app = harness();
     app.load_library();
-    let public = PlaylistEdit {
-        public: Some(true),
+    let private = PlaylistEdit {
+        public: Some(false),
         ..PlaylistEdit::default()
     };
     let answer = |is_public| Event::PlaylistEdited {
         playlist: "p0".into(),
-        edit: public.clone(),
+        edit: private.clone(),
         saved: Ok(Some(PlaylistSettings {
             name: playlist(0).name,
             description: String::new(),
@@ -324,22 +369,23 @@ fn a_privacy_change_shows_what_spotify_saved() {
             collaborative: false,
         })),
     };
+    app.ui.event(answer(true));
 
     app.ask_playlist(0);
     app.settle();
     app.sent();
-    app.pick(MenuAction::MakePublic);
+    app.pick(MenuAction::MakePrivate);
     assert!(matches!(
         &app.sent()[..],
-        [Request::EditPlaylist { playlist, edit }] if playlist == "p0" && *edit == public
+        [Request::EditPlaylist { playlist, edit }] if playlist == "p0" && *edit == private
     ));
-    app.ui.event(answer(false));
-    assert!(app.error().contains("still private"), "{}", app.error());
-
     app.ui.event(answer(true));
-    assert!(app.toast().contains("now public"));
+    assert!(app.error().contains("still public"), "{}", app.error());
+
+    app.ui.event(answer(false));
+    assert!(app.toast().contains("now private"));
     app.ask_playlist(0);
-    assert!(app.actions().contains(&MenuAction::MakePrivate));
+    assert!(!app.actions().contains(&MenuAction::MakePrivate));
 }
 
 #[test]
@@ -466,22 +512,33 @@ fn picture() -> PlaylistCover {
     picture.expect("a picture")
 }
 
+fn red(image: &slint::Image) -> bool {
+    let Some(pixels) = image.to_rgba8() else {
+        return false;
+    };
+    let pixel = pixels.as_slice()[pixels.as_slice().len() / 2];
+    pixel.r > 150 && pixel.g < 90
+}
+
+impl Harness {
+    /// Opens the details of the open playlist and accepts a picture in the popup.
+    fn pick_picture(&self) {
+        let dialogs = self.window.global::<Dialogs>();
+        self.window.global::<Songs>().invoke_change_picture();
+        self.ui.file_chosen(PathBuf::from("cat.png"));
+        self.ui.event(Event::PictureRead(Ok(picture())));
+        dialogs.invoke_use_picture();
+        self.settle();
+    }
+}
+
 #[test]
-fn a_new_picture_needs_the_right_sign_in_and_shows_at_once() {
+fn a_new_picture_is_only_a_preview_until_save() {
     let app = harness();
     app.load_playlist(3);
     let dialogs = app.window.global::<Dialogs>();
     app.window.global::<Songs>().invoke_change_picture();
-    assert_eq!(dialogs.get_step(), PictureStep::Checking);
-    assert!(matches!(app.sent()[..], [Request::CanUploadCovers]));
-
-    app.ui.event(Event::CanUploadCovers(Ok(false)));
-    assert_eq!(dialogs.get_step(), PictureStep::NeedsSignIn);
-    dialogs.invoke_sign_in_again();
-    assert!(matches!(app.commands()[..], [Command::SignIn]));
-    app.ui.event(Event::SignInEnded(Ok(())));
-    assert!(matches!(app.sent()[..], [Request::CanUploadCovers]));
-    app.ui.event(Event::CanUploadCovers(Ok(true)));
+    assert_eq!(dialogs.get_kind(), DialogKind::Picture);
     assert_eq!(dialogs.get_step(), PictureStep::Choosing);
 
     app.ui.file_chosen(PathBuf::from("cat.png"));
@@ -489,31 +546,172 @@ fn a_new_picture_needs_the_right_sign_in_and_shows_at_once() {
     let broken = AppError::new(ErrorKind::InvalidInput, "That file isn't a picture.");
     app.ui.event(Event::PictureRead(Err(broken)));
     assert_eq!(dialogs.get_error(), "That file isn't a picture.");
-    assert_eq!(dialogs.get_step(), PictureStep::Choosing);
 
+    app.ui.file_chosen(PathBuf::from("cat.png"));
     app.ui.event(Event::PictureRead(Ok(picture())));
     assert_eq!(dialogs.get_step(), PictureStep::Ready);
     assert_eq!(dialogs.get_error(), "");
-    assert!(dialogs.get_picture().size().width > 0);
     dialogs.invoke_use_picture();
+    assert_eq!(dialogs.get_kind(), DialogKind::Details);
+    assert!(red(&dialogs.get_picture()));
+    assert!(!red(&app.window.global::<Songs>().get_cover()));
+    assert!(matches!(app.sent()[..], [Request::ReadPicture(_)]));
+
+    // Closing the dialog drops the picture.
+    dialogs.invoke_closed();
+    app.window
+        .global::<Dialogs>()
+        .invoke_open(DialogKind::Details);
+    assert!(!red(&dialogs.get_picture()));
+}
+
+#[test]
+fn cancelling_the_popup_drops_its_picture() {
+    let app = harness();
+    app.load_playlist(3);
+    let dialogs = app.window.global::<Dialogs>();
+    app.window.global::<Songs>().invoke_change_picture();
+    app.ui.event(Event::PictureRead(Ok(picture())));
+
+    dialogs.invoke_back();
+
+    assert_eq!(dialogs.get_kind(), DialogKind::Details);
+    assert!(!red(&dialogs.get_picture()));
+    dialogs.invoke_submit(dialogs.get_name(), dialogs.get_description());
+    assert!(app.sent().is_empty(), "nothing changed");
+}
+
+#[test]
+fn save_asks_for_permission_and_then_sends_what_changed() {
+    let app = harness();
+    app.load_playlist(3);
+    let dialogs = app.window.global::<Dialogs>();
+    app.pick_picture();
+    app.sent();
+
+    dialogs.invoke_submit("New name".into(), "".into());
+    assert!(matches!(app.sent()[..], [Request::CanUploadCovers]));
+    app.ui.event(Event::CanUploadCovers(Ok(false)));
+    assert_eq!(dialogs.get_step(), PictureStep::NeedsSignIn);
+    dialogs.invoke_sign_in_again();
+    assert!(matches!(app.commands()[..], [Command::SignIn]));
+    app.ui.event(Event::SignInEnded(Ok(())));
+    assert!(matches!(app.sent()[..], [Request::CanUploadCovers]));
+    app.ui.event(Event::CanUploadCovers(Ok(true)));
+
+    let sent = app.sent();
     assert!(matches!(
-        &app.sent()[..],
-        [Request::UploadPicture { playlist, .. }] if playlist == "p0"
+        &sent[..],
+        [
+            Request::UpdatePlaylist { name, .. },
+            Request::UploadPicture { playlist, .. },
+        ] if name == "New name" && playlist == "p0"
     ));
+    app.ui.event(Event::PlaylistUpdated {
+        playlist: "p0".into(),
+        name: "New name".into(),
+        description: String::new(),
+        result: Ok(()),
+    });
+    app.ui.event(Event::PictureUploaded {
+        playlist: "p0".into(),
+        picture: picture(),
+        result: Err(failure()),
+    });
+    assert!(dialogs.get_error().contains("but the picture wasn't"));
+    assert_eq!(app.library_names()[1], "New name");
+
+    // Only the picture is left to save.
+    dialogs.invoke_submit("New name".into(), "".into());
+    assert!(matches!(app.sent()[..], [Request::CanUploadCovers]));
+    app.ui.event(Event::CanUploadCovers(Ok(true)));
+    assert!(matches!(app.sent()[..], [Request::UploadPicture { .. }]));
+    let finished = dialogs.get_finished();
     app.ui.event(Event::PictureUploaded {
         playlist: "p0".into(),
         picture: picture(),
         result: Ok(()),
     });
-
-    let red = |image: &slint::Image| {
-        let pixels = image.to_rgba8().expect("pixels");
-        let pixel = pixels.as_slice()[pixels.as_slice().len() / 2];
-        pixel.r > 150 && pixel.g < 90
-    };
+    assert_eq!(dialogs.get_finished(), finished + 1);
+    assert_eq!(app.toast(), "Picture changed");
     assert!(red(&app.window.global::<Songs>().get_cover()));
-    let rows = app.window.global::<Library>().get_rows();
-    assert!(red(&rows.row_data(1).expect("a row").cover));
+}
+
+#[test]
+fn declining_the_permission_keeps_the_dialog_as_it_was() {
+    let app = harness();
+    app.load_playlist(3);
+    let dialogs = app.window.global::<Dialogs>();
+    app.pick_picture();
+    app.sent();
+    dialogs.set_name("Typed".into());
+    dialogs.invoke_submit("Typed".into(), "".into());
+    app.ui.event(Event::CanUploadCovers(Ok(false)));
+
+    dialogs.invoke_back();
+
+    assert_eq!(dialogs.get_kind(), DialogKind::Details);
+    assert_eq!(dialogs.get_name(), "Typed");
+    assert!(red(&dialogs.get_picture()));
+    assert!(!dialogs.get_busy());
+    let sent = app.sent();
+    assert!(matches!(sent[..], [Request::CanUploadCovers]));
+}
+
+#[test]
+fn a_sign_in_that_fails_keeps_the_details_as_typed() {
+    let app = harness();
+    app.load_playlist(3);
+    let dialogs = app.window.global::<Dialogs>();
+    app.pick_picture();
+    dialogs.set_name("Typed".into());
+    dialogs.invoke_submit("Typed".into(), "".into());
+    app.ui.event(Event::CanUploadCovers(Ok(false)));
+    dialogs.invoke_sign_in_again();
+    app.sent();
+
+    let declined = AppError::new(ErrorKind::InvalidInput, "Sign-in was cancelled.");
+    app.ui.event(Event::SignInEnded(Err(declined)));
+
+    assert!(dialogs.get_error().contains("Nothing was saved"));
+    assert_eq!(dialogs.get_name(), "Typed");
+    assert!(red(&dialogs.get_picture()));
+    assert!(app.sent().is_empty());
+}
+
+#[test]
+fn files_dropped_on_the_dialog_are_checked() {
+    let app = harness();
+    app.load_playlist(3);
+    let dialogs = app.window.global::<Dialogs>();
+    let drop = |name: &str| {
+        let file = PathBuf::from(name);
+        app.ui.window_input(WindowInput::FileDropped(file));
+    };
+    app.ui.window_input(WindowInput::FileOver);
+    assert!(!dialogs.get_file_over());
+    drop("cat.png");
+    app.wait(100);
+    assert!(app.sent().is_empty(), "no dialog takes files");
+
+    dialogs.invoke_open(DialogKind::Details);
+    app.ui.window_input(WindowInput::FileOver);
+    assert!(dialogs.get_file_over());
+    app.ui.window_input(WindowInput::FileLeft);
+    assert!(!dialogs.get_file_over());
+
+    drop("cat.png");
+    drop("dog.png");
+    app.wait(100);
+    assert!(app.sent().is_empty());
+    assert_eq!(dialogs.get_error(), "Drop one picture at a time.");
+
+    drop("cat.png");
+    app.wait(100);
+    assert!(matches!(app.sent()[..], [Request::ReadPicture(_)]));
+    app.ui.event(Event::PictureRead(Ok(picture())));
+    assert_eq!(dialogs.get_kind(), DialogKind::Details);
+    assert!(red(&dialogs.get_picture()));
 }
 
 #[test]
@@ -522,19 +720,13 @@ fn a_late_picture_is_ignored_after_the_dialog_closed() {
     app.load_playlist(3);
     let dialogs = app.window.global::<Dialogs>();
     app.window.global::<Songs>().invoke_change_picture();
-    app.ui.event(Event::CanUploadCovers(Ok(true)));
     dialogs.invoke_closed();
 
     app.ui.event(Event::PictureRead(Ok(picture())));
 
     assert_eq!(dialogs.get_step(), PictureStep::Choosing);
     dialogs.invoke_use_picture();
-    let sent = app.sent();
-    assert!(
-        !sent
-            .iter()
-            .any(|r| matches!(r, Request::UploadPicture { .. }))
-    );
+    assert!(app.sent().is_empty());
 }
 
 #[test]

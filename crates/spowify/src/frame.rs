@@ -1,10 +1,12 @@
 //! Sets up the window's frame, where the top bar replaces the title bar.
 
+use std::path::PathBuf;
+
 use slint::platform::WindowEvent;
-use slint::winit_030::winit::event::WindowEvent as WinitEvent;
+use slint::winit_030::winit::event::{ElementState, TouchPhase, WindowEvent as WinitEvent};
 use slint::winit_030::winit::window::WindowAttributes;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
-use slint::{BackendSelector, ComponentHandle, PlatformError};
+use slint::{BackendSelector, ComponentHandle, LogicalPosition, PlatformError};
 
 use crate::{AppWindow, Frame};
 
@@ -41,8 +43,18 @@ fn attributes(attributes: WindowAttributes) -> WindowAttributes {
     attributes
 }
 
-/// Connects the top bar to the window.
-pub fn connect(window: &AppWindow) {
+/// Something that happens to the window that Slint doesn't report.
+pub enum WindowInput {
+    /// A press anywhere, before Slint handles it.
+    Pressed(LogicalPosition),
+    /// A file from another app is held over the window.
+    FileOver,
+    FileLeft,
+    FileDropped(PathBuf),
+}
+
+/// Connects the top bar to the window, and reports presses and dragged files.
+pub fn connect(window: &AppWindow, mut report: impl FnMut(WindowInput) + 'static) {
     let macos = cfg!(target_os = "macos");
     let frame = window.global::<Frame>();
     frame.set_own_buttons(!macos);
@@ -73,11 +85,33 @@ pub fn connect(window: &AppWindow) {
         }
     });
     let weak = window.as_weak();
-    window.window().on_winit_window_event(move |_, event| {
-        if let WinitEvent::Focused(active) = event
-            && let Some(window) = weak.upgrade()
-        {
-            window.global::<Frame>().set_active(*active);
+    let mut pointer = LogicalPosition::default();
+    window.window().on_winit_window_event(move |shown, event| {
+        let logical = |x: f64, y: f64| {
+            let scale = shown.scale_factor();
+            LogicalPosition::new(x as f32 / scale, y as f32 / scale)
+        };
+        match event {
+            WinitEvent::CursorMoved { position, .. } => pointer = logical(position.x, position.y),
+            WinitEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } => report(WindowInput::Pressed(pointer)),
+            WinitEvent::Touch(touch) if touch.phase == TouchPhase::Started => {
+                report(WindowInput::Pressed(logical(
+                    touch.location.x,
+                    touch.location.y,
+                )));
+            }
+            WinitEvent::Focused(active) => {
+                if let Some(window) = weak.upgrade() {
+                    window.global::<Frame>().set_active(*active);
+                }
+            }
+            WinitEvent::HoveredFile(_) => report(WindowInput::FileOver),
+            WinitEvent::HoveredFileCancelled => report(WindowInput::FileLeft),
+            WinitEvent::DroppedFile(path) => report(WindowInput::FileDropped(path.clone())),
+            _ => {}
         }
         EventResult::Propagate
     });

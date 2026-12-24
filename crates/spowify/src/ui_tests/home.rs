@@ -1,10 +1,10 @@
 //! Tests the parts of Home that load by themselves.
 
-use spowify_core::spotify::TimeRange;
+use spowify_core::spotify::HeardTrack;
 
 use super::*;
+use crate::PartState;
 use crate::controller::{HomeFound, HomePart};
-use crate::{PartState, Span};
 
 impl Harness {
     fn home_requests(&self) -> Vec<HomePart> {
@@ -28,10 +28,18 @@ impl Harness {
     }
 }
 
-const MONTH: HomePart = HomePart::TopSongs(TimeRange::Month);
+const MONTH: HomePart = HomePart::TopSongs;
 
 fn songs(range: std::ops::Range<u32>) -> HomeFound {
     HomeFound::Songs(range.map(|n| track_row(n).track).collect())
+}
+
+fn heard(n: u32) -> HeardTrack {
+    HeardTrack {
+        track: track_row(n).track,
+        played_at: None,
+        context_uri: None,
+    }
 }
 
 fn artists(count: usize) -> HomeFound {
@@ -192,39 +200,100 @@ fn a_failed_part_is_hidden_and_tried_again_later() {
         found: Err(AppError::new(ErrorKind::Network, "Offline.")),
     });
     assert_eq!(app.part(3), PartState::Gone);
-    assert_eq!(app.window.global::<Notice>().get_error(), "");
+    assert_eq!(app.error(), "");
 
+    app.wait(301_000);
     app.open(&playlist(0).uri);
     app.window.global::<Nav>().invoke_back();
     assert_eq!(app.part(3), PartState::Waiting);
 }
 
 #[test]
-fn the_time_of_the_top_songs_can_change() {
+fn home_is_kept_for_an_hour_and_stays_while_it_loads_again() {
     let app = harness();
     app.load_library();
     let home = app.window.global::<Home>();
     home.invoke_need(0);
     app.home_requests();
     app.answer(MONTH, songs(0..3));
+    // Returns whether going back to Home loads the top songs, and fails the other parts.
+    let go_back = || {
+        app.open(&playlist(0).uri);
+        app.window.global::<Nav>().invoke_back();
+        loop {
+            let parts = app.home_requests();
+            if parts.is_empty() || parts.contains(&MONTH) {
+                return !parts.is_empty();
+            }
+            for part in parts {
+                let found = Err(AppError::new(ErrorKind::Network, "Offline."));
+                app.ui.event(Event::Home { part, found });
+            }
+        }
+    };
 
-    home.invoke_pick_span(Span::Year);
-    let year = HomePart::TopSongs(TimeRange::Year);
-    assert_eq!(app.home_requests(), std::slice::from_ref(&year));
+    app.wait(30_000);
+    assert!(!go_back());
+
+    app.wait(3_600_000);
+    assert!(go_back());
+    assert_eq!(app.part(0), PartState::Ready);
     assert_eq!(home.get_top_songs().row_count(), 3);
-    home.invoke_pick_span(Span::HalfYear);
-    app.answer(year, songs(0..5));
-    let half = HomePart::TopSongs(TimeRange::HalfYear);
-    assert_eq!(app.home_requests(), std::slice::from_ref(&half));
 
     app.ui.event(Event::Home {
-        part: half,
+        part: MONTH,
         found: Err(AppError::new(ErrorKind::Network, "Offline.")),
     });
-    assert_eq!(home.get_span(), Span::Month);
+    assert_eq!(app.part(0), PartState::Ready);
+    assert_eq!(home.get_top_songs().row_count(), 3);
+    assert_eq!(app.error(), "");
+    assert!(!go_back(), "it waits before trying again");
 
-    // Answered times don't load again.
-    home.invoke_pick_span(Span::Year);
+    app.wait(400_000);
+    assert!(go_back());
+    app.answer(MONTH, songs(0..5));
     assert_eq!(home.get_top_songs().row_count(), 5);
+}
+
+#[test]
+fn the_history_is_kept_and_follows_the_player() {
+    let app = harness();
+    app.load_library();
+    app.ui.event(Event::History(Ok(vec![heard(1)])));
+    let home = app.window.global::<Home>();
+    let asked = || {
+        app.open(&playlist(0).uri);
+        app.window.global::<Nav>().invoke_back();
+        app.sent().iter().any(|r| matches!(r, Request::History))
+    };
+    assert!(!asked());
+
+    app.ui.player(PlayerState {
+        active: true,
+        track: Some(track_row(4).track),
+        ..playing(PlaybackStatus::Playing)
+    });
+    let newest = home.get_heard().row_data(0).expect("a song");
+    assert_eq!(newest.title, track_row(4).track.name.as_str());
+
+    app.wait(601_000);
+    assert!(asked());
+}
+
+#[test]
+fn a_followed_artist_joins_home_without_loading_it_again() {
+    let app = harness();
+    app.load_library();
+    let home = app.window.global::<Home>();
+    home.invoke_need(4);
+    app.home_requests();
+    app.answer(HomePart::Followed, artists(2));
+
+    app.ui.event(Event::Saved {
+        uri: artist(0).uri,
+        saved: false,
+    });
+
+    assert_eq!(home.get_followed().row_count(), 1);
     assert!(app.home_requests().is_empty());
 }

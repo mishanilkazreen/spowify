@@ -144,6 +144,13 @@ export global Setup {
     callback restart();
 }
 
+export struct Area {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
 // What keeps the bars over the lyrics.
 export global Held {
     // True while a control has the keyboard focus ring.
@@ -152,6 +159,11 @@ export global Held {
     in-out property <bool> menu;
     // True while a slider is dragged.
     in-out property <bool> slider;
+    // True while a text field of the window has the keyboard, and where that field is.
+    in-out property <bool> typing;
+    in-out property <Area> field;
+    // Moves the keyboard from a text field to the page.
+    callback leave-field();
 }
 
 // The window's own frame, which the top bar replaces.
@@ -219,13 +231,9 @@ export struct BecauseRow {
     playlists: [CardRow],
 }
 
-// How far back the top songs go.
-export enum Span { month, half-year, year }
-
 export global Home {
     // By part: top songs, top artists, releases, new albums, followed artists, then three artists.
     in property <[PartState]> parts;
-    in property <Span> span: month;
     in property <[SongRow]> top-songs;
     in property <[CardRow]> top-artists;
     in property <[CardRow]> releases;
@@ -234,7 +242,6 @@ export global Home {
     in property <[BecauseRow]> because;
     // Called when a part comes near the view.
     callback need(int);
-    callback pick-span(Span);
     callback play-top(int);
 
     in property <bool> can-carry-on;
@@ -246,11 +253,11 @@ export global Home {
     in property <[CardRow]> tiles;
     in property <[SongRow]> heard;
     in property <bool> loading;
-    in property <bool> failed;
 
     callback carry-on();
+    // Opens what the card is about.
+    callback open-carry-on();
     callback play-heard(int);
-    callback retry();
 }
 
 export enum Order { playlist, title, artist, album, added, length }
@@ -306,6 +313,7 @@ export global Songs {
     // True once the page has been loading for a while.
     in property <bool> slow;
 
+    callback share();
     callback activate(int);
     // Moves a song up or down by one.
     callback shift(int, int);
@@ -547,14 +555,6 @@ export struct PersonRow {
     followed: Saved,
 }
 
-// A fact about an artist, such as "12" and "Albums".
-export struct Stat {
-    value: string,
-    label: string,
-    // The page it opens, if any.
-    uri: string,
-}
-
 // The cards below the song in the Now playing panel.
 export global NowCards {
     // The song's first artist.
@@ -562,11 +562,10 @@ export global NowCards {
     in property <image> picture;
     // False once it is known that the artist has no picture.
     in property <bool> has-picture;
-    // Only holds what is known for sure.
-    in property <[Stat]> stats;
+    // How many of the artist's songs the user liked. Empty until that is known.
+    in property <string> liked-songs;
     in property <Saved> followed;
     in property <[PersonRow]> people;
-    in property <[CardRow]> more;
     callback refresh();
 }
 
@@ -585,12 +584,6 @@ export struct PlaceRow {
 }
 
 // A rectangle in the window.
-export struct Area {
-    x: length,
-    y: length,
-    width: length,
-    height: length,
-}
 
 // The popup for saving a song to Liked songs and playlists.
 export global Saving {
@@ -616,15 +609,19 @@ export global Saving {
 }
 
 export enum MenuAction {
-    play, pause, pin, unpin, move-up, move-down, make-public, make-private,
+    play, pause, pin, unpin, move-up, move-down, make-private,
     let-others-add, stop-others-adding, picture, details, copy-link,
-    remove-playlist, find-playing, reload,
+    remove-playlist, reload,
     like, unlike, add-to-playlist, put-in-burrow, take-out-of-burrow, artist, album, remove-song,
 }
 
 export struct MenuEntry {
     action: MenuAction,
     text: string,
+    // True if a line separates the entry from the one above.
+    separated: bool,
+    // The number of those lines down to this entry.
+    lines: int,
 }
 
 // The list that a song or playlist is in.
@@ -633,6 +630,7 @@ export enum Origin { other, page, library }
 // The menu for a playlist or a song.
 export global Menu {
     in property <[MenuEntry]> entries;
+    in property <int> lines;
     // Increases to open the menu.
     in property <int> opened;
     in-out property <Point> at;
@@ -650,6 +648,7 @@ export global Menu {
 export global Toast {
     in property <string> text;
     in property <string> action;
+    in property <bool> is-error;
     callback act();
     callback dismiss();
 }
@@ -743,27 +742,31 @@ export global Burrow {
 export enum DialogKind { new-playlist, details, add-songs, picture, remove }
 
 // How far the change of a playlist's picture is.
-export enum PictureStep { checking, needs-sign-in, choosing, ready }
+export enum PictureStep { needs-sign-in, choosing, ready }
 
 export global Dialogs {
-    in property <DialogKind> kind;
+    in-out property <DialogKind> kind;
     // Increases to open the dialog.
     in property <int> opened;
     // Increases to close the dialog after it succeeds.
     in property <int> finished;
     in property <bool> busy;
     in property <string> error;
-    in property <string> name;
-    in property <string> description;
+    in-out property <string> name;
+    in-out property <string> description;
     in property <[SongRow]> found;
     in property <string> found-note;
-    in property <PictureStep> step;
+    in-out property <PictureStep> step;
     in property <image> picture;
     callback choose-picture();
     callback use-picture();
     callback sign-in-again();
     callback remove();
     callback closed();
+    // Leaves the picture popup for the details.
+    callback back();
+    // True while a file is held over a dialog that takes one.
+    in property <bool> file-over;
 
     callback open(DialogKind);
     callback submit(string, string);
@@ -791,7 +794,6 @@ export global Devices {
 }
 
 export global Notice {
-    in-out property <string> error;
     // Errors and player messages since the app started, newest first.
     in property <[MessageRow]> messages;
     in property <int> unread;

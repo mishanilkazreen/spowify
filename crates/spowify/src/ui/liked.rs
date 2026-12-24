@@ -5,15 +5,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use slint::{Timer, TimerMode};
-use spowify_core::error::Result;
+use spowify_core::error::{ErrorKind, Result};
 use spowify_core::spotify::{Page, TrackRow};
 
 use super::Ui;
 use crate::controller::Request;
 
-/// Lets the pages load first.
-const START: Duration = Duration::from_secs(20);
-const PAUSE: Duration = Duration::from_secs(1);
+/// Lets the page that needs the count load first.
+const START: Duration = Duration::from_secs(10);
+const PAUSE: Duration = Duration::from_secs(3);
 /// How long to wait after an error if Spotify doesn't say.
 const REST: Duration = Duration::from_secs(120);
 /// How many errors to accept before giving up until the next sign-in.
@@ -27,6 +27,8 @@ pub struct LikedState {
     total: Cell<Option<u32>>,
     next_offset: Cell<u32>,
     is_complete: Cell<bool>,
+    /// True once something on show has needed the list.
+    is_wanted: Cell<bool>,
     errors: Cell<u32>,
     epoch: Cell<u32>,
     next: Timer,
@@ -59,6 +61,7 @@ impl LikedState {
     pub fn clear(&self) {
         self.start_over();
         self.errors.set(0);
+        self.is_wanted.set(false);
     }
 }
 
@@ -68,13 +71,16 @@ fn is_by(row: &TrackRow, artist_id: &str) -> bool {
 }
 
 impl Ui {
-    pub(super) fn count_liked_by_artist(self: &Rc<Self>) {
-        self.liked.clear();
-        self.load_liked_after(START);
+    /// Starts loading the list, unless something has asked for it before.
+    pub(super) fn need_liked(&self) {
+        if self.is_signed_in() && !self.liked.is_wanted.replace(true) {
+            self.load_liked_after(START);
+        }
     }
 
-    pub(crate) fn load_liked_after(self: &Rc<Self>, wait: Duration) {
-        let ui = Rc::downgrade(self);
+    pub(crate) fn load_liked_after(&self, wait: Duration) {
+        self.liked.is_wanted.set(true);
+        let ui = self.myself.clone();
         let (offset, epoch) = (self.liked.next_offset.get(), self.liked.epoch.get());
         self.liked.next.start(TimerMode::SingleShot, wait, move || {
             if let Some(ui) = ui.upgrade() {
@@ -83,7 +89,7 @@ impl Ui {
         });
     }
 
-    pub(super) fn liked_page_arrived(self: &Rc<Self>, epoch: u32, page: Result<Page<TrackRow>>) {
+    pub(super) fn liked_page_arrived(&self, epoch: u32, page: Result<Page<TrackRow>>) {
         let liked = &self.liked;
         if epoch != liked.epoch.get() {
             return;
@@ -92,6 +98,9 @@ impl Ui {
             Ok(page) => page,
             Err(error) => {
                 liked.errors.set(liked.errors.get() + 1);
+                if error.kind == ErrorKind::QuotaExceeded {
+                    liked.errors.set(MAX_ERRORS);
+                }
                 if liked.errors.get() < MAX_ERRORS {
                     let wait = error.retry_after_secs.map_or(REST, Duration::from_secs);
                     self.load_liked_after(wait.max(PAUSE));
@@ -115,14 +124,14 @@ impl Ui {
             }
             None => {
                 liked.is_complete.set(true);
-                self.show_stats();
+                self.show_lead_liked();
                 self.show_artist_liked();
             }
         }
     }
 
     /// Updates the counts after the user liked or unliked a song.
-    pub(super) fn recount_liked(self: &Rc<Self>, uri: &str, is_liked: bool) {
+    pub(super) fn recount_liked(&self, uri: &str, is_liked: bool) {
         let liked = &self.liked;
         if !liked.is_complete.get() {
             // The loaded pages no longer fit the list.
@@ -145,7 +154,7 @@ impl Ui {
             liked.start_over();
             self.load_liked_after(PAUSE);
         }
-        self.show_stats();
+        self.show_lead_liked();
         self.show_artist_liked();
     }
 }

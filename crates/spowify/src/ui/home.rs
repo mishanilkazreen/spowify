@@ -2,11 +2,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc};
-use spowify_core::error::Result;
-use spowify_core::model::Track;
+use slint::{Timer, TimerMode};
+use spowify_core::error::{ErrorKind, Result};
+use spowify_core::model::{PlaybackStatus, Track};
 use spowify_core::spotify::{Card, CardKind, HeardTrack, PlayRequest};
 
 use super::Ui;
@@ -16,17 +17,21 @@ use crate::covers::Shape;
 use crate::format::{ago, clock};
 use crate::home::{CarryOn, carry_on, heard_lately, tiles};
 use crate::models::Rows;
-use crate::{Activity, AppWindow, CardRow, Home, SongRow};
+use crate::{Activity, AppWindow, CardRow, Home, Nav, Page, SongRow};
 
 /// How long to keep the history before loading it again.
-const FRESH: Duration = Duration::from_secs(60);
+const FRESH: Duration = Duration::from_secs(10 * 60);
+/// How long to wait after a failed load if Spotify doesn't say.
+const RETRY: Duration = Duration::from_secs(2 * 60);
+/// How many songs Spotify's history holds.
+const HISTORY: usize = 50;
 
 pub struct HomeState {
     history: RefCell<Vec<Rc<HeardTrack>>>,
     carry_on: RefCell<Option<CarryOn>>,
     loading: Cell<bool>,
-    failed: Cell<bool>,
-    loaded_at: Cell<Option<Instant>>,
+    /// Runs while the history is new enough, or until a failed load is tried again.
+    fresh: Timer,
     pub tiles: Rc<Rows<Card, CardRow>>,
     pub heard: Rc<Rows<HeardTrack, SongRow>>,
     pub activity: Rc<Rows<HeardTrack, SongRow>>,
@@ -41,8 +46,7 @@ impl HomeState {
             history: RefCell::default(),
             carry_on: RefCell::default(),
             loading: Cell::new(false),
-            failed: Cell::new(false),
-            loaded_at: Cell::new(None),
+            fresh: Timer::default(),
             tiles: Rc::new(Rows::new(move |card| {
                 tiles.card_row(card, |sizes| sizes.tile)
             })),
@@ -68,8 +72,7 @@ impl HomeState {
         self.history.take();
         self.carry_on.take();
         self.loading.set(false);
-        self.failed.set(false);
-        self.loaded_at.set(None);
+        self.fresh.stop();
         self.tiles.show(Vec::new());
         self.heard.show(Vec::new());
         self.activity.show(Vec::new());
@@ -92,12 +95,18 @@ impl Ui {
                 ui.play(request);
             }
         }));
+        home.on_open_carry_on(self.on(|ui| {
+            let uri = match ui.home.carry_on.borrow().as_ref().map(|c| &c.request) {
+                Some(PlayRequest::Context { uri, .. }) => uri.clone(),
+                _ => return,
+            };
+            ui.open_item(&uri);
+        }));
         home.on_play_heard(self.on_index(|ui, index| {
             if let Some(heard) = ui.home.heard.get(index) {
                 ui.play_in_album(&heard.track, heard.context_uri.as_deref());
             }
         }));
-        home.on_retry(self.on(|ui| ui.load_history()));
 
         let activity = window.global::<Activity>();
         activity.set_rows(ModelRc::from(Rc::clone(&self.home.activity)));
@@ -109,18 +118,22 @@ impl Ui {
         }));
     }
 
+    /// Loads what Home has kept for too long, if it is on show.
+    pub(super) fn refresh_home(&self) {
+        let mut on_show = false;
+        self.with_window(|window| on_show = window.global::<Nav>().get_page() == Page::Home);
+        if on_show {
+            self.load_history();
+            self.refresh_parts();
+        }
+    }
+
     /// Loads the history, unless it is recent or already loading.
     pub(super) fn load_history(&self) {
-        let fresh = self
-            .home
-            .loaded_at
-            .get()
-            .is_some_and(|at| at.elapsed() < FRESH);
-        if !self.is_signed_in() || self.home.loading.get() || fresh {
+        if !self.is_signed_in() || self.home.loading.get() || self.home.fresh.running() {
             return;
         }
         self.home.loading.set(true);
-        self.home.failed.set(false);
         self.send(Request::History);
         self.show_home();
     }
@@ -133,18 +146,51 @@ impl Ui {
         match history {
             Ok(history) => {
                 self.check_saved(history.iter().map(|heard| heard.track.uri.as_str()));
-                let history: Vec<_> = history.into_iter().map(Rc::new).collect();
-                self.home.heard.show(heard_lately(&history));
-                self.home.activity.show(history.clone());
-                *self.home.history.borrow_mut() = history;
-                self.home.loaded_at.set(Some(Instant::now()));
+                self.show_history(history.into_iter().map(Rc::new).collect());
+                self.home.fresh.start(TimerMode::SingleShot, FRESH, || {});
             }
             Err(error) => {
-                self.home.failed.set(true);
-                self.show_error(&error.message);
+                let wait = error.retry_after_secs.map_or(RETRY, Duration::from_secs);
+                let again = error.kind != ErrorKind::QuotaExceeded;
+                let ui = self.myself.clone();
+                self.home.fresh.start(TimerMode::SingleShot, wait, move || {
+                    if let Some(ui) = ui.upgrade().filter(|_| again) {
+                        ui.home.fresh.stop();
+                        ui.load_history();
+                    }
+                });
+                self.show_home();
             }
         }
+    }
+
+    fn show_history(&self, history: Vec<Rc<HeardTrack>>) {
+        self.home.heard.show(heard_lately(&history));
+        self.home.activity.show(history.clone());
+        *self.home.history.borrow_mut() = history;
         self.show_home();
+    }
+
+    /// Adds the playing song to the history, so that it needn't be loaded again.
+    pub(super) fn remember_heard(&self) {
+        let heard = {
+            let player = self.player.borrow();
+            let history = self.home.history.borrow();
+            let Some(track) = &player.track else { return };
+            let is_known = history.first().is_some_and(|h| h.track.uri == track.uri);
+            if player.status != PlaybackStatus::Playing || history.is_empty() || is_known {
+                return;
+            }
+            HeardTrack {
+                track: track.clone(),
+                played_at: Some(chrono::Utc::now().to_rfc3339()),
+                context_uri: self.shared.context.borrow().clone(),
+            }
+        };
+        let mut history = self.home.history.borrow().clone();
+        history.insert(0, Rc::new(heard));
+        history.truncate(HISTORY);
+        self.show_history(history);
     }
 
     /// Updates the "Carry on" card and the playlist tiles.
@@ -159,8 +205,7 @@ impl Ui {
         self.home.tiles.show(tiles(&history, &playlists));
         self.with_window(|window| {
             let home = window.global::<Home>();
-            home.set_loading(self.home.loading.get());
-            home.set_failed(self.home.failed.get());
+            home.set_loading(self.home.loading.get() && history.is_empty());
             home.set_can_carry_on(found.is_some());
             if let Some(found) = &found {
                 home.set_carry_title((&found.title).into());

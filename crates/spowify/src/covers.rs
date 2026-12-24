@@ -357,6 +357,17 @@ impl<K: Clone + Eq + Hash, V> ByteCache<K, V> {
         }
     }
 
+    /// Drops the values that `keep` refuses.
+    pub fn retain(&mut self, keep: impl Fn(&V) -> bool) {
+        self.entries.retain(|_, entry| {
+            let kept = keep(&entry.value);
+            if !kept {
+                self.used_bytes -= entry.bytes;
+            }
+            kept
+        });
+    }
+
     pub fn clear(&mut self) {
         self.entries.clear();
         self.used_bytes = 0;
@@ -397,6 +408,16 @@ mod tests {
         let too_wide = png(MAX_SOURCE_SIDE + 1, 1, [0, 0, 0]);
 
         assert!(decode(&too_wide, 96, Shape::Whole).is_none());
+    }
+
+    #[test]
+    fn reads_webp_pictures() {
+        let mut file = Cursor::new(Vec::new());
+        image::RgbImage::new(30, 30)
+            .write_to(&mut file, image::ImageFormat::WebP)
+            .expect("encodes");
+
+        assert!(decode(file.get_ref(), 30, Shape::Square).is_some());
     }
 
     #[test]

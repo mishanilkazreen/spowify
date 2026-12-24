@@ -154,7 +154,7 @@ fn other_devices_are_only_followed_while_the_window_shows() {
         ..AppError::new(ErrorKind::RateLimited, "Slow down.")
     };
     app.ui.event(Event::Playback(Err(busy)));
-    assert_eq!(app.window.global::<Notice>().get_error(), "");
+    assert_eq!(app.error(), "");
     assert_eq!(app.questions(85_000), 0);
     assert_eq!(app.questions(10_000), 1);
     app.playback_arrives(None);
@@ -187,5 +187,5 @@ fn a_device_without_volume_or_control_says_so() {
     app.sent();
     app.element("Pause").invoke_accessible_default_action();
     assert!(app.commands().is_empty());
-    assert!(!app.window.global::<Notice>().get_error().is_empty());
+    assert!(!app.error().is_empty());
 }

@@ -261,6 +261,11 @@ impl Shared {
         self.covers.store(key, picture);
     }
 
+    /// Lets the covers that failed be asked for again.
+    pub fn forget_failed_covers(&self) {
+        self.covers.loaded.borrow_mut().retain(|art| !art.failed);
+    }
+
     pub fn is_playing_from(&self, uri: &str) -> bool {
         self.context.borrow().as_deref() == Some(uri)
     }
@@ -367,4 +372,37 @@ pub fn artist_links(track: &Track) -> ModelRc<NameLink> {
 pub fn artists(track: &Track) -> SharedString {
     let names: Vec<&str> = track.artists.iter().map(|a| a.name.as_str()).collect();
     names.join(", ").into()
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::mock;
+
+    #[test]
+    fn a_failed_cover_is_asked_for_again_once_forgotten() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let loader = Loader::start(runtime.handle(), Arc::new(mock::Covers), |_, _| {});
+        let covers = CoverShelf {
+            loaded: RefCell::new(ByteCache::new(COVER_BYTES, COVER_ENTRIES)),
+            loader: loader.clone(),
+        };
+        let key = CoverKey {
+            url: "https://covers.invalid/1".into(),
+            side: 96,
+            shape: Shape::Square,
+        };
+
+        covers.store(key.clone(), None);
+        assert!(covers.get(key.clone(), &[]).failed);
+        assert_eq!(loader.waiting(), 0);
+
+        covers.loaded.borrow_mut().retain(|art| !art.failed);
+        assert!(covers.get(key, &[]).is_waiting());
+        assert_eq!(loader.waiting(), 1);
+    }
 }

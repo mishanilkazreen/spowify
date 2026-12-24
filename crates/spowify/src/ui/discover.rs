@@ -1,20 +1,21 @@
 //! Handles the parts of Home that load as they come near the view.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
+use std::time::Duration;
 
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use spowify_core::error::Result;
+use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
+use spowify_core::error::{ErrorKind, Result};
 use spowify_core::model::Track;
-use spowify_core::spotify::{Card, PlayRequest, TimeRange};
+use spowify_core::spotify::{Card, PlayRequest};
 
 use super::Ui;
 use super::shared::Shared;
 use crate::controller::{HomeFound, HomePart, Request};
 use crate::format::clock;
 use crate::models::Rows;
-use crate::{AppWindow, BecauseRow, CardRow, Home, PartState, SongRow, Span};
+use crate::{AppWindow, BecauseRow, CardRow, Home, PartState, SongRow};
 
 const TOP_SONGS: usize = 0;
 const TOP_ARTISTS: usize = 1;
@@ -29,6 +30,11 @@ const PARTS: usize = BECAUSE + BECAUSE_COUNT;
 /// How many top songs to show.
 const SONGS_SHOWN: usize = 10;
 
+/// How long a part is kept before it loads again.
+const KEPT: Duration = Duration::from_secs(60 * 60);
+/// How long to wait after a failed load if Spotify doesn't say.
+const RETRY: Duration = Duration::from_secs(5 * 60);
+
 type Cards = Rc<Rows<Card, CardRow>>;
 
 pub struct DiscoverState {
@@ -37,10 +43,10 @@ pub struct DiscoverState {
     waiting: RefCell<VecDeque<usize>>,
     loading: RefCell<Option<(usize, HomePart)>>,
     failed: RefCell<Vec<usize>>,
-    span: Cell<TimeRange>,
-    /// The time that the songs on show are from.
-    shown_span: Cell<TimeRange>,
-    songs_by_span: RefCell<HashMap<TimeRange, Vec<Rc<Track>>>>,
+    /// Runs while a part's last answer is new enough to keep.
+    fresh: [Timer; PARTS],
+    /// Runs while Spotify is limiting requests.
+    paused: Timer,
     pub songs: Rc<Rows<Track, SongRow>>,
     artists: Cards,
     releases: Cards,
@@ -70,9 +76,8 @@ impl DiscoverState {
             waiting: RefCell::default(),
             loading: RefCell::default(),
             failed: RefCell::default(),
-            span: Cell::new(TimeRange::Month),
-            shown_span: Cell::new(TimeRange::Month),
-            songs_by_span: RefCell::default(),
+            fresh: std::array::from_fn(|_| Timer::default()),
+            paused: Timer::default(),
             songs: Rc::new(Rows::new(move |track: &Track| {
                 songs.song_row(track, clock(track.duration_ms))
             })),
@@ -89,9 +94,8 @@ impl DiscoverState {
         self.waiting.take();
         self.loading.take();
         self.failed.take();
-        self.songs_by_span.take();
-        self.span.set(TimeRange::Month);
-        self.shown_span.set(TimeRange::Month);
+        self.fresh.iter().for_each(Timer::stop);
+        self.paused.stop();
         self.songs.show(Vec::new());
         for cards in self.all_cards() {
             cards.show(Vec::new());
@@ -132,6 +136,37 @@ impl DiscoverState {
         .chain(&self.playlists_with)
     }
 
+    /// Adds or removes an artist among those the user follows.
+    pub fn set_followed(&self, uri: &str, card: Option<Rc<Card>>) {
+        if self.parts.row_data(FOLLOWED) == Some(PartState::Waiting) {
+            return;
+        }
+        let mut cards = self.followed.items().clone();
+        cards.retain(|other| other.uri != uri);
+        if let Some(card) = card {
+            cards.insert(0, card);
+        }
+        let shown = if cards.is_empty() {
+            PartState::Gone
+        } else {
+            PartState::Ready
+        };
+        self.followed.show(cards);
+        self.set_part(FOLLOWED, shown);
+    }
+
+    /// Removes a playlist that left the library.
+    pub fn drop_playlist(&self, id: &str) {
+        for cards in &self.playlists_with {
+            let mut kept = cards.items().clone();
+            let before = kept.len();
+            kept.retain(|card| card.id != id);
+            if kept.len() < before {
+                cards.show(kept);
+            }
+        }
+    }
+
     fn set_part(&self, part: usize, state: PartState) {
         if self.parts.row_data(part) != Some(state) {
             self.parts.set_row_data(part, state);
@@ -141,7 +176,7 @@ impl DiscoverState {
     /// Returns what to load for a part, or `None` if there is nothing.
     fn request_for(&self, part: usize) -> Option<HomePart> {
         Some(match part {
-            TOP_SONGS => HomePart::TopSongs(self.span.get()),
+            TOP_SONGS => HomePart::TopSongs,
             TOP_ARTISTS => HomePart::TopArtists,
             RELEASES => HomePart::Releases,
             NEW_ALBUMS => HomePart::NewAlbums,
@@ -179,7 +214,6 @@ impl Ui {
                 ui.need_part(part);
             }
         }));
-        home.on_pick_span(self.on_value(|ui, span: Span| ui.pick_span(range(span))));
         home.on_play_top(self.on_index(|ui, index| {
             let songs = ui.discover.songs.items();
             let uris = songs.iter().map(|track| track.uri.clone()).collect();
@@ -236,6 +270,9 @@ impl Ui {
 
     fn load_next_part(&self) {
         let state = &self.discover;
+        if state.paused.running() {
+            return;
+        }
         while state.loading.borrow().is_none() {
             let Some(part) = state.waiting.borrow_mut().pop_front() else {
                 return;
@@ -259,23 +296,27 @@ impl Ui {
         let Some((part, _)) = expected else { return };
         match found {
             Ok(found) => {
-                let has_items = self.show_part(part, request, found);
+                let has_items = self.show_part(part, found);
                 let shown = if has_items {
                     PartState::Ready
                 } else {
                     PartState::Gone
                 };
                 state.set_part(part, shown);
+                state.fresh[part].start(TimerMode::SingleShot, KEPT, || {});
             }
             Err(error) => {
                 tracing::debug!(%error, part, "a part of Home didn't load");
-                if state.parts.row_data(part) == Some(PartState::Ready) {
-                    // Only the top songs load again while they show.
-                    self.show_error(&error.message);
-                    if *request == HomePart::TopSongs(state.span.get()) {
-                        self.pick_span(state.shown_span.get());
-                    }
-                } else {
+                let wait = error.retry_after_secs.map_or(RETRY, Duration::from_secs);
+                if matches!(
+                    error.kind,
+                    ErrorKind::RateLimited | ErrorKind::QuotaExceeded
+                ) {
+                    self.pause_parts(wait);
+                }
+                state.fresh[part].start(TimerMode::SingleShot, wait, || {});
+                // A part that shows keeps what it has.
+                if state.parts.row_data(part) != Some(PartState::Ready) {
                     state.failed.borrow_mut().push(part);
                     state.set_part(part, PartState::Gone);
                 }
@@ -285,7 +326,7 @@ impl Ui {
     }
 
     /// Fills a part. Returns false if there is nothing to show.
-    fn show_part(&self, part: usize, request: &HomePart, found: HomeFound) -> bool {
+    fn show_part(&self, part: usize, found: HomeFound) -> bool {
         let state = &self.discover;
         let shared = |cards: Vec<Card>| cards.into_iter().map(Rc::new).collect::<Vec<_>>();
         match found {
@@ -295,9 +336,10 @@ impl Ui {
                     NEW_ALBUMS => &state.new_albums,
                     _ => &state.followed,
                 };
-                rows.show(shared(cards));
                 if part == TOP_ARTISTS {
-                    self.show_because();
+                    self.show_top_artists(shared(cards));
+                } else {
+                    rows.show(shared(cards));
                 }
                 !rows.items().is_empty()
             }
@@ -315,58 +357,60 @@ impl Ui {
             }
             HomeFound::Songs(songs) => {
                 self.check_saved(songs.iter().map(|track| track.uri.as_str()));
-                let songs = songs.into_iter().take(SONGS_SHOWN).map(Rc::new).collect();
-                if let HomePart::TopSongs(range) = request {
-                    state.songs_by_span.borrow_mut().insert(*range, songs);
+                let songs = songs.into_iter().take(SONGS_SHOWN).map(Rc::new);
+                state.songs.show(songs.collect());
+                !state.songs.items().is_empty()
+            }
+        }
+    }
+
+    /// Shows the artists, and empties the rows about artists who left their place.
+    fn show_top_artists(&self, artists: Vec<Rc<Card>>) {
+        let state = &self.discover;
+        for index in 0..BECAUSE_COUNT {
+            let before = state.artists.items().get(index).map(|a| a.uri.clone());
+            let now = artists.get(index).map(|a| a.uri.clone());
+            if before.is_some() && before != now {
+                state.albums_by[index].show(Vec::new());
+                state.playlists_with[index].show(Vec::new());
+                state.fresh[BECAUSE + index].stop();
+                state.set_part(BECAUSE + index, PartState::Waiting);
+            }
+        }
+        state.artists.show(artists);
+        self.show_because();
+    }
+
+    fn pause_parts(&self, wait: Duration) {
+        let ui = self.myself.clone();
+        self.discover
+            .paused
+            .start(TimerMode::SingleShot, wait, move || {
+                if let Some(ui) = ui.upgrade() {
+                    ui.discover.paused.stop();
+                    ui.load_next_part();
                 }
-                self.show_span();
-                let by_span = state.songs_by_span.borrow();
-                by_span.values().any(|songs| !songs.is_empty())
-            }
-        }
+            });
     }
 
-    fn pick_span(&self, span: TimeRange) {
+    /// Loads old parts again, and lets failed ones have another go.
+    pub(super) fn refresh_parts(&self) {
         let state = &self.discover;
-        state.span.set(span);
-        self.with_window(|window| window.global::<Home>().set_span(chip(span)));
-        self.show_span();
+        if !self.is_signed_in() {
+            return;
+        }
+        for part in 0..PARTS {
+            if state.fresh[part].running() {
+                continue;
+            }
+            let failed = state.failed.borrow().contains(&part);
+            if failed {
+                state.failed.borrow_mut().retain(|other| *other != part);
+                state.set_part(part, PartState::Waiting);
+            } else if state.parts.row_data(part) != Some(PartState::Waiting) {
+                self.queue_part(part);
+            }
+        }
         self.load_next_part();
-    }
-
-    /// Shows the top songs of the chosen time, or queues them if they haven't loaded.
-    fn show_span(&self) {
-        let state = &self.discover;
-        let span = state.span.get();
-        match state.songs_by_span.borrow().get(&span) {
-            Some(songs) => {
-                state.shown_span.set(span);
-                state.songs.show(songs.clone());
-            }
-            None => self.queue_part(TOP_SONGS),
-        }
-    }
-
-    /// Lets the parts that failed load again.
-    pub(super) fn retry_parts(&self) {
-        for part in self.discover.failed.take() {
-            self.discover.set_part(part, PartState::Waiting);
-        }
-    }
-}
-
-fn range(span: Span) -> TimeRange {
-    match span {
-        Span::Month => TimeRange::Month,
-        Span::HalfYear => TimeRange::HalfYear,
-        Span::Year => TimeRange::Year,
-    }
-}
-
-fn chip(range: TimeRange) -> Span {
-    match range {
-        TimeRange::Month => Span::Month,
-        TimeRange::HalfYear => Span::HalfYear,
-        TimeRange::Year => Span::Year,
     }
 }

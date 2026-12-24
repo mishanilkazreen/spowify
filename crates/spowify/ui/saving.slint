@@ -21,6 +21,7 @@ component SavePopup inherits MenuFrame {
     VerticalLayout {
         padding: Theme.gap-small;
         words := Field {
+            in-popup: true;
             height: Theme.pill-height;
             icon: Icons.search;
             placeholder: "Find a playlist";

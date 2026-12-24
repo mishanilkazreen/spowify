@@ -87,7 +87,9 @@ fn run_live(runtime: &Runtime) -> Result<(), Box<dyn Error>> {
     let app = match runtime.block_on(App::start(&paths)) {
         Ok(app) => app,
         Err(error) => {
-            window.global::<Notice>().set_error((&error.message).into());
+            let toast = window.global::<Toast>();
+            toast.set_is_error(true);
+            toast.set_text((&error.message).into());
             window.run()?;
             return Err(error.into());
         }
@@ -198,7 +200,7 @@ fn wire<B: Backend, F: Fetch>(
         async move {
             // Setup updates only log errors, so ask once to show them.
             if let Err(error) = backend.setup_status().await {
-                let _ = events.send(Event::Failed(error.message));
+                let _ = events.send(Event::Failed(error));
             }
         }
     });

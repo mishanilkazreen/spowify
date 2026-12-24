@@ -15,14 +15,12 @@ component Entries inherits MenuFrame {
         if (action == MenuAction.unpin) { return Icons.unpin; }
         if (action == MenuAction.move-up) { return Icons.move-up; }
         if (action == MenuAction.move-down) { return Icons.move-down; }
-        if (action == MenuAction.make-public) { return Icons.public; }
         if (action == MenuAction.make-private) { return Icons.private; }
         if (action == MenuAction.let-others-add || action == MenuAction.stop-others-adding) { return Icons.people; }
         if (action == MenuAction.picture) { return Icons.picture; }
         if (action == MenuAction.details) { return Icons.edit; }
         if (action == MenuAction.copy-link) { return Icons.link; }
         if (action == MenuAction.remove-playlist) { return Icons.trash; }
-        if (action == MenuAction.find-playing) { return Icons.locate; }
         if (action == MenuAction.reload) { return Icons.reload; }
         if (action == MenuAction.like) { return Icons.add; }
         if (action == MenuAction.add-to-playlist) { return Icons.list-add; }
@@ -37,15 +35,26 @@ component Entries inherits MenuFrame {
         Menu.pick(index);
     }
     keys := KeyList {
-        height: Menu.entries.length * Theme.menu-row-height;
+        height: Menu.entries.length * Theme.menu-row-height + Menu.lines * Theme.menu-line;
         label: "Menu";
         row-height: Theme.menu-row-height;
         count: Menu.entries.length;
         selected <=> root.selected;
         activate(index) => { root.pick(index); }
         view-height: self.height;
+        for entry[i] in Menu.entries: Rectangle {
+            y: i * Theme.menu-row-height + entry.lines * Theme.menu-line;
+            height: 0px;
+            if entry.separated: Rectangle {
+                x: 10px;
+                y: -(Theme.menu-line + 1px) / 2;
+                width: parent.width - 20px;
+                height: 1px;
+                background: Theme.border;
+            }
+        }
         for entry[i] in Menu.entries: ListRow {
-            y: i * Theme.menu-row-height;
+            y: i * Theme.menu-row-height + entry.lines * Theme.menu-line;
             height: Theme.menu-row-height;
             index: i;
             label: entry.text;
@@ -71,7 +80,7 @@ component Entries inherits MenuFrame {
 export component MenuHost inherits Rectangle {
     property <int> opened: Menu.opened;
     changed opened => { popup.show(); }
-    property <length> tall: Menu.entries.length * Theme.menu-row-height + 2 * Theme.gap;
+    property <length> tall: Menu.entries.length * Theme.menu-row-height + Menu.lines * Theme.menu-line + 2 * Theme.gap;
     property <bool> menu-open: popup.is-open;
     changed menu-open => { Held.menu = menu-open; }
     popup := PopupWindow {
@@ -87,7 +96,11 @@ export component MenuHost inherits Rectangle {
 export component ToastCard inherits Rectangle {
     in property <length> room;
     width: min(message.preferred-width, room);
-    height: 48px;
+    height: 36px;
+    property <float> shown: 0;
+    animate shown { duration: Theme.motion; easing: ease-out; }
+    init => { shown = 1; }
+    opacity: shown;
     background: Theme.raised;
     border-width: 1px;
     border-color: Theme.border;
@@ -103,8 +116,9 @@ export component ToastCard inherits Rectangle {
         padding-right: Theme.gap;
         spacing: Theme.gap;
         cross-axis-alignment: center;
+        if Toast.is-error: Icon { source: Icons.alert; size: Theme.icon-small; tone: Theme.danger; }
         Label { text: Toast.text; horizontal-stretch: 1; accessible-role: none; }
-        if Toast.action != "": Button { text: Toast.action; clicked => { Toast.act(); } }
+        if Toast.action != "": Button { text: Toast.action; height: Theme.chip-height; clicked => { Toast.act(); } }
         IconButton { icon: Icons.close; size: Theme.icon-small; label: "Dismiss message"; clicked => { Toast.dismiss(); } }
     }
 }

@@ -3,9 +3,10 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
-use slint::{ComponentHandle, ModelRc, SharedString};
-use spowify_core::error::Result;
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode};
+use spowify_core::error::{ErrorKind, Result};
 use spowify_core::spotify::Card;
 
 use super::Ui;
@@ -18,6 +19,11 @@ use crate::filters::matches;
 use crate::links;
 use crate::models::Rows;
 use crate::{AppWindow, DialogKind, PlaceRow, Saving};
+
+/// How long to collect items, so that one request checks them all.
+const BATCH: Duration = Duration::from_millis(100);
+/// How long to wait after a limit if Spotify doesn't say.
+const REST: Duration = Duration::from_secs(60);
 
 /// Liked songs or a playlist in the save popup.
 #[derive(PartialEq)]
@@ -36,6 +42,9 @@ pub struct SavingState {
     changes: RefCell<HashMap<String, bool>>,
     /// Playlist ids and song URIs with a change in progress.
     busy: RefCell<HashSet<(String, String)>>,
+    /// URIs that wait to be checked.
+    unchecked: RefCell<Vec<String>>,
+    check: Timer,
     pub rows: Rc<Rows<Spot, PlaceRow>>,
 }
 
@@ -47,6 +56,8 @@ impl SavingState {
             text: RefCell::default(),
             changes: RefCell::default(),
             busy: RefCell::default(),
+            unchecked: RefCell::default(),
+            check: Timer::default(),
             rows: Rc::new(Rows::new(move |spot: &Spot| PlaceRow {
                 name: (&spot.card.name).into(),
                 cover: shared.card_art(&spot.card, |sizes| sizes.row).image,
@@ -61,6 +72,8 @@ impl SavingState {
         self.uri.take();
         self.changes.take();
         self.busy.take();
+        self.unchecked.take();
+        self.check.stop();
         self.rows.show(Vec::new());
     }
 }
@@ -98,14 +111,29 @@ impl Ui {
     }
 
     /// Checks what is saved, once for each item.
-    pub(super) fn check_saved<'a>(&self, uris: impl Iterator<Item = &'a str>) {
+    pub(crate) fn check_saved<'a>(&self, uris: impl Iterator<Item = &'a str>) {
         if !self.is_signed_in() {
             return;
         }
         let unknown = self.shared.saved.borrow_mut().take_unknown(uris);
         if !unknown.is_empty() {
-            self.send(Request::CheckSaved(unknown));
+            self.saving.unchecked.borrow_mut().extend(unknown);
+            if !self.saving.check.running() {
+                self.check_after(BATCH);
+            }
         }
+    }
+
+    fn check_after(&self, wait: Duration) {
+        let ui = self.myself.clone();
+        self.saving
+            .check
+            .start(TimerMode::SingleShot, wait, move || {
+                if let Some(ui) = ui.upgrade() {
+                    ui.saving.check.stop();
+                    ui.send(Request::CheckSaved(ui.saving.unchecked.take()));
+                }
+            });
     }
 
     pub(super) fn saved_checked(&self, uris: Vec<String>, saved: Result<Vec<bool>>) {
@@ -121,10 +149,14 @@ impl Ui {
                 self.refresh_songs(|uri| changed.contains(uri));
                 self.show_saved_pages();
             }
-            Err(error) => {
-                self.shared.saved.borrow_mut().forget_unanswered(&uris);
-                self.show_error(&error.message);
+            // The URIs stay marked, so that they aren't asked about again during the limit.
+            Err(error) if error.kind == ErrorKind::RateLimited => {
+                self.saving.unchecked.borrow_mut().extend(uris);
+                let wait = error.retry_after_secs.map_or(REST, Duration::from_secs);
+                self.check_after(wait);
             }
+            Err(error) if error.kind == ErrorKind::QuotaExceeded => {}
+            Err(_) => self.shared.saved.borrow_mut().forget_unanswered(&uris),
         }
     }
 
@@ -296,7 +328,7 @@ impl Ui {
                     });
                 }
             }
-            Err(error) => self.show_error(&error.message),
+            Err(error) => self.report(&error),
         }
         self.show_save_menu();
         self.refresh_found_songs();

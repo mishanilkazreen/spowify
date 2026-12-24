@@ -3,6 +3,7 @@
 mod artist;
 mod devices;
 mod home;
+mod measure;
 mod playlists;
 mod search;
 mod tips;
@@ -26,6 +27,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 use crate::backend::Command;
 use crate::controller::{Event, Placed, Request, Shelf};
 use crate::covers::{CoverKey, Loader, Shape};
+use crate::frame::WindowInput;
 use crate::mock::{self, album, album_detail, artist, artist_detail, playlist, track_row};
 use crate::ui::Ui;
 use crate::{
@@ -143,6 +145,15 @@ impl Harness {
     /// Opens a playlist, album or artist.
     fn open(&self, uri: &str) {
         self.window.global::<Nav>().invoke_open_item(uri.into());
+    }
+
+    /// Returns the error on show, if one is.
+    fn error(&self) -> String {
+        let toast = self.window.global::<Toast>();
+        if !toast.get_is_error() {
+            return String::new();
+        }
+        toast.get_text().into()
     }
 
     fn page(&self) -> crate::Page {
@@ -311,9 +322,16 @@ impl Harness {
     }
 
     fn click(&self, element: &ElementHandle) {
-        let position = centre(element);
-        let button = PointerEventButton::Left;
+        self.click_at(centre(element));
+    }
+
+    /// Clicks as the window would, which reports the press before Slint sees it.
+    fn click_at(&self, position: LogicalPosition) {
         let window = self.window.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        self.settle();
+        self.ui.window_input(WindowInput::Pressed(position));
+        let button = PointerEventButton::Left;
         window.dispatch_event(WindowEvent::PointerPressed { position, button });
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
     }
@@ -449,6 +467,7 @@ fn a_new_song_is_marked_and_checked_for_being_saved() {
     };
     app.ui.player(other.clone());
     app.ui.player(other);
+    app.wait(200);
     let uri = track_row(200).track.uri;
     assert!(matches!(&app.sent()[..], [Request::CheckSaved(asked)] if *asked == [uri.clone()]));
 
@@ -771,10 +790,7 @@ fn a_failed_page_is_shown_and_can_be_retried() {
         page: Err(AppError::new(ErrorKind::Network, "Couldn't reach Spotify.")),
     });
 
-    assert_eq!(
-        app.window.global::<Notice>().get_error(),
-        "Couldn't reach Spotify."
-    );
+    assert_eq!(app.error(), "Couldn't reach Spotify.");
     assert_eq!(app.window.global::<Notice>().get_unread(), 1);
     app.element("Try loading songs again")
         .invoke_accessible_default_action();
@@ -886,6 +902,90 @@ fn the_keyboard_opens_a_suggestion() {
 }
 
 #[test]
+fn a_message_leaves_after_three_seconds_and_repeats_are_listed_once() {
+    let app = harness();
+    let notices = app.window.global::<Notice>().get_messages();
+    let listed = notices.row_count();
+    app.ui.show_error("No network.");
+    app.ui.show_error("No network.");
+    let notices = app.window.global::<Notice>().get_messages();
+    assert_eq!(notices.row_count(), listed + 1);
+
+    let toast = app.window.global::<Toast>();
+    app.wait(2_900);
+    assert_eq!(toast.get_text(), "No network.");
+    app.wait(200);
+    assert_eq!(toast.get_text(), "");
+}
+
+#[test]
+fn a_rate_limit_is_mentioned_once() {
+    let app = harness();
+    app.load_library();
+    let limited = || {
+        let mut error = AppError::new(ErrorKind::RateLimited, "Spotify asks us to wait.");
+        error.retry_after_secs = Some(30);
+        Event::Failed(error)
+    };
+    app.ui.event(limited());
+    assert_eq!(app.error(), "Spotify asks us to wait.");
+    app.wait(4_000);
+
+    app.ui.event(limited());
+    assert_eq!(app.error(), "");
+    app.wait(30_000);
+    app.ui.event(limited());
+    assert_eq!(app.error(), "Spotify asks us to wait.");
+}
+
+#[test]
+fn saved_checks_are_sent_together_and_again_after_a_limit() {
+    let app = harness();
+    app.load_library();
+    app.wait(200);
+    app.sent();
+    app.ui.check_saved(["spotify:track:a"].into_iter());
+    app.ui
+        .check_saved(["spotify:track:b", "spotify:track:a"].into_iter());
+    app.wait(200);
+    let sent = app.sent();
+    let [Request::CheckSaved(uris)] = &sent[..] else {
+        panic!("one check, not {}", sent.len());
+    };
+    assert_eq!(uris.len(), 2);
+
+    let mut limited = AppError::new(ErrorKind::RateLimited, "Wait.");
+    limited.retry_after_secs = Some(20);
+    app.ui.event(Event::CheckedSaved {
+        uris: uris.clone(),
+        saved: Err(limited),
+    });
+    app.wait(19_000);
+    assert!(app.sent().is_empty());
+    assert_eq!(app.error(), "", "nobody asked for the check");
+    app.wait(1_200);
+    assert!(matches!(&app.sent()[..], [Request::CheckSaved(again)] if again.len() == 2));
+}
+
+#[test]
+fn the_player_saying_it_is_idle_again_and_again_asks_for_nothing() {
+    let app = harness();
+    app.load_library();
+    app.ui.player(PlayerState::default());
+    app.wait(2_000);
+    app.all_sent();
+
+    for _ in 0..30 {
+        app.ui.player(PlayerState::default());
+        app.wait(2_000);
+    }
+
+    let asked = app.all_sent();
+    let playback = asked.iter().filter(|r| matches!(r, Request::Playback));
+    assert!(playback.count() <= 2);
+}
+
+#[test]
 fn clicking_outside_closes_the_suggestions() {
     let app = harness();
     app.load_library();
@@ -897,19 +997,64 @@ fn clicking_outside_closes_the_suggestions() {
     app.wait(300);
     assert_eq!(list.absolute_position().y, 56.0, "right below the field");
 
-    let position = LogicalPosition::new(300.0, 700.0);
-    let button = PointerEventButton::Left;
-    let window = app.window.window();
-    window.dispatch_event(WindowEvent::PointerPressed { position, button });
-    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    app.click_at(LogicalPosition::new(300.0, 700.0));
     app.settle();
     assert!(!app.shows_suggestions());
-    assert_eq!(app.page(), crate::Page::Home);
+    assert!(!app.window.global::<Search>().get_typing());
 
+    app.click(&app.element("Search Spotify"));
     app.type_text("c");
     app.settle();
-    app.click(&app.element("Kitchen Sunday, Playlist \u{b7} Robin"));
+    app.settle();
+    let suggestion = app.element("Kitchen Sunday, Playlist \u{b7} Robin");
+    let position = centre(&suggestion);
+    app.window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    app.settle();
+    assert!(app.window.get_over_suggestions());
+    app.click(&suggestion);
     assert_eq!(app.page(), crate::Page::Songs);
+}
+
+#[test]
+fn a_press_elsewhere_or_escape_leaves_the_search_field() {
+    let app = harness();
+    app.load_library();
+    let search = app.window.global::<Search>();
+    let type_in_search = |text: &str| {
+        app.click(&app.element("Search Spotify"));
+        app.type_text(text);
+        app.settle();
+        assert!(search.get_typing());
+    };
+
+    type_in_search("kit");
+    app.click(&app.element("Settings"));
+    app.settle();
+    assert!(!search.get_typing());
+    assert!(!app.shows_suggestions());
+    assert_eq!(search.get_text(), "kit");
+    assert_eq!(app.page(), crate::Page::Settings, "the button still clicks");
+
+    // With suggestions on show, Esc keeps the text.
+    type_in_search("c");
+    assert!(app.shows_suggestions());
+    app.press(Key::Escape);
+    app.settle();
+    assert!(!search.get_typing());
+    assert!(!app.shows_suggestions());
+    assert_eq!(search.get_text(), "kitc");
+
+    app.press(Key::Backspace);
+    assert_eq!(search.get_text(), "kitc", "the field has no keyboard");
+
+    app.click(&app.element("Search Spotify"));
+    search.set_suggesting(false);
+    app.press(Key::Escape);
+    app.settle();
+    assert!(!search.get_typing());
+    assert_eq!(search.get_text(), "");
 }
 
 #[test]
@@ -946,7 +1091,7 @@ fn a_rate_limited_search_pauses_only_the_suggestions() {
     });
 
     assert_eq!(app.suggested(), [playlist(0).name]);
-    assert_eq!(app.window.global::<Notice>().get_error(), "");
+    assert_eq!(app.error(), "");
     app.type_text("c");
     assert!(app.searched().is_empty());
 }
@@ -1009,10 +1154,12 @@ fn an_album_can_be_played_and_saved() {
     let app = harness();
     app.load_library();
     app.open(&album(2).uri);
+    app.wait(200);
     let sent = app.sent();
     let uri = album(2).uri;
-    assert!(matches!(&sent[0], Request::CheckSaved(uris) if *uris == [uri.clone()]));
-    let Request::Album { id, epoch } = &sent[1] else {
+    let checked = |r: &Request| matches!(r, Request::CheckSaved(uris) if *uris == [uri.clone()]);
+    assert!(sent.iter().any(checked));
+    let Request::Album { id, epoch } = &sent[0] else {
         panic!("the album was asked for");
     };
     assert_eq!(*id, album(2).id);
@@ -1363,7 +1510,7 @@ fn a_reopened_playlist_shows_its_songs_at_once() {
         detail: Err(AppError::new(ErrorKind::Network, "Offline.")),
     });
     assert_eq!(app.titles().len(), 13);
-    assert_eq!(app.window.global::<Notice>().get_error(), "");
+    assert_eq!(app.error(), "");
 }
 
 #[test]
@@ -1825,24 +1972,18 @@ fn the_close_button_leaves_room_to_resize_the_window() {
 }
 
 #[test]
-fn now_playing_shows_the_artists_and_their_other_albums() {
+fn now_playing_shows_the_artists_without_loading_albums() {
     let app = harness();
     app.sign_in();
     app.sent();
     let mut state = playing(PlaybackStatus::Paused);
     let track = state.track.as_mut().expect("a song");
-    let detail = artist_detail(1);
     let lead = NamedRef {
         id: Some("r1".into()),
         uri: Some(artist(1).uri),
         name: artist(1).name,
     };
     track.artists = vec![lead.clone(), track.artists[0].clone()];
-    track.album = Some(NamedRef {
-        id: None,
-        uri: Some(detail.albums.items[0].uri.clone()),
-        name: detail.albums.items[0].name.clone(),
-    });
     let cards = app.window.global::<crate::NowCards>();
     let nav = app.window.global::<Nav>();
     let asked = || {
@@ -1864,43 +2005,16 @@ fn now_playing_shows_the_artists_and_their_other_albums() {
     assert_eq!(asked(), 1);
     assert_eq!(cards.get_people().row_count(), 2);
 
-    let second = detail.albums.items[1].uri.clone();
     app.ui.event(Event::NowArtist {
         id: "r1".into(),
-        detail: Ok(Box::new(detail)),
+        card: Ok(Box::new(artist(1))),
     });
-    let stats = || -> Vec<String> {
-        let stats = cards.get_stats();
-        let text = |stat: crate::Stat| format!("{}: {}", stat.label, stat.value);
-        stats.iter().map(text).collect()
-    };
-    assert!(stats().is_empty(), "no numbers yet");
-    let sent = app.sent();
-    let asks = |test: fn(&Request) -> bool| sent.iter().any(test);
-    assert!(asks(
-        |r| matches!(r, Request::ArtistFacts(id) if id == "r1")
-    ));
-    assert!(asks(|r| matches!(r, Request::TopArtists)));
-
-    app.ui.event(Event::ArtistFacts {
-        id: "r1".into(),
-        facts: Ok(mock::artist_facts(1)),
-    });
-    app.ui
-        .event(Event::TopArtists(Ok(vec![artist(3), artist(1)])));
-    assert_eq!(
-        stats(),
-        [
-            "Albums: 4",
-            "Singles and EPs: 2",
-            "Active since: 2017",
-            "Latest release: Field Notes 2",
-            "Your top artists: #2",
-        ]
-    );
-    let more = cards.get_more();
-    assert_eq!(more.row_count(), 4);
-    assert_eq!(more.row_data(0).expect("an album").uri, second.as_str());
+    assert!(cards.get_has_picture());
+    assert_eq!(cards.get_liked_songs(), "", "not counted yet");
+    assert!(!app.sent().iter().any(|request| matches!(
+        request,
+        Request::Artist { .. } | Request::ArtistFacts(_) | Request::TopArtists
+    )));
 
     app.ui.event(Event::Saved {
         uri: artist(1).uri,
@@ -2451,12 +2565,11 @@ fn liked_songs_are_counted_slowly_and_shown_when_complete() {
     let lead = artist(0);
     app.ui.event(Event::NowArtist {
         id: lead.id.clone(),
-        detail: Ok(Box::new(artist_detail(0))),
+        card: Ok(Box::new(artist(0))),
     });
     let liked = || {
-        let stats = app.window.global::<crate::NowCards>().get_stats();
-        let mut found = stats.iter().filter(|stat| stat.label == "Liked Songs");
-        found.next().map(|stat| stat.value.to_string())
+        let count = app.window.global::<crate::NowCards>().get_liked_songs();
+        (!count.is_empty()).then(|| count.to_string())
     };
     let asked = |wait| {
         app.wait(wait);
@@ -2472,12 +2585,12 @@ fn liked_songs_are_counted_slowly_and_shown_when_complete() {
         })
     };
 
-    assert_eq!(asked(15_000), None, "the pages load first");
-    let (offset, epoch) = asked(6_000).expect("a page");
+    assert_eq!(asked(9_000), None, "the page loads first");
+    let (offset, epoch) = asked(2_000).expect("a page");
     assert_eq!(offset, 0);
     let arrives = |epoch, page| app.ui.event(Event::LikedPage { epoch, page });
     arrives(epoch, page(0..4, 8, Some(4)));
-    assert_eq!(asked(2_000), Some((4, epoch)));
+    assert_eq!(asked(4_000), Some((4, epoch)));
     assert_eq!(liked(), None);
 
     // A limit stops the count for as long as Spotify says.
@@ -2489,7 +2602,7 @@ fn liked_songs_are_counted_slowly_and_shown_when_complete() {
 
     // The list changed elsewhere, so it starts again.
     arrives(epoch, page(4..8, 9, None));
-    let (offset, epoch) = asked(2_000).expect("a page");
+    let (offset, epoch) = asked(4_000).expect("a page");
     assert_eq!(offset, 0);
     arrives(epoch, page(0..8, 8, None));
     assert_eq!(liked().as_deref(), Some("8"));
@@ -2548,7 +2661,7 @@ fn the_playing_mark_only_moves_while_the_window_is_used() {
     frame.set_active(true);
     app.wait(500);
     let before = heights();
-    assert_eq!(before.len(), 4);
+    assert_eq!(before.len(), 8, "in the library and on the tile");
     app.wait(300);
     assert_ne!(heights(), before);
 

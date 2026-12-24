@@ -138,6 +138,7 @@ impl Ui {
         self.player.replace(state);
         self.song_changed(uri);
         self.context_changed(context);
+        self.remember_heard();
         self.show_playback();
         self.show_page_playing();
         self.show_artist_playing();
@@ -182,6 +183,7 @@ impl Ui {
         });
         self.check_saved(uri.as_deref().into_iter());
         self.show_now();
+        self.refresh_home();
     }
 
     fn context_changed(&self, context: Option<String>) {
@@ -197,8 +199,8 @@ impl Ui {
         self.library.refresh(|card| affected(&card.uri));
         self.home.tiles.refresh(|card| affected(&card.uri));
         self.search.refresh_cards(|card| affected(&card.uri));
+        self.discover.refresh_cards(|card| affected(&card.uri));
         self.artist.refresh_cards(|card| affected(&card.uri));
-        self.now.more.refresh(|card| affected(&card.uri));
         self.show_home();
     }
 

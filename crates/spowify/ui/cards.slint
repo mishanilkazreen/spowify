@@ -3,6 +3,7 @@ import { ListView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CardPlay, Cover, Detail, IconButton, Label, Press, TextButton } from "controls.slint";
+import { PlayingMark } from "playing.slint";
 import { CardRow, ColumnWidths, CoverSizes, Nav, Page, Playlists } from "state.slint";
 
 export component ItemCard inherits Press {
@@ -26,7 +27,12 @@ export component ItemCard inherits Press {
             VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: 1px;
-                Label { text: card.name; font-weight: Theme.strong; color: card.playing ? Theme.accent-text : Theme.text; }
+                HorizontalLayout {
+                    spacing: Theme.gap-small;
+                    cross-axis-alignment: center;
+                    Label { text: card.name; horizontal-stretch: 1; font-weight: Theme.strong; color: card.playing ? Theme.accent-text : Theme.text; }
+                    if card.playing: PlayingMark { }
+                }
                 Detail { text: card.detail; }
             }
             if root.shows-play: Rectangle { width: Theme.play-small; }

@@ -6,7 +6,7 @@ import { Copier, MenuHost, ToastCard } from "context.slint";
 import { DragLayer } from "drag.slint";
 import { SaveHost } from "saving.slint";
 import { LyricsView } from "lyrics.slint";
-import { Burrow, ColumnWidths, Devices, Drag, Frame, Held, Library, Lyrics, Nav, Notice, Origin, Page, Search, Side, Toast } from "state.slint";
+import { Burrow, ColumnWidths, Devices, Drag, Frame, Held, Library, Lyrics, Nav, Origin, Page, Search, Side, Toast } from "state.slint";
 import { Suggestions } from "suggestions.slint";
 import { TopBar } from "topbar.slint";
 import { LibraryColumn } from "library.slint";
@@ -15,25 +15,6 @@ import { SidePanel } from "side.slint";
 import { Player } from "player.slint";
 import { GlideClock } from "names.slint";
 import { DialogHost } from "dialogs.slint";
-
-component ErrorBar inherits Rectangle {
-    background: Theme.raised;
-    HorizontalLayout {
-        padding: Theme.gap;
-        padding-left: Theme.gap-large;
-        spacing: Theme.gap;
-        cross-axis-alignment: center;
-        Text {
-            text: Notice.error;
-            color: Theme.danger;
-            font-size: Theme.text-size;
-            wrap: word-wrap;
-            horizontal-stretch: 1;
-            accessible-label: "Error: " + Notice.error;
-        }
-        IconButton { icon: Icons.close; label: "Dismiss error"; clicked => { Notice.error = ""; } }
-    }
-}
 
 // The column that opens the side panel.
 component PanelEdge inherits Press {
@@ -234,6 +215,8 @@ component Columns inherits Rectangle {
 }
 
 export component Shell inherits FocusScope {
+    out property <bool> over-suggestions: Search.showing-suggestions && suggestions.hovered;
+    public function leave-field() { columns.focus-content(); }
     focus-on-click: false;
     focus-on-tab-navigation: false;
     capture-key-pressed(event) => {
@@ -309,7 +292,6 @@ export component Shell inherits FocusScope {
                 y: Theme.top-height;
                 height: root.height - Theme.top-height - Theme.player-height;
                 visible: !Lyrics.open;
-                if Notice.error != "": ErrorBar { }
                 columns := Columns { }
             }
             if Lyrics.open: LyricsView { away: root.away; }
@@ -318,11 +300,6 @@ export component Shell inherits FocusScope {
             property <bool> typing: Search.typing;
             changed typing => {
                 if (!typing && !suggestions.hovered) { Search.suggesting = false; }
-            }
-            if Search.showing-suggestions: TouchArea {
-                y: Theme.top-height;
-                height: root.height - self.y;
-                clicked => { Search.suggesting = false; }
             }
             suggestions := Rectangle {
                 property <bool> hovered;
@@ -339,7 +316,7 @@ export component Shell inherits FocusScope {
         if Toast.text != "": ToastCard {
             room: root.width - 2 * Theme.gap-large;
             x: (parent.width - self.width) / 2;
-            y: root.height - Theme.player-height - self.height - Theme.gap-medium;
+            y: Theme.top-height + Theme.gap;
         }
         SaveHost { }
         MenuHost { }

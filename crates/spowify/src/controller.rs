@@ -43,7 +43,7 @@ pub enum Source {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HomePart {
     TopArtists,
-    TopSongs(TimeRange),
+    TopSongs,
     Releases,
     NewAlbums,
     Followed,
@@ -193,7 +193,7 @@ pub enum Placed {
 }
 
 pub enum Event {
-    Failed(String),
+    Failed(AppError),
     SignInEnded(Result<()>),
     Profile(Result<Profile>),
     History(Result<Vec<HeardTrack>>),
@@ -221,7 +221,7 @@ pub enum Event {
     },
     NowArtist {
         id: String,
-        detail: Result<Box<ArtistDetail>>,
+        card: Result<Box<Card>>,
     },
     ArtistFacts {
         id: String,
@@ -354,16 +354,14 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
             };
             match backend.run(command).await {
                 Ok(()) => Event::Saved { uri, saved },
-                Err(error) => Event::Failed(error.message),
+                Err(error) => Event::Failed(error),
             }
         }
-        Request::Do(command) => Event::Failed(backend.run(command).await.err()?.message),
+        Request::Do(command) => Event::Failed(backend.run(command).await.err()?),
         Request::Profile => Event::Profile(backend.profile().await),
         Request::History => Event::History(backend.history().await),
-        Request::CountLiked => match backend.saved_tracks(0).await {
-            Ok(page) => Event::LikedCount(page.total),
-            Err(error) => Event::Failed(error.message),
-        },
+        // Nobody asked for the count, so a failure isn't shown.
+        Request::CountLiked => Event::LikedCount(backend.saved_tracks(0).await.ok()?.total),
         Request::Library {
             shelf,
             offset,
@@ -406,7 +404,7 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
             detail: backend.artist(&id).await.map(Box::new),
         },
         Request::NowArtist(id) => Event::NowArtist {
-            detail: backend.artist(&id).await.map(Box::new),
+            card: backend.artist_card(&id).await.map(Box::new),
             id,
         },
         Request::ArtistFacts(id) => Event::ArtistFacts {
@@ -585,7 +583,7 @@ async fn library_page<B: Backend>(backend: &B, shelf: Shelf, offset: u32) -> Res
 async fn home_part<B: Backend>(backend: &B, part: &HomePart) -> Result<HomeFound> {
     Ok(match part {
         HomePart::TopArtists => HomeFound::Cards(backend.top_artists().await?),
-        HomePart::TopSongs(range) => HomeFound::Songs(backend.top_tracks(*range).await?),
+        HomePart::TopSongs => HomeFound::Songs(backend.top_tracks(TimeRange::Month).await?),
         HomePart::Releases => HomeFound::Releases(backend.recent_releases().await?),
         HomePart::NewAlbums => HomeFound::Cards(backend.new_albums().await?),
         HomePart::Followed => HomeFound::Cards(backend.followed_artists().await?),
@@ -604,8 +602,14 @@ async fn home_part<B: Backend>(backend: &B, part: &HomePart) -> Result<HomeFound
 
 async fn read_picture(path: PathBuf) -> Result<PlaylistCover> {
     let unreadable = |_| AppError::new(ErrorKind::InvalidInput, "That file can't be read.");
-    let size = tokio::fs::metadata(&path).await.map_err(unreadable)?.len();
-    if size > MAX_PICTURE_BYTES {
+    let found = tokio::fs::metadata(&path).await.map_err(unreadable)?;
+    if found.is_dir() {
+        return Err(AppError::new(
+            ErrorKind::InvalidInput,
+            "That's a folder. Choose a picture file.",
+        ));
+    }
+    if found.len() > MAX_PICTURE_BYTES {
         return Err(AppError::new(
             ErrorKind::InvalidInput,
             "That picture is too large. Choose one under 30 MB.",

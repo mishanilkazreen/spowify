@@ -32,7 +32,10 @@ export component AppWindow inherits Window {
     property <float> pixel-scale: 1px / 1phx;
     changed pixel-scale => { CoverSizes.changed-size(); }
 
-    Shell {
+    out property <bool> over-suggestions: shell.over-suggestions;
+    public function leave-field() { shell.leave-field(); }
+
+    shell := Shell {
         width: 100%;
         height: 100%;
     }

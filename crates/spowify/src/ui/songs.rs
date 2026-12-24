@@ -289,6 +289,7 @@ impl Ui {
             let uri = ui.songs.list.borrow().about.owner_uri.clone();
             ui.run(Command::OpenInSpotify(uri));
         }));
+        page.on_share(self.on(|ui| ui.copy_link(&ui.songs.uri())));
         page.on_change_picture(self.on(|ui| {
             if let Some(id) = ui.songs.playlist_id() {
                 ui.change_picture(&id);
@@ -618,7 +619,7 @@ impl Ui {
                     self.load_songs();
                 }
             }
-            Err(error) => self.show_error(&error.message),
+            Err(error) => self.report(&error),
         }
         self.show_songs_page();
     }
@@ -797,16 +798,6 @@ impl Ui {
     pub(super) fn show_page_playing(&self) {
         let playing = self.is_page_playing() && self.is_playing();
         self.with_window(|window| window.global::<Songs>().set_playing(playing));
-    }
-
-    /// Returns the row of the playing song, if the page has one.
-    pub(super) fn current_row(&self) -> Option<i32> {
-        let song = self.shared.song.borrow();
-        let rows = self.songs.rows.items();
-        let row = rows
-            .iter()
-            .position(|row| Some(&row.track.uri) == song.as_ref())?;
-        i32::try_from(row).ok()
     }
 
     pub(super) fn play_page(&self) {

@@ -556,7 +556,7 @@ impl Ui {
         }
         if let Some(error) = error {
             self.artist.slow.stop();
-            self.show_error(&error.message);
+            self.report(&error);
         }
         self.show_artist_page();
     }
@@ -629,9 +629,11 @@ impl Ui {
         }
     }
 
-    pub(super) fn learn_artist_facts(&self, id: &str, facts: &ArtistFacts) {
-        let facts = Some(facts.clone());
-        if self.artist.change(id, |profile| profile.facts = facts) {
+    pub(super) fn learn_artist_facts(&self, id: &str, facts: ArtistFacts) {
+        if self
+            .artist
+            .change(id, |profile| profile.facts = Some(facts))
+        {
             self.show_artist_page();
         }
     }
@@ -715,7 +717,11 @@ impl Ui {
 
     /// Shows how many of the artist's songs the user likes, once all are known.
     pub(super) fn show_artist_liked(&self) {
-        let liked = self.artist.id().and_then(|id| self.liked.count_by(&id));
+        let id = self.artist.id();
+        if id.is_some() {
+            self.need_liked();
+        }
+        let liked = id.and_then(|id| self.liked.count_by(&id));
         let liked = liked.map_or(-1, |count| i32::try_from(count).unwrap_or(i32::MAX));
         self.with_window(|window| window.global::<Artist>().set_liked(liked));
     }

@@ -912,6 +912,10 @@ impl Backend for Mock {
         Ok(artist_detail(n as usize))
     }
 
+    async fn artist_card(&self, id: &str) -> Result<Card> {
+        Ok(artist(made_up(id, 'r')? as usize))
+    }
+
     async fn artist_releases(
         &self,
         id: &str,

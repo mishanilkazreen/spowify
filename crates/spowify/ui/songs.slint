@@ -167,6 +167,9 @@ component Tools inherits HorizontalLayout {
         clicked => { Saving.toggle(Songs.uri); }
     }
     if !Songs.liked-by-artist: IconButton { width: root.narrow ? 34px : 40px; icon: Icons.open; size: 20px; label: "Open in Spotify"; tone: Theme.text; clicked => { Songs.open-in-spotify(); } }
+    property <bool> is-playlist: !Songs.is-album && !Songs.is-liked-songs && !Songs.liked-by-artist;
+    if is-playlist && !root.narrow: TextButton { text: "Share"; icon: Icons.link; tone: Theme.text; clicked => { Songs.share(); } }
+    if is-playlist && root.narrow: IconButton { width: 34px; icon: Icons.link; size: 20px; label: "Share"; tone: Theme.text; clicked => { Songs.share(); } }
     MoreButton { width: root.narrow ? 34px : 40px; size: Theme.icon-large; tone: Theme.text; }
     Rectangle { horizontal-stretch: 1; }
     if Songs.searching: Field {
@@ -250,7 +253,7 @@ component PlaceholderRow inherits Columns {
 }
 
 export component SongsPage inherits Rectangle {
-    property <color> tint: Theme.tinted(Songs.tint);
+    property <color> tint: Songs.is-liked-songs ? Theme.liked-page : Theme.tinted(Songs.tint);
     property <bool> narrow: self.width < Theme.narrow;
     property <length> album-width: narrow || Songs.is-album ? 0px : self.width * 21%;
 
@@ -337,9 +340,10 @@ export component SongsPage inherits Rectangle {
                     spacing: Theme.gap;
                     alignment: start;
                     if Songs.editable: Button { icon: Icons.plus; text: "Add songs"; clicked => { Dialogs.open(DialogKind.add-songs); } }
-                    if Songs.editable: Button { icon: Icons.edit; text: "Name and details"; clicked => { Dialogs.open(DialogKind.details); } }
+                    if Songs.editable: Button { icon: Icons.edit; text: "Playlist details"; clicked => { Dialogs.open(DialogKind.details); } }
                 }
                 TableHead { album-width: root.album-width; }
+                Rectangle { height: Theme.gap-small; }
             }
             for slot in view.placeholders: PlaceholderRow {
                 x: Theme.gap-large;

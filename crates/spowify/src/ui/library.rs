@@ -317,6 +317,7 @@ impl Ui {
             let layout = self.library.layout.borrow().clone();
             self.run(Command::SavePlaylistLayout(layout));
         }
+        self.discover.drop_playlist(id);
         self.library.show();
         self.playlists_changed();
     }
@@ -404,7 +405,7 @@ impl Ui {
                 }
                 self.show_source();
             }
-            Err(error) => self.show_error(&error.message),
+            Err(error) => self.report(&error),
         }
         self.show_library_state();
     }
@@ -438,6 +439,10 @@ impl Ui {
         } else {
             Shelf::Artists
         };
+        if shelf == Shelf::Artists {
+            let card = self.find_card(uri).filter(|_| saved);
+            self.discover.set_followed(uri, card);
+        }
         let part = self.library.part(shelf);
         let known = self.library.card(uri).is_some();
         if known == saved {

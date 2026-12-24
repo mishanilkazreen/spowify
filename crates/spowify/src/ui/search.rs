@@ -744,7 +744,10 @@ impl Ui {
                 self.search.answers.borrow_mut().put(key, answer);
             }
             Err(error) => {
-                if error.kind == ErrorKind::RateLimited {
+                if matches!(
+                    error.kind,
+                    ErrorKind::RateLimited | ErrorKind::QuotaExceeded
+                ) {
                     let wait = error
                         .retry_after_secs
                         .map_or(LIMIT_PAUSE, Duration::from_secs);

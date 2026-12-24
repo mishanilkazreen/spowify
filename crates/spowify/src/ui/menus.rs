@@ -10,10 +10,8 @@ use spowify_core::spotify::{Card, PlaylistEdit, PlaylistSettings};
 
 use super::{Place, Ui};
 use crate::controller::{Request, Source};
-use crate::format::plain_text;
 use crate::{
-    AppWindow, Area, Clipboard, DialogKind, Menu, MenuAction, MenuEntry, Origin, Saving, Songs,
-    links,
+    AppWindow, Area, Clipboard, DialogKind, Menu, MenuAction, MenuEntry, Origin, Saving, links,
 };
 
 /// What the menu is open for.
@@ -41,6 +39,18 @@ impl MenuState {
 }
 
 type Entries = Vec<(MenuAction, SharedString)>;
+
+/// Returns which group of a playlist's or album's menu an action is in.
+fn group(action: MenuAction) -> u8 {
+    match action {
+        MenuAction::Play | MenuAction::Pause => 0,
+        MenuAction::Pin | MenuAction::Unpin | MenuAction::MoveUp | MenuAction::MoveDown => 1,
+        MenuAction::Details | MenuAction::Picture | MenuAction::Like | MenuAction::Unlike => 2,
+        MenuAction::MakePrivate | MenuAction::LetOthersAdd | MenuAction::StopOthersAdding => 3,
+        MenuAction::RemovePlaylist => 5,
+        _ => 4,
+    }
+}
 
 impl Ui {
     pub(super) fn connect_menus(self: &Rc<Self>, window: &AppWindow) {
@@ -74,12 +84,27 @@ impl Ui {
         self.menu.target.replace(Some(target));
         let actions = entries.iter().map(|(action, _)| *action);
         self.menu.actions.replace(actions.collect());
+        let is_grouped = matches!(self.menu.target.borrow().as_ref(), Some(Target::Item(_)));
+        let (mut lines, mut above) = (0, None);
         let entries: Vec<_> = entries
             .into_iter()
-            .map(|(action, text)| MenuEntry { action, text })
+            .map(|(action, text)| {
+                let separated = is_grouped
+                    && above
+                        .replace(group(action))
+                        .is_some_and(|g| g != group(action));
+                lines += i32::from(separated);
+                MenuEntry {
+                    action,
+                    text,
+                    separated,
+                    lines,
+                }
+            })
             .collect();
         self.with_window(|window| {
             let menu = window.global::<Menu>();
+            menu.set_lines(lines);
             menu.set_entries(ModelRc::new(VecModel::from(entries)));
             menu.set_opened(menu.get_opened() + 1);
         });
@@ -88,13 +113,13 @@ impl Ui {
     fn open_page_menu(&self) {
         let uri = self.songs.uri();
         let mut entries = self.item_entries(&uri);
-        if self.current_row().is_some() {
-            entries.push((MenuAction::FindPlaying, "Find the playing song".into()));
-        }
+        // These are about the library, so only its own menu has them.
+        entries.retain(|(action, _)| group(*action) > 1);
         let can_reload = !matches!(self.songs.source(), Some(Source::LikedBy(_)));
         if can_reload && self.songs.list.borrow().edits.is_empty() {
             entries.push((MenuAction::Reload, "Reload".into()));
         }
+        entries.sort_by_key(|(action, _)| group(*action));
         self.open_menu(Target::Item(uri), entries);
     }
 
@@ -149,23 +174,21 @@ impl Ui {
             }
         }
         // Only the owner can change these.
-        if let Some(card) = in_library.as_ref().filter(|card| card.owned) {
-            if let Some(about) = &card.playlist {
-                if about.public {
-                    add(MenuAction::MakePrivate, "Make private");
-                } else if !about.collaborative {
-                    add(MenuAction::MakePublic, "Make public");
-                }
-                if about.collaborative {
-                    add(MenuAction::StopOthersAdding, "Stop others adding songs");
-                } else {
-                    add(MenuAction::LetOthersAdd, "Let others add songs");
-                }
-            }
+        let owned = in_library.as_ref().filter(|card| card.owned);
+        if let Some(about) = owned.and_then(|card| card.playlist.as_ref()) {
+            add(MenuAction::Details, "Playlist details");
             add(MenuAction::Picture, "Change picture");
-            add(MenuAction::Details, "Name and details");
+            // Spotify doesn't let apps make a playlist public.
+            if about.public {
+                add(MenuAction::MakePrivate, "Make private");
+            }
+            if about.collaborative {
+                add(MenuAction::StopOthersAdding, "Stop collaboration");
+            } else {
+                add(MenuAction::LetOthersAdd, "Allow collaboration");
+            }
         }
-        add(MenuAction::CopyLink, "Copy link");
+        add(MenuAction::CopyLink, "Share");
         if in_library.is_some() {
             add(MenuAction::RemovePlaylist, "Remove from library");
         }
@@ -186,10 +209,6 @@ impl Ui {
             MenuAction::Unpin => self.pin_playlist(id, false),
             MenuAction::MoveUp => self.shift_playlist(id, -1),
             MenuAction::MoveDown => self.shift_playlist(id, 1),
-            MenuAction::MakePublic => edit(PlaylistEdit {
-                public: Some(true),
-                ..PlaylistEdit::default()
-            }),
             MenuAction::MakePrivate => edit(PlaylistEdit {
                 public: Some(false),
                 ..PlaylistEdit::default()
@@ -206,11 +225,6 @@ impl Ui {
             MenuAction::Details => self.open_details(id),
             MenuAction::CopyLink => self.copy_link(uri),
             MenuAction::RemovePlaylist => self.ask_to_remove(id),
-            MenuAction::FindPlaying => {
-                if let Some(row) = self.current_row() {
-                    self.with_window(|window| window.global::<Songs>().set_shown_row(row));
-                }
-            }
             MenuAction::Reload => self.reload_songs(),
             MenuAction::Like | MenuAction::Unlike => self.toggle_saved(uri.to_owned()),
             // These are only for songs.
@@ -311,14 +325,12 @@ impl Ui {
             // These are only for playlists.
             MenuAction::Pin
             | MenuAction::Unpin
-            | MenuAction::MakePublic
             | MenuAction::MakePrivate
             | MenuAction::LetOthersAdd
             | MenuAction::StopOthersAdding
             | MenuAction::Picture
             | MenuAction::Details
             | MenuAction::RemovePlaylist
-            | MenuAction::FindPlaying
             | MenuAction::Reload => {}
         }
     }
@@ -336,7 +348,7 @@ impl Ui {
         self.open_save_menu(track.uri.clone(), (&track.name).into());
     }
 
-    fn copy_link(&self, uri: &str) {
+    pub(super) fn copy_link(&self, uri: &str) {
         let Some(address) = links::web_address(uri) else {
             return;
         };
@@ -346,15 +358,6 @@ impl Ui {
             clipboard.set_copied(clipboard.get_copied() + 1);
         });
         self.toast("Link copied");
-    }
-
-    fn open_details(&self, id: &str) {
-        let Some(card) = self.library.playlist(id) else {
-            return;
-        };
-        let about = card.playlist.as_ref();
-        let description = about.map_or_else(String::new, |a| plain_text(&a.description));
-        self.open_playlist_dialog(DialogKind::Details, id, &card.name, &description);
     }
 
     fn ask_to_remove(&self, id: &str) {
@@ -387,7 +390,7 @@ impl Ui {
     ) {
         let saved = match saved {
             Ok(saved) => saved,
-            Err(error) => return self.show_error(&error.message),
+            Err(error) => return self.report(&error),
         };
         let name = self.library.playlist(id).map(|card| card.name.clone());
         let name = name.unwrap_or_default();

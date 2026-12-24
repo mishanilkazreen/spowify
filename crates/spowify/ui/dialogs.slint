@@ -2,13 +2,14 @@
 import { ListView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, Cover, Detail, IconButton, Label, SavedTick } from "controls.slint";
+import { Button, Cover, Detail, IconButton, Label, Press, SavedTick } from "controls.slint";
 import { Field } from "field.slint";
 import { SongNames } from "song_row.slint";
 import { DialogKind, Dialogs, PictureStep, Saved, Songs } from "state.slint";
 
 component Frame inherits Rectangle {
     in property <string> title;
+    in property <bool> takes-files;
     callback cancelled();
     background: Theme.raised;
     border-width: 1px;
@@ -32,6 +33,13 @@ component Frame inherits Rectangle {
         @children
         if Dialogs.error != "": Text { text: Dialogs.error; color: Theme.danger; font-size: Theme.text-small; wrap: word-wrap; }
     }
+    if root.takes-files && Dialogs.file-over: Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: Theme.radius-menu;
+        background: Theme.raised.with-alpha(0.94);
+        Text { text: "Drop the picture here"; color: Theme.text; font-size: Theme.text-heading; font-weight: Theme.bold; }
+    }
 }
 
 component PlaylistForm inherits Frame {
@@ -39,11 +47,28 @@ component PlaylistForm inherits Frame {
     function submit() {
         if (name.text != "" && !Dialogs.busy) { Dialogs.submit(name.text, about.text); }
     }
-    title: is-new ? "New playlist" : "Name and details";
+    title: is-new ? "New playlist" : "Playlist details";
+    takes-files: !is-new;
     init => { name.take-focus(); }
 
-    name := Field { placeholder: "Name"; text: Dialogs.name; accepted => { root.submit(); } }
-    about := Field { placeholder: "Description"; text: Dialogs.description; accepted => { root.submit(); } }
+    HorizontalLayout {
+        spacing: Theme.gap-medium;
+        if !root.is-new: Press {
+            width: 144px;
+            height: 144px;
+            border-radius: Theme.radius-cover-large;
+            label: "Change picture";
+            tip: self.label;
+            clicked => { Dialogs.step = PictureStep.choosing; Dialogs.kind = DialogKind.picture; }
+            Cover { side: 144px; large: true; source: Dialogs.picture; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: Theme.gap-medium;
+            name := Field { in-popup: true; placeholder: "Name"; text <=> Dialogs.name; accepted => { root.submit(); } }
+            about := Field { in-popup: true; placeholder: "Description"; text <=> Dialogs.description; accepted => { root.submit(); } }
+        }
+    }
     HorizontalLayout {
         alignment: end;
         spacing: Theme.gap;
@@ -63,6 +88,7 @@ component AddSongs inherits Frame {
     HorizontalLayout {
         spacing: Theme.gap;
         words := Field {
+            in-popup: true;
             horizontal-stretch: 1;
             height: Theme.pill-height;
             icon: Icons.search;
@@ -103,14 +129,14 @@ component AddSongs inherits Frame {
 
 component PictureForm inherits Frame {
     title: "Change picture";
+    takes-files: Dialogs.step != PictureStep.needs-sign-in;
     if Dialogs.step == PictureStep.needs-sign-in: Text {
         text: "Spotify asks you to sign in again before this app may change pictures. Your browser opens for it.";
         color: Theme.text;
         font-size: Theme.text-size;
         wrap: word-wrap;
     }
-    if Dialogs.step == PictureStep.checking: Detail { text: "Checking with Spotify..."; }
-    if Dialogs.step == PictureStep.choosing && Dialogs.error == "": Detail { text: "Choose a JPEG or PNG file."; }
+    if Dialogs.step == PictureStep.choosing && Dialogs.error == "": Detail { text: "Choose a JPEG or PNG file, or drop one here."; }
     if Dialogs.step == PictureStep.ready: HorizontalLayout {
         alignment: center;
         Cover { side: 240px; large: true; source: Dialogs.picture; }
@@ -165,7 +191,7 @@ export component DialogHost inherits Rectangle {
         VerticalLayout {
             if Dialogs.kind == DialogKind.new-playlist || Dialogs.kind == DialogKind.details: PlaylistForm { cancelled => { popup.close(); } }
             if Dialogs.kind == DialogKind.add-songs: AddSongs { cancelled => { popup.close(); } }
-            if Dialogs.kind == DialogKind.picture: PictureForm { cancelled => { popup.close(); } }
+            if Dialogs.kind == DialogKind.picture: PictureForm { cancelled => { Dialogs.back(); } }
             if Dialogs.kind == DialogKind.remove: RemoveForm { cancelled => { popup.close(); } }
         }
     }

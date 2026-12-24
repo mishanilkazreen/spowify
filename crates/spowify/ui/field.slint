@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { Area, Held } from "state.slint";
 import { Icons } from "icons.slint";
 import { Icon, IconButton, Label } from "controls.slint";
 
@@ -12,12 +13,32 @@ export component Field inherits Rectangle {
     callback edited(string);
     callback accepted(string);
     in property <InputType> input-type;
+    // True for fields in popups, which keep the keyboard until the popup closes.
+    in property <bool> in-popup;
     // Called when the down or up arrow is pressed.
     callback down-pressed();
     callback up-pressed();
     // Called for Escape. Returning true keeps the text.
     callback escaped() -> bool;
     out property <bool> has-focus: input.has-focus;
+    property <Area> area: {
+        x: self.absolute-position.x,
+        y: self.absolute-position.y,
+        width: self.width,
+        height: self.height,
+    };
+    changed has-focus => {
+        if (self.has-focus && !self.in-popup) {
+            Held.field = self.area;
+            Held.typing = true;
+        } else if (!self.has-focus && Held.field == self.area) {
+            Held.typing = false;
+        }
+    }
+    // The field can move or change size while it is in use.
+    changed area => {
+        if (self.has-focus && !self.in-popup) { Held.field = self.area; }
+    }
 
     public function take-focus() { input.focus(); }
     public function clear() {
@@ -42,6 +63,9 @@ export component Field inherits Rectangle {
         cross-axis-alignment: center;
         if root.icon.width > 0: Icon { source: root.icon; size: 17px; tone: Theme.muted; }
         Rectangle {
+            // Long text scrolls inside the field.
+            min-width: 0px;
+            preferred-width: 0px;
             horizontal-stretch: 1;
             height: 20px;
             clip: true;
@@ -61,11 +85,15 @@ export component Field inherits Rectangle {
                 edited => { root.edited(self.text); }
                 accepted => { root.accepted(self.text); }
                 key-pressed(event) => {
-                    if (event.text == Key.Escape && root.escaped()) {
-                        return accept;
-                    }
-                    if (event.text == Key.Escape && self.text != "") {
-                        root.clear();
+                    if (event.text == Key.Escape) {
+                        // One press leaves the field, whether or not it clears the text.
+                        let handled = root.escaped();
+                        if (!handled && self.text != "") {
+                            root.clear();
+                        } else if (!handled && root.in-popup) {
+                            return reject;
+                        }
+                        if (!root.in-popup) { Held.leave-field(); }
                         return accept;
                     }
                     if (event.text == Key.DownArrow) {

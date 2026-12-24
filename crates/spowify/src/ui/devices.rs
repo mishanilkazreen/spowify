@@ -18,12 +18,18 @@ use crate::{AppWindow, DeviceKind, DeviceRow, Devices, Frame, Theme};
 
 /// How often to load the devices while the panel is open.
 const REFRESH: Duration = Duration::from_secs(10);
+/// The longest wait between those loads while nothing changes.
+const REFRESH_SLOWEST: Duration = Duration::from_secs(30);
 /// Gives Spotify time to carry out a change before asking for the result.
 const SETTLE: Duration = Duration::from_secs(1);
 /// How often to ask what another device plays.
 const FOLLOW: Duration = Duration::from_secs(5);
-/// How often to ask while nothing is known to play.
+/// The longest wait while another device keeps playing the same song.
+const FOLLOW_SLOWEST: Duration = Duration::from_secs(15);
+/// How often to ask while nothing is known to play, at first.
 const LOOK: Duration = Duration::from_secs(30);
+/// The longest wait while nothing changes.
+const IDLE_SLOWEST: Duration = Duration::from_secs(120);
 /// How long to wait after an error if Spotify doesn't say.
 const REST: Duration = Duration::from_secs(60);
 /// Positions this close together count as the same.
@@ -40,6 +46,8 @@ pub struct DeviceState {
     /// What another device plays.
     elsewhere: RefCell<Option<Playback>>,
     is_watched: Cell<bool>,
+    /// The number of answers in a row that changed nothing.
+    quiet: Cell<u32>,
     refresh: Timer,
     follow: Timer,
 }
@@ -66,7 +74,10 @@ impl Ui {
     pub(super) fn connect_devices(self: &Rc<Self>, window: &AppWindow) {
         let devices = window.global::<Devices>();
         devices.on_watch(self.on_value(|ui, open: bool| ui.watch_devices(open)));
-        devices.on_back_in_window(self.on(|ui| ui.follow_after(Duration::ZERO)));
+        devices.on_back_in_window(self.on(|ui| {
+            ui.follow_soon(Duration::ZERO);
+            ui.refresh_home();
+        }));
         devices.on_choose(self.on_index(|ui, index| ui.choose_device(index)));
         devices.on_missing_help(self.on(|ui| {
             ui.run(Command::OpenHelp(HelpPage::MissingDevice));
@@ -111,11 +122,20 @@ impl Ui {
         self.with_window(|window| window.global::<Devices>().set_loading(false));
         match devices {
             Ok(devices) => {
+                let refresh = &self.devices.refresh;
+                let wait = if *self.devices.known.borrow() == devices {
+                    (refresh.interval() + REFRESH).min(REFRESH_SLOWEST)
+                } else {
+                    REFRESH
+                };
+                if refresh.running() && refresh.interval() != wait {
+                    refresh.set_interval(wait);
+                }
                 self.devices.known.replace(devices);
             }
             // Later answers can fail quietly, because the last list still shows.
             Err(error) if self.devices.known.borrow().is_empty() => {
-                self.show_error(&error.message);
+                self.report(&error);
             }
             Err(_) => {}
         }
@@ -166,7 +186,13 @@ impl Ui {
             .and_then(|index| self.devices.shown.borrow().get(index).cloned());
         if let Some(device) = device {
             self.run(Command::Transfer(device));
-            self.follow_after(SETTLE);
+            self.follow_soon(SETTLE);
+            let ui = self.myself.clone();
+            Timer::single_shot(SETTLE, move || {
+                if let Some(ui) = ui.upgrade().filter(|ui| ui.devices.is_watched.get()) {
+                    ui.load_devices();
+                }
+            });
         }
     }
 
@@ -176,8 +202,8 @@ impl Ui {
         if state.active {
             self.devices.follow.stop();
             self.devices.elsewhere.take();
-        } else {
-            self.follow_after(SETTLE);
+        } else if was_here {
+            self.follow_soon(SETTLE);
         }
         if was_here != state.active {
             self.show_devices();
@@ -185,6 +211,12 @@ impl Ui {
         if self.devices.elsewhere.borrow().is_none() {
             self.show_player(state);
         }
+    }
+
+    /// Asks what other devices play after a while, at the usual pace from then on.
+    fn follow_soon(&self, wait: Duration) {
+        self.devices.quiet.set(0);
+        self.follow_after(wait);
     }
 
     /// Asks what other devices play after a while, and keeps asking.
@@ -200,9 +232,6 @@ impl Ui {
                 let Some(ui) = ui.upgrade().filter(|ui| ui.is_visible()) else {
                     return;
                 };
-                if ui.devices.is_watched.get() {
-                    ui.load_devices();
-                }
                 if !ui.devices.here.borrow().active {
                     ui.send(Request::Playback);
                 }
@@ -230,13 +259,19 @@ impl Ui {
                 && now.state.track.is_some()
                 && (was_there || is_playing(now.state.status))
         });
-        self.follow_after(if now.is_some() { FOLLOW } else { LOOK });
         let state = match (&before, &now) {
             (None, None) => None,
             (Some(before), Some(now)) if is_unchanged(&before.state, &now.state) => None,
             (_, Some(now)) => Some(now.state.clone()),
             (Some(_), None) => Some(self.devices.here.borrow().clone()),
         };
+        let quiet = if state.is_some() {
+            0
+        } else {
+            self.devices.quiet.get() + 1
+        };
+        self.devices.quiet.set(quiet);
+        self.follow_after(next_question(now.as_ref(), quiet));
         self.devices.elsewhere.replace(now);
         self.show_devices();
         if let Some(state) = state {
@@ -273,7 +308,7 @@ impl Ui {
         match self.devices.remote_id() {
             Some(device) => {
                 self.run(Command::PlayOn { device, request });
-                self.follow_after(SETTLE);
+                self.follow_soon(SETTLE);
             }
             None => self.run(Command::Play(request)),
         }
@@ -294,9 +329,27 @@ impl Ui {
         };
         if let Some(state) = state {
             self.show_player(state);
-            self.follow_after(SETTLE);
+            self.follow_soon(SETTLE);
         }
     }
+}
+
+/// Returns how long to wait before asking again, given how often nothing has changed.
+fn next_question(elsewhere: Option<&Playback>, quiet: u32) -> Duration {
+    let Some(playback) = elsewhere else {
+        return (LOOK * (1 << quiet.min(2))).min(IDLE_SLOWEST);
+    };
+    let state = &playback.state;
+    let slower = FOLLOW * (quiet.min(11) + 1);
+    let Some(track) = state.track.as_ref().filter(|_| is_playing(state.status)) else {
+        return slower.min(REST);
+    };
+    let left = track
+        .duration_ms
+        .saturating_sub(position_ms(state, now_ms()));
+    // Asks again just after the song ends.
+    let end = Duration::from_millis(left) + SETTLE;
+    slower.min(FOLLOW_SLOWEST).min(end.max(FOLLOW))
 }
 
 fn foresee(state: &mut PlayerState, command: RemoteCommand) {

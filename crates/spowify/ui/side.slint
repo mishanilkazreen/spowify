@@ -2,14 +2,13 @@
 import { ListView, ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { ItemCard } from "cards.slint";
 import { Button, Cover, Detail, ExplicitMark, FollowButton, IconButton, Label, PageLink } from "controls.slint";
 import { ScrollingArtists } from "names.slint";
 import { SaveButton } from "saving.slint";
 import { CompactSong } from "song_row.slint";
 import { LyricsPreview } from "lyrics.slint";
 import { ConnectList } from "connect.slint";
-import { Activity, CoverSizes, Devices, Home, Lyrics, LyricsState, Nav, NowCards, Playback, Queue, Saved, Side, Stat } from "state.slint";
+import { Activity, CoverSizes, Devices, Home, Lyrics, LyricsState, Nav, NowCards, Playback, Queue, Saved, Side } from "state.slint";
 
 component PanelHead inherits HorizontalLayout {
     in property <string> title;
@@ -48,22 +47,6 @@ component PanelCard inherits Rectangle {
     }
 }
 
-component Fact inherits VerticalLayout {
-    in property <Stat> stat;
-    // Aligns the texts to the right.
-    in property <bool> at-end;
-    property <TextHorizontalAlignment> side: at-end ? right : left;
-    accessible-role: text;
-    accessible-label: stat.label + ": " + stat.value;
-    if stat.uri == "": Label { text: stat.value; font-size: 16px; font-weight: Theme.bold; horizontal-alignment: root.side; accessible-role: none; }
-    if stat.uri != "": HorizontalLayout {
-        alignment: root.at-end ? end : start;
-        PageLink { to: { name: stat.value, uri: stat.uri }; tone: Theme.text; font-size: 16px; font-weight: Theme.bold; }
-    }
-    // Long values get shorter before the labels do.
-    Detail { text: stat.label; min-width: self.preferred-width; horizontal-alignment: root.side; accessible-role: none; }
-}
-
 component AboutArtist inherits PanelCard {
     in property <length> space;
     title: "About the artist";
@@ -83,12 +66,11 @@ component AboutArtist inherits PanelCard {
         }
         if NowCards.followed != Saved.none: FollowButton { uri: NowCards.artist.uri; name: NowCards.artist.name; followed: NowCards.followed; }
     }
-    for line in ceil(NowCards.stats.length / 2): HorizontalLayout {
-        spacing: Theme.gap-tiny;
-        for i in min(2, NowCards.stats.length - line * 2): Fact {
-            stat: NowCards.stats[line * 2 + i];
-            at-end: i == 1;
-        }
+    if NowCards.liked-songs != "": VerticalLayout {
+        accessible-role: text;
+        accessible-label: "Liked Songs: " + NowCards.liked-songs;
+        Label { text: NowCards.liked-songs; font-size: 16px; font-weight: Theme.bold; accessible-role: none; }
+        Detail { text: "Liked Songs"; accessible-role: none; }
     }
 }
 
@@ -107,21 +89,6 @@ component OnThisTrack inherits PanelCard {
                 PageLink { to: { name: person.name, uri: person.uri }; tone: Theme.text; font-size: Theme.text-size; font-weight: Theme.strong; }
             }
             if person.followed != Saved.none: FollowButton { uri: person.uri; name: person.name; followed: person.followed; }
-        }
-    }
-}
-
-component MoreAlbums inherits PanelCard {
-    in property <length> space;
-    property <length> side: floor((space - 2 * Theme.gap-medium - 10px) / 2 / 1px) * 1px;
-    title: "More from " + NowCards.artist.name;
-    Rectangle {
-        height: ceil(NowCards.more.length / 2) * (root.side + 46px) + (NowCards.more.length > 2 ? 10px : 0px);
-        for album[i] in NowCards.more: ItemCard {
-            x: mod(i, 2) * (root.side + 10px);
-            y: floor(i / 2) * (root.side + 56px);
-            card: album;
-            side: root.side;
         }
     }
 }
@@ -153,7 +120,9 @@ component NowPlaying inherits Rectangle {
 
     VerticalLayout {
         Rectangle {
-            background: Playback.has-track ? root.tint : Theme.surface;
+            // Fades from the cover's colour to the panel's while the first 80px scroll away.
+            property <float> scrolled: clamp(-view.content-y / 80px, 0, 1);
+            background: Playback.has-track ? root.tint.mix(Theme.surface, 1 - scrolled) : Theme.surface;
             HorizontalLayout {
                 padding-left: 14px;
                 padding-right: 14px;
@@ -231,7 +200,6 @@ component NowPlaying inherits Rectangle {
                     }
                     if NowCards.artist.uri != "": AboutArtist { space: root.cover-side; }
                     if NowCards.people.length > 1: OnThisTrack { }
-                    if NowCards.more.length > 0: MoreAlbums { space: root.cover-side; }
                 }
             }
         }
