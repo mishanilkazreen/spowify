@@ -60,6 +60,10 @@ SOLOIST_PATH=
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for tests, the project layout and releases.
 
+## License
+
+Spowify's code is under the [MIT License](LICENSE).
+
 ## Credits
 
 Icons by [Lucide](https://lucide.dev) (ISC License). Figtree typeface by Erik Kennedy (SIL Open Font License 1.1).

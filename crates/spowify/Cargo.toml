@@ -1,8 +1,9 @@
 [package]
 name = "spowify"
 version.workspace = true
+license.workspace = true
 description = "A lightweight desktop music client"
-authors = ["mishanil"]
+authors = ["Mishanil"]
 edition = "2024"
 publish = false
 
@@ -43,11 +44,12 @@ before-packaging-command = "cargo build --release --locked -p spowify"
 product-name = "Spowify"
 # Also the name of the folders with the user's data, so it must match spowify-core/src/paths.rs.
 identifier = "app.spowify.desktop"
-publisher = "mishanil"
+publisher = "Mishanil"
 category = "Music"
 long-description = "Plays music from Spotify Premium through Soloist, Spotify's headless player. Not made or endorsed by Spotify."
 icons = ["icons/window.png", "icons/icon-512.png"]
 resources = [
+    { src = "../../LICENSE", target = "licenses/Spowify-MIT.txt" },
     { src = "ui/fonts/OFL.txt", target = "licenses/Figtree-OFL.txt" },
     { src = "ui/icons/LICENSE", target = "licenses/Lucide-ISC.txt" },
 ]

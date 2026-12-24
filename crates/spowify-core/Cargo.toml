@@ -1,8 +1,9 @@
 [package]
 name = "spowify-core"
 version.workspace = true
+license.workspace = true
 description = "Playback, sign-in and Spotify requests for Spowify"
-authors = ["mishanil"]
+authors = ["Mishanil"]
 edition = "2024"
 publish = false
 
