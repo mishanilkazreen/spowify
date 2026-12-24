@@ -482,7 +482,12 @@ const FULL: LogicalSize = LogicalSize::new(1440.0, 900.0);
 const SMALL: LogicalSize = LogicalSize::new(860.0, 560.0);
 
 /// Screens that are drawn in both themes and both sizes.
-const EVERYWHERE: [(&str, Arrange); 50] = [
+const EVERYWHERE: [(&str, Arrange); 52] = [
+    ("artist-plain", |scene| {
+        scene.mock.turn_extras_off();
+        scene.open_item(&artist(1));
+    }),
+    ("playlist-someone", |scene| scene.open_item(&playlist(2))),
     ("artist-many", |scene| {
         scene.load_liked();
         scene.open_item(&artist(0));

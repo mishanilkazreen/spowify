@@ -289,6 +289,7 @@ impl Shared {
             artists: artist_links(track),
             album: track.album.as_ref().map(link).unwrap_or_default(),
             time: time.into(),
+            plays: SharedString::new(),
             cover: self
                 .art(
                     track.image_url.as_deref(),

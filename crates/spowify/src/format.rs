@@ -46,15 +46,27 @@ pub fn songs(count: u32) -> String {
     if count == 1 {
         return "1 song".into();
     }
-    let digits = count.to_string();
-    let mut text = String::with_capacity(digits.len() + 8);
+    grouped(count.into()) + " songs"
+}
+
+/// Formats a number with commas between the thousands.
+pub fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut text = String::with_capacity(digits.len() * 4 / 3);
     for (index, digit) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
             text.push(',');
         }
         text.push(digit);
     }
-    text + " songs"
+    text
+}
+
+pub fn monthly_listeners(count: u64) -> String {
+    match count {
+        1 => "1 monthly listener".into(),
+        count => format!("{} monthly listeners", grouped(count)),
+    }
 }
 
 /// Formats how long ago a song was played.

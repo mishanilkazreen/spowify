@@ -1,9 +1,11 @@
 //! Tests the artist page and the lists of all releases.
 
+use std::sync::Arc;
+
 use spowify_core::spotify::ReleaseGroup;
 
 use super::*;
-use crate::mock::{artist_facts, releases_by};
+use crate::mock::{artist_extras, artist_facts, releases_by};
 use crate::{Page as Showing, ReleaseKind, Releases};
 
 /// The artist in the mock data without a picture and with only a single.
@@ -41,6 +43,8 @@ impl Harness {
 
     fn answer_artist_request(&self, request: Request) {
         self.ui.event(match request {
+            // The extra features are off unless a test answers for them.
+            Request::ArtistExtras(id) => Event::ArtistExtras { id, found: None },
             Request::Artist { id, epoch } => Event::Artist {
                 epoch,
                 detail: Ok(Box::new(artist_detail(number(&id)))),
@@ -374,4 +378,186 @@ fn an_answer_for_another_artist_is_kept_for_them() {
     }
     assert_eq!(page.get_name(), artist(2).name.as_str());
     assert_eq!(page.get_songs().row_count(), songs);
+}
+
+impl Harness {
+    fn answer_extras(&self, n: usize) {
+        self.ui.event(Event::ArtistExtras {
+            id: artist(n).id,
+            found: Some(Arc::new(artist_extras(n))),
+        });
+    }
+
+    /// Opens an artist whom the extra features know, and returns how often songs were searched for.
+    fn open_with_extras(&self, n: usize) -> usize {
+        self.load_library();
+        self.open(&artist(n).uri);
+        let mut searches = 0;
+        loop {
+            let sent = self.sent();
+            if sent.is_empty() {
+                self.wait(300);
+                return searches;
+            }
+            for request in sent {
+                match request {
+                    Request::ArtistExtras(_) => self.answer_extras(n),
+                    other => {
+                        searches += usize::from(matches!(other, Request::ArtistSongs { .. }));
+                        self.answer_artist_request(other);
+                    }
+                }
+            }
+            self.settle();
+        }
+    }
+
+    fn song_titles(&self) -> Vec<SharedString> {
+        let songs = self.window.global::<Artist>().get_songs();
+        songs.iter().map(|song| song.title).collect()
+    }
+}
+
+fn popular_titles(n: usize) -> Vec<SharedString> {
+    let popular = artist_extras(n).popular;
+    popular
+        .into_iter()
+        .map(|song| song.track.name.into())
+        .collect()
+}
+
+fn searches(requests: &[Request]) -> usize {
+    let is_search = |request: &&Request| matches!(request, Request::ArtistSongs { .. });
+    requests.iter().filter(is_search).count()
+}
+
+#[test]
+fn popular_songs_replace_the_search_and_show_their_play_counts() {
+    let app = harness();
+    assert_eq!(app.open_with_extras(0), 0, "no song search");
+    let page = app.window.global::<Artist>();
+
+    assert!(page.get_popular());
+    assert_eq!(app.song_titles(), popular_titles(0));
+    let plays: Vec<_> = page.get_songs().iter().map(|song| song.plays).collect();
+    assert_eq!(plays[..3], ["98,765,432", "49,382,716", ""]);
+    let facts = page.get_facts();
+    assert!(
+        facts.starts_with("12,345,678 monthly listeners \u{b7} "),
+        "{facts}"
+    );
+    let related: Vec<_> = page.get_related().iter().collect();
+    assert_eq!(related.len(), 4);
+    assert_eq!(related[0].name, artist(1).name.as_str());
+    assert_eq!(related[0].detail, "Artist");
+    assert!(app.has("See more songs"));
+
+    let first = artist_extras(0).popular.remove(0).track;
+    page.invoke_play_song(0);
+    let played = app.commands();
+    assert!(
+        matches!(&played[..], [Command::Play(PlayRequest::Context { offset_uri, .. })]
+            if offset_uri.as_ref() == Some(&first.uri)),
+        "the song plays in its album"
+    );
+
+    app.open(&artist(1).uri);
+    app.answer_artist();
+    assert!(!page.get_popular());
+    assert_eq!(page.get_related().row_count(), 0);
+    app.open(&artist(0).uri);
+    assert_eq!(app.song_titles(), popular_titles(0));
+    assert_eq!(page.get_related().row_count(), 4);
+    assert!(
+        app.sent()
+            .iter()
+            .all(|r| !matches!(r, Request::ArtistExtras(_) | Request::ArtistSongs { .. }))
+    );
+}
+
+#[test]
+fn without_the_extra_features_songs_are_searched_for() {
+    let app = harness();
+    app.open_artist(0);
+    let page = app.window.global::<Artist>();
+
+    assert!(!page.get_popular());
+    assert_eq!(page.get_songs().row_count(), 10);
+    assert!(page.get_songs().iter().all(|song| song.plays.is_empty()));
+    assert!(!page.get_facts().contains("monthly"));
+    assert_eq!(page.get_related().row_count(), 0);
+}
+
+#[test]
+fn the_search_waits_for_the_extra_features_to_answer() {
+    let app = harness();
+    app.load_library();
+    app.open(&artist(1).uri);
+    for request in app.sent() {
+        if !matches!(request, Request::ArtistExtras(_)) {
+            app.answer_artist_request(request);
+        }
+    }
+    let page = app.window.global::<Artist>();
+    assert_eq!(searches(&app.sent()), 0);
+    app.wait(300);
+    assert!(page.get_songs_pending());
+    assert!(page.get_slow(), "placeholders show while it takes long");
+
+    app.ui.event(Event::ArtistExtras {
+        id: artist(1).id,
+        found: None,
+    });
+
+    assert!(!page.get_songs_pending());
+    assert_eq!(searches(&app.sent()), 1);
+}
+
+#[test]
+fn late_extras_are_kept_for_their_own_artist() {
+    let app = harness();
+    app.load_library();
+    app.open(&artist(1).uri);
+    // Everything but the extras arrives, so that the artist is remembered.
+    for request in app.sent() {
+        if !matches!(request, Request::ArtistExtras(_)) {
+            app.answer_artist_request(request);
+        }
+    }
+    app.open(&artist(2).uri);
+    app.answer_artist();
+    let page = app.window.global::<Artist>();
+    let shown = app.song_titles();
+
+    app.answer_extras(1);
+
+    assert!(!page.get_popular());
+    assert_eq!(app.song_titles(), shown);
+    assert_eq!(page.get_related().row_count(), 0);
+    app.open(&artist(1).uri);
+    assert_eq!(app.song_titles(), popular_titles(1));
+}
+
+#[test]
+fn songs_on_show_stay_when_the_extra_features_answer_later() {
+    let app = harness();
+    app.open_artist(0);
+    let shown = app.song_titles();
+    app.open(&artist(1).uri);
+    app.answer_artist();
+
+    app.open(&artist(0).uri);
+    assert!(
+        app.sent()
+            .iter()
+            .any(|r| matches!(r, Request::ArtistExtras(_))),
+        "asked again"
+    );
+    app.answer_extras(0);
+
+    let page = app.window.global::<Artist>();
+    assert!(!page.get_popular());
+    assert_eq!(app.song_titles(), shown);
+    assert_eq!(page.get_related().row_count(), 4);
+    assert!(page.get_facts().starts_with("12,345,678"));
 }

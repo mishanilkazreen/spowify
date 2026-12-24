@@ -121,9 +121,10 @@ component Songs inherits VerticalLayout {
     changed artist => { all = false; }
     spacing: Theme.gap-tiny;
     alignment: start;
-    Heading { text: "Songs"; }
+    Heading { text: Artist.popular ? "Popular" : "Songs"; }
     SongGrid {
         label: "Songs by " + Artist.name;
+        plays: Artist.popular;
         songs: Artist.songs;
         single-column: true;
         most: root.all ? 1000 : 5;
@@ -199,7 +200,7 @@ export component ArtistPage inherits Rectangle {
     property <bool> liked: Artist.liked > 0;
     property <bool> has-songs: Artist.songs.length > 0;
     property <bool> slim: -Artist.scroll > banner.height + tools.preferred-height;
-    property <bool> waiting: Artist.slow && Artist.loading && !has-songs && Artist.kinds.length == 0;
+    property <bool> waiting: Artist.slow && !has-songs && (Artist.songs-pending || (Artist.loading && Artist.kinds.length == 0));
 
     view := ScrollView {
         function check-end() {
@@ -262,6 +263,12 @@ export component ArtistPage inherits Rectangle {
                     can-show-all: true;
                     show-all => { Artist.show-all(ReleaseKind.appears-on); }
                     near-end => { Artist.need-more(ReleaseKind.appears-on); }
+                }
+                if Artist.related.length > 0: CardShelf {
+                    topic: Artist.uri;
+                    title: "Related artists";
+                    kind: "related artists";
+                    cards: Artist.related;
                 }
             }
         }

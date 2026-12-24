@@ -19,6 +19,8 @@ export struct SongRow {
     album: NameLink,
     // The length, start time or time since it was played, depending on the list.
     time: string,
+    // How often the song was played, or blank.
+    plays: string,
     cover: image,
     explicit: bool,
     playable: bool,
@@ -400,6 +402,10 @@ export global Artist {
     in property <bool> failed;
 
     in property <[SongRow]> songs;
+    // True if `songs` are the artist's most played ones, with play counts.
+    in property <bool> popular;
+    // True while it isn't known which songs to show.
+    in property <bool> songs-pending;
     in property <[SongRow]> top-songs;
     // The number of Liked songs by the artist, or -1 if it isn't known.
     in property <int> liked: -1;
@@ -411,6 +417,7 @@ export global Artist {
     in property <bool> discography-loading;
     in property <bool> discography-failed;
     in property <[CardRow]> appears-on;
+    in property <[CardRow]> related;
 
     callback play();
     callback play-song(int);

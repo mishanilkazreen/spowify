@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use spowify_core::error::{AppError, ErrorKind, Result};
 use spowify_core::lyrics::{Lyrics, LyricsSource, Song};
@@ -15,10 +16,13 @@ use spowify_core::spotify::{
     TimeRange, TrackRow,
 };
 use spowify_core::{App, ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
-use spowify_extras::{Extras, Failure, Status};
+use spowify_extras::{Artist, Extras, Failure, Source, Status};
 use tokio::sync::watch;
 
 use crate::links;
+
+/// How long to wait for the extra features before going on without them.
+const EXTRAS_PATIENCE: Duration = Duration::from_secs(5);
 
 /// An action the user asked for. Not `Debug`, because it can hold the Soloist key.
 pub enum Command {
@@ -204,6 +208,11 @@ pub trait Backend: Send + Sync + 'static {
     /// Loads what plays on any device.
     fn playback(&self) -> impl Future<Output = Result<Option<Playback>>> + Send;
     fn run(&self, command: Command) -> impl Future<Output = Result<()>> + Send;
+    /// Loads an artist's listeners, popular songs and related artists. `None` if the extra
+    /// features can't.
+    fn extras_artist(&self, id: &str) -> impl Future<Output = Option<Arc<Artist>>> + Send;
+    /// Loads another user's name and picture. `None` if the extra features can't.
+    fn extras_profile(&self, user: &str) -> impl Future<Output = Option<Arc<Profile>>> + Send;
     /// Returns the saved choice about the extra features, or `None` if they can't run.
     fn extras_choice(&self) -> impl Future<Output = Option<ExtrasChoice>> + Send;
     /// Sets the signed-in account of the extra features. `None` disconnects them.
@@ -249,6 +258,25 @@ impl Live {
             tracing::warn!(%error, "could not reset the extra features");
         }
         extras.shutdown().await;
+    }
+}
+
+/// Returns what the extra features read, and logs why they couldn't.
+async fn optional<T>(
+    what: &str,
+    read: impl Future<Output = spowify_extras::Result<T>>,
+) -> Option<T> {
+    match tokio::time::timeout(EXTRAS_PATIENCE, read).await {
+        Ok(Ok(found)) => Some(found),
+        Ok(Err(spowify_extras::Error::NotAvailable)) => None,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "could not load {what}");
+            None
+        }
+        Err(_) => {
+            tracing::debug!("loading {what} took too long");
+            None
+        }
     }
 }
 
@@ -556,6 +584,16 @@ impl Backend for Live {
         }
     }
 
+    async fn extras_artist(&self, id: &str) -> Option<Arc<Artist>> {
+        let extras = self.extras.as_ref()?;
+        optional("an artist's extras", extras.artist(id)).await
+    }
+
+    async fn extras_profile(&self, user: &str) -> Option<Arc<Profile>> {
+        let extras = self.extras.as_ref()?;
+        optional("a user's profile", Source::profile(extras, user)).await
+    }
+
     async fn extras_choice(&self) -> Option<ExtrasChoice> {
         self.extras.as_ref()?;
         Some(self.app.extras_choice().await)
@@ -595,6 +633,18 @@ impl Backend for Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_fails_or_hangs_gives_nothing() {
+        use spowify_extras::Error;
+
+        assert_eq!(optional("it", async { Ok(1) }).await, Some(1));
+        for error in [Error::NotAvailable, Error::Network, Error::BadAnswer] {
+            assert_eq!(optional::<u8>("it", async { Err(error) }).await, None);
+        }
+        let hangs = std::future::pending::<spowify_extras::Result<u8>>();
+        assert_eq!(optional("it", hangs).await, None);
+    }
 
     #[test]
     fn connecting_ends_only_once_it_works_or_fails() {

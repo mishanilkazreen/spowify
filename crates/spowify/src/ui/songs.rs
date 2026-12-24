@@ -1,14 +1,19 @@
 //! Handles the page for playlists, albums and Liked songs.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use spowify_core::error::Result;
 use spowify_core::model::{ImageSize, Track};
-use spowify_core::spotify::{AlbumDetail, Card, Page, PlayRequest, PlaylistDetail, TrackRow};
+use spowify_core::spotify::{
+    AlbumDetail, Card, Page, PlayRequest, PlaylistDetail, Profile, TrackRow,
+};
 
 use super::editing::Edits;
 use super::shared::{Shared, Sizes, album_kind, link};
@@ -37,6 +42,8 @@ pub struct About {
     owner: String,
     /// Empty if the owner's profile is unknown.
     owner_uri: String,
+    /// The user ID of a playlist's owner, or empty.
+    owner_id: String,
     /// True if the user made the playlist.
     owned: bool,
     image_url: Option<String>,
@@ -171,6 +178,8 @@ pub struct SongsState {
     ahead: RefCell<LookAhead>,
     /// Runs while the page scrolls, to load covers ahead.
     look_ahead: Timer,
+    /// The addresses of other owners' pictures by user ID. `None` until one is known.
+    owner_pictures: RefCell<HashMap<String, Option<String>>>,
 }
 
 impl SongsState {
@@ -188,6 +197,7 @@ impl SongsState {
             visible: RefCell::default(),
             ahead: RefCell::default(),
             look_ahead: Timer::default(),
+            owner_pictures: RefCell::default(),
         }
     }
 
@@ -237,6 +247,7 @@ impl SongsState {
         self.source.take();
         self.recent.borrow_mut().clear();
         self.slow.stop();
+        self.owner_pictures.borrow_mut().clear();
         self.list.replace(self.blank_list());
         self.show();
     }
@@ -319,6 +330,10 @@ impl Ui {
             return self.check_songs();
         }
         self.keep_songs();
+        // Pictures that didn't load are asked for again.
+        let mut pictures = self.songs.owner_pictures.borrow_mut();
+        pictures.retain(|_, url| url.is_some());
+        drop(pictures);
         let known = self.songs.recent.borrow_mut().take(&source);
         let was_open = known.is_some();
         let mut list = known.unwrap_or_else(|| List {
@@ -749,18 +764,46 @@ impl Ui {
         self.show_album_saved();
     }
 
-    /// Shows the user's picture, because Spotify gives none for other people.
     pub(super) fn show_owner_picture(&self) {
-        let is_own = {
-            let owner = &self.songs.list.borrow().about.owner_uri;
-            !owner.is_empty() && self.profile_uri().as_ref() == Some(owner)
+        let (is_own, owner) = {
+            let about = &self.songs.list.borrow().about;
+            let uri = &about.owner_uri;
+            let is_own = !uri.is_empty() && self.profile_uri().as_ref() == Some(uri);
+            (is_own, about.owner_id.clone())
         };
         let picture = if is_own {
             self.profile_picture()
-        } else {
+        } else if owner.is_empty() {
             Image::default()
+        } else {
+            self.other_picture(owner)
         };
         self.with_window(|window| window.global::<Songs>().set_owner_picture(picture));
+    }
+
+    /// Returns another user's picture, and asks who they are the first time.
+    fn other_picture(&self, user: String) -> Image {
+        let url = match self.songs.owner_pictures.borrow_mut().entry(user) {
+            Entry::Occupied(known) => known.get().clone(),
+            Entry::Vacant(unknown) => {
+                self.send(Request::UserProfile(unknown.key().clone()));
+                unknown.insert(None).clone()
+            }
+        };
+        let art = self
+            .shared
+            .art(url.as_deref(), &[], |sizes| sizes.profile, Shape::Square);
+        art.image
+    }
+
+    pub(super) fn user_profile_arrived(&self, id: String, found: Option<Arc<Profile>>) {
+        let Some(url) = found.and_then(|profile| profile.image_url.clone()) else {
+            return;
+        };
+        let mut pictures = self.songs.owner_pictures.borrow_mut();
+        pictures.insert(id, Some(url));
+        drop(pictures);
+        self.show_owner_picture();
     }
 
     pub(super) fn show_album_saved(&self) {
@@ -920,6 +963,7 @@ fn about_playlist(card: &Card) -> About {
         owner_uri: known
             .filter(|about| !about.owner_id.is_empty())
             .map_or_else(String::new, |about| links::user(&about.owner_id)),
+        owner_id: known.map_or_else(String::new, |about| about.owner_id.clone()),
         owned: card.owned,
         editable: card.editable,
         public: known.map(|about| about.public),

@@ -1,9 +1,10 @@
 //! Tests reordering, menus, the library's order and playlist pictures.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use spowify_core::PlaylistLayout;
-use spowify_core::spotify::{PlaylistCover, PlaylistEdit, PlaylistSettings};
+use spowify_core::spotify::{PlaylistCover, PlaylistEdit, PlaylistSettings, Profile};
 
 use super::*;
 use crate::backend::SongEdit;
@@ -738,4 +739,92 @@ fn the_owner_opens_in_spotify() {
     assert!(
         matches!(&commands[..], [Command::OpenInSpotify(uri)] if uri.starts_with("spotify:user:"))
     );
+}
+
+/// Returns the users whose profiles were asked for.
+fn profiles_asked(app: &Harness) -> Vec<String> {
+    let requests = app.sent().into_iter();
+    requests
+        .filter_map(|request| match request {
+            Request::UserProfile(id) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn profile_of(user: &str) -> Event {
+    let url = format!("https://covers.invalid/{user}");
+    Event::UserProfile {
+        id: user.into(),
+        found: Some(Arc::new(Profile {
+            id: user.into(),
+            name: user.into(),
+            image_url: Some(url),
+        })),
+    }
+}
+
+fn picture_arrives(app: &Harness, user: &str) {
+    let side = app.window.global::<Theme>().get_control_height() as u32;
+    app.ui.event(Event::Cover {
+        key: CoverKey {
+            url: format!("https://covers.invalid/{user}"),
+            side,
+            shape: Shape::Square,
+        },
+        picture: Some(crate::covers::Picture::from(crate::covers::Pixels::new(
+            side, side,
+        ))),
+    });
+}
+
+#[test]
+fn another_owner_shows_their_picture_once_it_is_known() {
+    let app = harness();
+    app.load_library();
+    let page = app.window.global::<Songs>();
+    let width = || page.get_owner_picture().size().width;
+    app.open(&playlist(2).uri);
+    assert_eq!(profiles_asked(&app), ["sana"]);
+    assert_eq!(width(), 0);
+    assert_eq!(page.get_owner_initial(), "S");
+
+    app.ui.event(profile_of("sana"));
+    picture_arrives(&app, "sana");
+    assert!(width() > 0);
+
+    app.open(&playlist(5).uri);
+    assert_eq!(profiles_asked(&app), ["theo"]);
+    assert_eq!(width(), 0, "another owner");
+    // A late answer for the last playlist's owner.
+    app.ui.event(profile_of("sana"));
+    assert_eq!(width(), 0);
+    app.ui.event(Event::UserProfile {
+        id: "theo".into(),
+        found: None,
+    });
+    assert_eq!(width(), 0);
+    assert_eq!(page.get_owner_initial(), "T");
+    assert!(profiles_asked(&app).is_empty(), "not again and again");
+
+    app.open(&playlist(2).uri);
+    assert!(width() > 0);
+    assert!(profiles_asked(&app).is_empty(), "already known");
+    app.open(&playlist(5).uri);
+    assert_eq!(profiles_asked(&app), ["theo"], "tried once more");
+}
+
+#[test]
+fn the_users_own_playlists_ask_for_no_profile() {
+    let app = harness();
+    app.load_library();
+    app.ui.event(Event::Profile(Ok(Profile {
+        id: "robin".into(),
+        name: "Robin".into(),
+        image_url: None,
+    })));
+
+    app.open(&playlist(0).uri);
+
+    assert!(profiles_asked(&app).is_empty());
 }

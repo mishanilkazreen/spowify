@@ -11,6 +11,7 @@ use spowify_core::spotify::{
     Playback, PlaylistCover, PlaylistDetail, PlaylistEdit, PlaylistSettings, Profile, Release,
     ReleaseGroup, SearchKind, SearchResults, TimeRange, TrackRow,
 };
+use spowify_extras::Artist;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::backend::{Backend, Command, SongEdit};
@@ -119,6 +120,10 @@ pub enum Request {
         id: String,
         epoch: u32,
     },
+    /// Loads what the extra features know about an artist.
+    ArtistExtras(String),
+    /// Loads another user's name and picture from the extra features.
+    UserProfile(String),
     /// Loads the playing song's artist for the Now playing panel.
     NowArtist(String),
     /// Loads numbers about the playing song's artist.
@@ -245,6 +250,15 @@ pub enum Event {
     Artist {
         epoch: u32,
         detail: Result<Box<ArtistDetail>>,
+    },
+    ArtistExtras {
+        id: String,
+        /// `None` if the extra features can't tell.
+        found: Option<Arc<Artist>>,
+    },
+    UserProfile {
+        id: String,
+        found: Option<Arc<Profile>>,
     },
     NowArtist {
         id: String,
@@ -442,6 +456,14 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
         Request::Artist { id, epoch } => Event::Artist {
             epoch,
             detail: backend.artist(&id).await.map(Box::new),
+        },
+        Request::ArtistExtras(id) => Event::ArtistExtras {
+            found: backend.extras_artist(&id).await,
+            id,
+        },
+        Request::UserProfile(id) => Event::UserProfile {
+            found: backend.extras_profile(&id).await,
+            id,
         },
         Request::NowArtist(id) => Event::NowArtist {
             card: backend.artist_card(&id).await.map(Box::new),

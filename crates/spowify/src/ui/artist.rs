@@ -1,6 +1,9 @@
 //! Handles the artist page and the lists of all releases.
 
+mod extras;
+
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use slint::{ComponentHandle, ModelRc, Timer, VecModel};
@@ -15,11 +18,12 @@ use super::{Place, Ui};
 use crate::backend::Command;
 use crate::controller::Request;
 use crate::covers::Shape;
-use crate::format::{albums, clock, singles_and_eps};
+use crate::format::{albums, clock, grouped, monthly_listeners, singles_and_eps};
 use crate::library::Pager;
 use crate::models::Rows;
 use crate::recent::Recent;
 use crate::{AppWindow, Artist, CardRow, ReleaseKind, Releases, SongRow};
+use extras::Extra;
 
 /// The groups of the discography, in the order of their tabs.
 const DISCOGRAPHY: [ReleaseGroup; 3] = [
@@ -57,8 +61,9 @@ struct Profile {
     asked: Option<u32>,
     failed: bool,
     facts: Option<ArtistFacts>,
-    /// `None` until the songs have loaded.
+    /// The songs found with the Web API, once they have loaded.
     songs: Option<Vec<Rc<Track>>>,
+    extra: Extra,
     top_songs: Option<Vec<Rc<Track>>>,
     shelves: [Shelf; 4],
     /// The tab the user chose in the discography.
@@ -108,6 +113,7 @@ impl Profile {
         };
         let first_year = self.facts.as_ref().and_then(|f| f.first_year.as_ref());
         let facts = [
+            self.extra.monthly_listeners.map(monthly_listeners),
             total(ReleaseGroup::Albums).map(albums),
             total(ReleaseGroup::Singles).map(singles_and_eps),
             first_year.map(|year| format!("Active since {year}")),
@@ -127,6 +133,9 @@ pub struct ArtistState {
     slow: Timer,
     songs: Rc<Rows<Track, SongRow>>,
     top_songs: Rc<Rows<Track, SongRow>>,
+    /// The play counts of the songs on show, by URI.
+    plays: Rc<RefCell<Rc<HashMap<String, u64>>>>,
+    related: Rc<Rows<Card, CardRow>>,
     discography: Rc<Rows<Release, CardRow>>,
     appears_on: Rc<Rows<Release, CardRow>>,
     /// The group on the page with all releases.
@@ -150,13 +159,32 @@ impl ArtistState {
                 ..shared.card_row(&release.album, |sizes| sizes.card)
             }))
         };
+        let plays: Rc<RefCell<Rc<HashMap<String, u64>>>> = Rc::default();
+        let counted_songs = {
+            let (shared, plays) = (Rc::clone(shared), Rc::clone(&plays));
+            Rc::new(Rows::new(move |track: &Track| {
+                let count = plays.borrow().get(&track.uri).copied();
+                SongRow {
+                    plays: count.map(grouped).unwrap_or_default().into(),
+                    ..shared.song_row(track, clock(track.duration_ms))
+                }
+            }))
+        };
+        let related = {
+            let shared = Rc::clone(shared);
+            Rc::new(Rows::new(move |card: &Card| {
+                shared.card_row(card, |sizes| sizes.card)
+            }))
+        };
         Self {
             open: RefCell::default(),
             recent: RefCell::default(),
             epoch: Cell::new(0),
             slow: Timer::default(),
-            songs: songs(),
+            songs: counted_songs,
             top_songs: songs(),
+            plays,
+            related,
             discography: releases(|_, card| kind_and_year(card)),
             appears_on: releases(Shared::card_detail),
             all_of: Cell::new(None),
@@ -170,6 +198,7 @@ impl ArtistState {
         let open = self.open.borrow();
         let profile = open.as_ref()?;
         let artist = profile.card.as_ref().filter(|card| card.uri == uri);
+        let artist = artist.or_else(|| profile.extra.related.iter().find(|card| card.uri == uri));
         artist.cloned().or_else(|| {
             let mut releases = profile.shelves.iter().flat_map(|shelf| &shelf.releases);
             let release = releases.find(|release| release.album.uri == uri)?;
@@ -195,6 +224,7 @@ impl ArtistState {
         for rows in [&self.discography, &self.appears_on, &self.all] {
             rows.refresh(|release| matches(&release.album));
         }
+        self.related.refresh(matches);
     }
 
     fn id(&self) -> Option<String> {
@@ -228,6 +258,7 @@ impl ArtistState {
             failed: false,
             facts: None,
             songs: None,
+            extra: Extra::default(),
             top_songs: None,
             shelves: std::array::from_fn(|_| Shelf {
                 pages: Pager::starting_at(self.next_epoch()),
@@ -274,8 +305,13 @@ impl ArtistState {
         let open = self.open.borrow();
         let profile = open.as_ref();
         let songs = |songs: Option<&Vec<Rc<Track>>>| songs.cloned().unwrap_or_default();
+        let extra = profile.map(|p| &p.extra);
+        *self.plays.borrow_mut() = extra.map(|e| Rc::clone(&e.plays)).unwrap_or_default();
+        let popular = extra.map(|e| &e.popular).filter(|found| !found.is_empty());
         self.songs
-            .show(songs(profile.and_then(|p| p.songs.as_ref())));
+            .show(songs(popular.or(profile.and_then(|p| p.songs.as_ref()))));
+        self.related
+            .show(extra.map(|e| e.related.clone()).unwrap_or_default());
         self.top_songs
             .show(songs(profile.and_then(|p| p.top_songs.as_ref())));
         let releases = |group: Option<ReleaseGroup>| {
@@ -333,6 +369,7 @@ impl Ui {
         artist.set_top_songs(ModelRc::from(Rc::clone(&state.top_songs)));
         artist.set_discography(ModelRc::from(Rc::clone(&state.discography)));
         artist.set_appears_on(ModelRc::from(Rc::clone(&state.appears_on)));
+        artist.set_related(ModelRc::from(Rc::clone(&state.related)));
         artist.on_need_more(self.on_value(|ui, kind| ui.load_releases(group_of(kind))));
         artist.on_retry(self.on(|ui| ui.retry_artist()));
         artist.on_play(self.on(|ui| {
@@ -457,16 +494,21 @@ impl Ui {
             return;
         };
         let epoch = self.artist.next_epoch();
-        let (mut needs_card, mut needs_top) = (false, false);
+        let (mut needs_card, mut needs_top, mut needs_extra) = (false, false, false);
         self.artist.change(&id, |profile| {
+            needs_extra = profile.extra.ask();
             // Without songs, the card is loaded again to know the name to search for.
-            needs_card = profile.asked.is_none() && profile.songs.is_none();
+            needs_card =
+                profile.asked.is_none() && (profile.card.is_none() || profile.needs_songs());
             if needs_card {
                 profile.asked = Some(epoch);
                 profile.failed = false;
             }
             needs_top = profile.top_songs.is_none();
         });
+        if needs_extra {
+            self.send(Request::ArtistExtras(id.clone()));
+        }
         if needs_card {
             self.send(Request::Artist {
                 id: id.clone(),
@@ -532,7 +574,8 @@ impl Ui {
             Err(_) => self.artist.id(),
         };
         let Some(id) = id else { return };
-        let mut has_name = None;
+        let mut arrived = false;
+        let mut name = None;
         let mut error = None;
         self.artist.change(&id, |profile| {
             if profile.asked != Some(epoch) {
@@ -541,8 +584,9 @@ impl Ui {
             profile.asked = None;
             match detail {
                 Ok(detail) => {
-                    has_name = Some(detail.card.name.clone());
+                    arrived = true;
                     profile.card = Some(Rc::new(detail.card));
+                    name = profile.name_to_search();
                 }
                 Err(failure) => {
                     profile.failed = true;
@@ -550,8 +594,10 @@ impl Ui {
                 }
             }
         });
-        if let Some(name) = has_name {
+        if arrived && !self.artist.is_asking_extras(&id) {
             self.artist.slow.stop();
+        }
+        if let Some(name) = name {
             self.send(Request::ArtistSongs { id, name });
         }
         if let Some(error) = error {
@@ -669,6 +715,12 @@ impl Ui {
             let facts = open.as_ref().map(|profile| profile.facts_line(place));
             artist.set_facts(facts.unwrap_or_default().into());
             artist.set_loading(open.as_ref().is_some_and(|p| p.asked.is_some()));
+            let extra = open.as_ref().map(|p| &p.extra);
+            artist.set_popular(extra.is_some_and(|e| !e.popular.is_empty()));
+            artist.set_songs_pending(
+                open.as_ref()
+                    .is_some_and(|p| p.extra.asking && p.needs_songs()),
+            );
             artist.set_failed(open.as_ref().is_some_and(|p| p.failed));
 
             let tabs = open.as_ref().map(Profile::tabs).unwrap_or_default();

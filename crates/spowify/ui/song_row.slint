@@ -28,11 +28,13 @@ export component CompactSong inherits Rectangle {
     in property <int> index;
     in property <bool> can-play;
     in property <length> time-width: 38px;
+    // 0 leaves the play counts out.
+    in property <length> plays-width;
     callback play();
 
     height: Theme.compact-height;
     accessible-role: list-item;
-    accessible-label: song.title + " by " + song.artist + (song.explicit ? ", explicit" : "") + (song.time == "" ? "" : ", " + song.time);
+    accessible-label: song.title + " by " + song.artist + (song.explicit ? ", explicit" : "") + (song.plays == "" ? "" : ", " + song.plays + " plays") + (song.time == "" ? "" : ", " + song.time);
     accessible-item-index: index;
 
     area := Draggable {
@@ -59,6 +61,7 @@ export component CompactSong inherits Rectangle {
             cross-axis-alignment: center;
             Cover { side: Theme.cover-row; source: song.cover; }
             SongNames { song: root.song; opacity: root.song.playable ? 1 : 0.5; }
+            if root.plays-width > 0px: Detail { min-width: root.plays-width; text: song.plays; horizontal-alignment: right; }
             SaveButton { uri: song.uri; title: song.title; saved: song.saved; }
             Rectangle {
                 height: 100%;
@@ -87,6 +90,7 @@ export component SongGrid inherits Rectangle {
     // The most songs to show.
     in property <int> most: 1000;
     in property <bool> single-column;
+    in property <bool> plays;
     property <int> count: min(most, songs.length);
     property <int> columns: !single-column && root.width > 580px ? 2 : 1;
     property <length> column-width: (root.width - (columns - 1) * 24px) / columns;
@@ -100,6 +104,7 @@ export component SongGrid inherits Rectangle {
         song: root.songs[i];
         index: i;
         can-play: true;
+        plays-width: root.plays && root.width > 480px ? 96px : 0px;
         play => { root.play(i); }
     }
 }

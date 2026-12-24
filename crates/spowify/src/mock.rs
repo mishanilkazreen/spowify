@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::{SecondsFormat, TimeDelta, Utc};
@@ -21,6 +21,7 @@ use spowify_core::spotify::{
     SearchKind, SearchResults, TimeRange, TrackRow,
 };
 use spowify_core::{ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
+use spowify_extras::{Artist, PopularSong};
 use tokio::sync::watch;
 
 use crate::backend::{Backend, Command, SongEdit};
@@ -225,6 +226,48 @@ pub fn artist_detail(n: usize) -> ArtistDetail {
         card: artist(n),
         albums: albums_by(n, 0),
     }
+}
+
+/// Returns what the extra features know about an artist.
+pub fn artist_extras(n: usize) -> Artist {
+    let id = artist(n).id;
+    let theirs = (0..SONGS)
+        .map(|song| track_row(song).track)
+        .filter(|song| song.artists.iter().any(|a| a.id.as_ref() == Some(&id)));
+    let popular = theirs.rev().take(FOUND).zip(0u64..);
+    let others = (0..ARTISTS.len()).filter(|other| *other != n);
+    Artist {
+        name: artist(n).name,
+        monthly_listeners: Some(12_345_678 / (n as u64 + 1)),
+        followers: None,
+        world_rank: None,
+        biography: None,
+        header_url: None,
+        top_cities: Vec::new(),
+        popular: popular
+            .map(|(track, place)| PopularSong {
+                // One count is missing, as happens with new songs.
+                plays: (place != 2).then(|| 98_765_432 / (place + 1)),
+                track,
+            })
+            .collect(),
+        related: others
+            .map(|other| Card {
+                subtitle: String::new(),
+                ..artist(other)
+            })
+            .collect(),
+    }
+}
+
+/// Returns another user's profile.
+fn user_profile(id: &str) -> Option<Profile> {
+    let name = PEOPLE.iter().find(|name| name.to_lowercase() == id)?;
+    Some(Profile {
+        id: id.into(),
+        name: (*name).into(),
+        image_url: (*name != "Theo").then(|| "https://covers.invalid/152".into()),
+    })
 }
 
 pub fn artist_facts(n: usize) -> ArtistFacts {
@@ -527,6 +570,15 @@ impl Mock {
     #[cfg(test)]
     pub fn refuse_next_edit(&self) {
         self.refuses.store(true, Ordering::SeqCst);
+    }
+
+    fn has_extras(&self) -> bool {
+        *lock(&self.extras) == ExtrasChoice::Accepted
+    }
+
+    #[cfg(test)]
+    pub fn turn_extras_off(&self) {
+        *lock(&self.extras) = ExtrasChoice::Declined;
     }
 
     #[cfg(test)]
@@ -1187,6 +1239,17 @@ impl Backend for Mock {
             | Command::SavePlaylistLayout(_) => {}
         }
         Ok(())
+    }
+
+    async fn extras_artist(&self, id: &str) -> Option<Arc<Artist>> {
+        let n = made_up(id, 'r').ok()?;
+        self.has_extras()
+            .then(|| Arc::new(artist_extras(n as usize)))
+    }
+
+    async fn extras_profile(&self, user: &str) -> Option<Arc<Profile>> {
+        let found = user_profile(user)?;
+        self.has_extras().then(|| Arc::new(found))
     }
 
     async fn extras_choice(&self) -> Option<ExtrasChoice> {
