@@ -1,6 +1,6 @@
 [package]
 name = "spowify-core"
-version = "0.1.0"
+version.workspace = true
 description = "Playback, sign-in and Spotify requests for Spowify"
 authors = ["mishanil"]
 edition = "2024"
@@ -22,6 +22,8 @@ tokio = { workspace = true }
 tokio-tungstenite = "0.30.0"
 tracing = { workspace = true }
 url = "2.5.9"
+
+[target."cfg(windows)".dependencies]
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [target."cfg(not(windows))".dependencies]

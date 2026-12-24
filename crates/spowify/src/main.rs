@@ -55,7 +55,7 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 fn main() -> Result<(), Box<dyn Error>> {
     let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "spowify_native=info,spowify_core=info".into());
+        .unwrap_or_else(|_| "spowify=info,spowify_core=info".into());
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()

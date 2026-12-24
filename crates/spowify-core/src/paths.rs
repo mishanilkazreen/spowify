@@ -12,8 +12,7 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// Returns the app's folders, which match the ones Tauri uses. Returns `None` if there is no
-    /// home folder.
+    /// Returns the app's folders. Returns `None` if there is no home folder.
     #[must_use]
     pub fn standard() -> Option<Self> {
         Some(Self {

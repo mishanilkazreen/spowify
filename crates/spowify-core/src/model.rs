@@ -1,5 +1,4 @@
 //! Types shared by the player, the Web API client and the interface.
-//! They mirror `src/lib/contract.ts`.
 
 use serde::{Deserialize, Serialize};
 

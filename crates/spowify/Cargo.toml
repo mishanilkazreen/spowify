@@ -1,11 +1,15 @@
 [package]
 # Becomes "spowify" once the web version in src-tauri is gone.
 name = "spowify-native"
-version = "0.1.0"
+version.workspace = true
 description = "A lightweight desktop music client"
 authors = ["mishanil"]
 edition = "2024"
 publish = false
+
+[[bin]]
+name = "spowify"
+path = "src/main.rs"
 
 [features]
 # The GPU renderer, for machines where drawing on the processor is too slow.
@@ -33,3 +37,41 @@ slint-build = "=1.19.1"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1.34"
+
+# Settings for `cargo packager --release`, which builds the installers.
+[package.metadata.packager]
+before-packaging-command = "cargo build --release --locked -p spowify-native"
+product-name = "Spowify"
+# Also the name of the folders with the user's data, so it must match spowify-core/src/paths.rs.
+identifier = "app.spowify.desktop"
+publisher = "mishanil"
+category = "Music"
+long-description = "Plays music from Spotify Premium through Soloist, Spotify's headless player. Not made or endorsed by Spotify."
+icons = ["icons/window.png", "icons/icon-512.png"]
+resources = [
+    { src = "ui/fonts/OFL.txt", target = "licenses/Figtree-OFL.txt" },
+    { src = "ui/icons/LICENSE", target = "licenses/Lucide-ISC.txt" },
+]
+
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"
+installer-icon = "icons/app.ico"
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+
+[package.metadata.packager.deb]
+section = "sound"
+# Most of these are loaded while running, so tools that inspect the program don't list them.
+depends = [
+    "libc6 (>= 2.35)",
+    "libfontconfig1",
+    "libgcc-s1",
+    "libwayland-client0",
+    "libx11-6",
+    "libx11-xcb1",
+    "libxcursor1",
+    "libxi6",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+]

@@ -2,6 +2,9 @@
 members = ["crates/spowify", "crates/spowify-core", "src-tauri"]
 resolver = "3"
 
+[workspace.package]
+version = "0.1.0"
+
 [workspace.dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "form", "query", "stream", "rustls"] }
 serde = { version = "1", features = ["derive"] }

@@ -16,7 +16,9 @@ const MACOS_BUTTONS: f32 = 72.0;
 pub fn prepare() -> Result<(), PlatformError> {
     BackendSelector::new()
         .with_winit_window_attributes_hook(attributes)
-        .select()
+        .select()?;
+    // Linux desktops use this to find the icon, so it must match the name of the .desktop file.
+    slint::set_xdg_app_id("spowify")
 }
 
 #[cfg(windows)]

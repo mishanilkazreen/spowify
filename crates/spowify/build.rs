@@ -11,6 +11,8 @@ fn main() {
         println!("cargo:rerun-if-changed=icons/app.ico");
         winresource::WindowsResource::new()
             .set_icon("icons/app.ico")
+            .set("ProductName", "Spowify")
+            .set("FileDescription", "Spowify")
             .compile()
             .expect("the icon can be added to the program");
     }
