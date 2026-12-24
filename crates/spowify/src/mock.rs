@@ -24,7 +24,7 @@ use spowify_core::{ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
 use spowify_extras::{Artist, PopularSong};
 use tokio::sync::watch;
 
-use crate::backend::{Backend, Command, FoundLyrics, SongEdit};
+use crate::backend::{Backend, Command, FoundLyrics, Plays, SongEdit};
 use crate::covers::Fetch;
 use crate::format::now_ms;
 
@@ -226,6 +226,18 @@ pub fn artist_detail(n: usize) -> ArtistDetail {
         card: artist(n),
         albums: albums_by(n, 0),
     }
+}
+
+/// Returns how often each song of an album was played.
+pub fn album_plays(n: u32) -> Plays {
+    (0..ALBUM_SONGS)
+        // One count is missing, as happens with new songs.
+        .filter(|at| *at != 2)
+        .map(|at| {
+            let song = track_row(n * ALBUM_SONGS + at).track;
+            (song.uri, 98_765_432 / u64::from(at + 1))
+        })
+        .collect()
 }
 
 /// Returns what the extra features know about an artist.
@@ -1251,6 +1263,11 @@ impl Backend for Mock {
     async fn extras_profile(&self, user: &str) -> Option<Arc<Profile>> {
         let found = user_profile(user)?;
         self.has_extras().then(|| Arc::new(found))
+    }
+
+    async fn extras_album_plays(&self, id: &str) -> Option<Arc<Plays>> {
+        let n = made_up(id, 'a').ok()?;
+        self.has_extras().then(|| Arc::new(album_plays(n)))
     }
 
     async fn extras_choice(&self) -> Option<ExtrasChoice> {

@@ -29,7 +29,9 @@ use crate::backend::{Command, FoundLyrics};
 use crate::controller::{Event, Placed, Request, Shelf};
 use crate::covers::{CoverKey, Loader, Shape};
 use crate::frame::WindowInput;
-use crate::mock::{self, album, album_detail, artist, artist_detail, playlist, track_row};
+use crate::mock::{
+    self, album, album_detail, album_plays, artist, artist_detail, playlist, track_row,
+};
 use crate::ui::Ui;
 use crate::{
     AppWindow, Artist, Burrow, ColumnWidths, DialogKind, Dialogs, Frame, Home, Kind, Library,
@@ -1152,6 +1154,126 @@ fn a_failed_search_can_be_tried_again() {
         .invoke_accessible_default_action();
 
     assert_eq!(app.searched(), ["moss"]);
+}
+
+/// Opens an album and returns the epoch of the request for its songs.
+fn open_album(app: &Harness, n: u32) -> u32 {
+    app.open(&album(n).uri);
+    app.epoch()
+}
+
+fn album_arrives(app: &Harness, epoch: u32, n: u32) {
+    app.ui.event(Event::Album {
+        epoch,
+        detail: Ok(Box::new(album_detail(n))),
+    });
+}
+
+fn plays_arrive(app: &Harness, n: u32) {
+    app.ui.event(Event::AlbumPlays {
+        id: album(n).id,
+        found: Some(Arc::new(album_plays(n))),
+    });
+}
+
+/// Returns the play counts shown, or `None` without the column.
+fn shown_plays(app: &Harness) -> Option<Vec<SharedString>> {
+    let page = app.window.global::<Songs>();
+    let plays = page.get_rows().iter().map(|row| row.plays).collect();
+    page.get_has_plays().then_some(plays)
+}
+
+#[test]
+fn an_album_asks_for_its_play_counts() {
+    let app = harness();
+    app.load_library();
+    app.sent();
+    app.open(&album(2).uri);
+
+    let asked = |r: &Request| matches!(r, Request::AlbumPlays(id) if *id == album(2).id);
+    assert!(app.sent().iter().any(asked));
+}
+
+fn assert_plays_show(app: &Harness) {
+    app.wait(300);
+    let plays = shown_plays(app).expect("the column shows");
+    assert_eq!(plays.len(), 8);
+    assert_eq!(plays[..3], ["98,765,432", "49,382,716", ""]);
+    let label = app.song(16).accessible_label().unwrap_or_default();
+    assert!(label.contains("98,765,432 plays"), "{label}");
+}
+
+#[test]
+fn play_counts_can_come_before_the_songs() {
+    let app = harness();
+    app.load_library();
+    let epoch = open_album(&app, 2);
+    plays_arrive(&app, 2);
+    album_arrives(&app, epoch, 2);
+    assert_plays_show(&app);
+}
+
+#[test]
+fn play_counts_can_come_after_the_songs() {
+    let app = harness();
+    app.load_library();
+    let epoch = open_album(&app, 2);
+    album_arrives(&app, epoch, 2);
+    app.wait(300);
+    assert_eq!(shown_plays(&app), None);
+    plays_arrive(&app, 2);
+    assert_plays_show(&app);
+}
+
+#[test]
+fn an_album_without_play_counts_has_no_column() {
+    let app = harness();
+    app.load_library();
+    let epoch = open_album(&app, 2);
+    album_arrives(&app, epoch, 2);
+    app.ui.event(Event::AlbumPlays {
+        id: album(2).id,
+        found: None,
+    });
+
+    assert_eq!(app.titles().len(), 8);
+    assert_eq!(shown_plays(&app), None);
+}
+
+#[test]
+fn play_counts_for_another_page_are_ignored() {
+    let app = harness();
+    app.load_library();
+    let epoch = open_album(&app, 2);
+    album_arrives(&app, epoch, 2);
+    plays_arrive(&app, 3);
+    assert_eq!(shown_plays(&app), None);
+
+    plays_arrive(&app, 2);
+    app.open(&playlist(0).uri);
+    app.playlist_arrives(app.epoch(), detail(playlist(0), 5));
+    assert_eq!(app.titles().len(), 5);
+    assert_eq!(shown_plays(&app), None);
+}
+
+#[test]
+fn signing_out_forgets_play_counts() {
+    let app = harness();
+    app.load_library();
+    let epoch = open_album(&app, 2);
+    album_arrives(&app, epoch, 2);
+    plays_arrive(&app, 2);
+    app.ui.setup(&SetupStatus {
+        has_client_id: true,
+        signed_in: false,
+        soloist: SoloistStatus::NotInstalled,
+    });
+    app.sign_in();
+    let epoch = open_album(&app, 2);
+    album_arrives(&app, epoch, 2);
+
+    assert_eq!(app.titles().len(), 8);
+    assert_eq!(shown_plays(&app), None);
 }
 
 #[test]

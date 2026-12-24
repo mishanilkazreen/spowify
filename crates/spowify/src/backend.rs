@@ -1,5 +1,6 @@
 //! Defines what the interface needs from the rest of the app.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,9 @@ use crate::links;
 
 /// How long to wait for the extra features before going on without them.
 const EXTRAS_PATIENCE: Duration = Duration::from_secs(5);
+
+/// Play counts by song URI.
+pub type Plays = HashMap<String, u64>;
 
 /// The lyrics found for a song.
 pub struct FoundLyrics {
@@ -245,6 +249,9 @@ pub trait Backend: Send + Sync + 'static {
     fn extras_artist(&self, id: &str) -> impl Future<Output = Option<Arc<Artist>>> + Send;
     /// Loads another user's name and picture. `None` if the extra features can't.
     fn extras_profile(&self, user: &str) -> impl Future<Output = Option<Arc<Profile>>> + Send;
+
+    /// Loads an album's play counts by song URI. `None` if the extra features can't.
+    fn extras_album_plays(&self, id: &str) -> impl Future<Output = Option<Arc<Plays>>> + Send;
     /// Returns the saved choice about the extra features, or `None` if they can't run.
     fn extras_choice(&self) -> impl Future<Output = Option<ExtrasChoice>> + Send;
     /// Sets the signed-in account of the extra features. `None` disconnects them.
@@ -637,6 +644,11 @@ impl Backend for Live {
     async fn extras_profile(&self, user: &str) -> Option<Arc<Profile>> {
         let extras = self.extras.as_ref()?;
         optional("a user's profile", Source::profile(extras, user)).await
+    }
+
+    async fn extras_album_plays(&self, id: &str) -> Option<Arc<Plays>> {
+        let extras = self.extras.as_ref()?;
+        optional("an album's play counts", extras.album_plays(id)).await
     }
 
     async fn extras_choice(&self) -> Option<ExtrasChoice> {

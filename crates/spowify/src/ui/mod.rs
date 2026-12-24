@@ -684,6 +684,7 @@ impl Ui {
             Event::Playlist { epoch, detail } => self.playlist_arrived(epoch, detail),
             Event::Album { epoch, detail } => self.album_arrived(epoch, detail),
             Event::Artist { epoch, detail } => self.artist_arrived(epoch, detail),
+            Event::AlbumPlays { id, found } => self.album_plays_arrived(&id, found),
             Event::ArtistExtras { id, found } => self.artist_extras_arrived(&id, found),
             Event::UserProfile { id, found } => self.user_profile_arrived(id, found),
             Event::NowArtist { id, card } => self.now_artist_arrived(id, card),

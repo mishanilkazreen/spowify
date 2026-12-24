@@ -14,7 +14,7 @@ use spowify_core::spotify::{
 use spowify_extras::Artist;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::backend::{Backend, Command, FoundLyrics, SongEdit};
+use crate::backend::{Backend, Command, FoundLyrics, Plays, SongEdit};
 use crate::covers::{CoverKey, Picture};
 
 /// The largest picture file to read.
@@ -122,6 +122,8 @@ pub enum Request {
     },
     /// Loads what the extra features know about an artist.
     ArtistExtras(String),
+    /// Loads how often each song of an album was played.
+    AlbumPlays(String),
     /// Loads another user's name and picture from the extra features.
     UserProfile(String),
     /// Loads the playing song's artist for the Now playing panel.
@@ -250,6 +252,10 @@ pub enum Event {
     Artist {
         epoch: u32,
         detail: Result<Box<ArtistDetail>>,
+    },
+    AlbumPlays {
+        id: String,
+        found: Option<Arc<Plays>>,
     },
     ArtistExtras {
         id: String,
@@ -456,6 +462,10 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
         Request::Artist { id, epoch } => Event::Artist {
             epoch,
             detail: backend.artist(&id).await.map(Box::new),
+        },
+        Request::AlbumPlays(id) => Event::AlbumPlays {
+            found: backend.extras_album_plays(&id).await,
+            id,
         },
         Request::ArtistExtras(id) => Event::ArtistExtras {
             found: backend.extras_artist(&id).await,

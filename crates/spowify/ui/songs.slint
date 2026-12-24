@@ -187,11 +187,13 @@ component Tools inherits HorizontalLayout {
 
 component TableHead inherits VerticalLayout {
     in property <length> album-width;
+    in property <length> plays-width;
     Columns {
         height: 37px;
         Detail { width: 28px; text: "#"; horizontal-alignment: center; font-weight: Theme.strong; }
         Detail { text: "Title"; horizontal-stretch: 1; preferred-width: 0px; font-weight: Theme.strong; }
         if root.album-width > 0px: Detail { text: "Album"; width: root.album-width; font-weight: Theme.strong; }
+        if root.plays-width > 0px: Detail { text: "Plays"; width: root.plays-width; horizontal-alignment: right; font-weight: Theme.strong; }
         Rectangle { width: Theme.control-height; }
         Rectangle {
             width: 44px;
@@ -204,10 +206,11 @@ component TableHead inherits VerticalLayout {
 component TableRow inherits ListRow {
     in property <SongRow> song;
     in property <length> album-width;
+    in property <length> plays-width;
     height: Theme.song-height;
     drag-uri: song.saved == Saved.none && !Songs.can-move ? "" : song.uri;
     origin: Origin.page;
-    label: song.title + " by " + song.artist + (song.explicit ? ", explicit" : "") + ", " + song.time + (song.current ? ", now playing" : "") + (song.playable ? "" : ", not available");
+    label: song.title + " by " + song.artist + (song.explicit ? ", explicit" : "") + ", " + song.time + (song.plays == "" ? "" : ", " + song.plays + " plays") + (song.current ? ", now playing" : "") + (song.playable ? "" : ", not available");
     Columns {
         Rectangle {
             property <bool> can-play: song.playable && (root.hovered || root.ring);
@@ -233,6 +236,7 @@ component TableRow inherits ListRow {
             alignment: start;
             PageLink { to: song.album; font-size: Theme.text-size; }
         }
+        if root.plays-width > 0px: Label { width: root.plays-width; text: song.plays; color: Theme.muted; horizontal-alignment: right; }
         SaveButton { uri: song.uri; title: song.title; saved: song.saved; }
         Label { width: 44px; text: song.time; color: Theme.muted; horizontal-alignment: right; }
     }
@@ -256,6 +260,7 @@ export component SongsPage inherits Rectangle {
     property <color> tint: Songs.is-liked-songs ? Theme.liked-page : Theme.tinted(Songs.tint);
     property <bool> narrow: self.width < Theme.narrow;
     property <length> album-width: narrow || Songs.is-album ? 0px : self.width * 21%;
+    property <length> plays-width: !narrow && Songs.has-plays ? 110px : 0px;
 
     // True once the heading and its buttons have scrolled away.
     property <bool> slim: -Songs.scroll > heading.preferred-height + tools.preferred-height;
@@ -342,7 +347,7 @@ export component SongsPage inherits Rectangle {
                     if Songs.editable: Button { icon: Icons.plus; text: "Add songs"; clicked => { Dialogs.open(DialogKind.add-songs); } }
                     if Songs.editable: Button { icon: Icons.edit; text: "Playlist details"; clicked => { Dialogs.open(DialogKind.details); } }
                 }
-                TableHead { album-width: root.album-width; }
+                TableHead { album-width: root.album-width; plays-width: root.plays-width; }
                 Rectangle { height: Theme.gap-small; }
             }
             for slot in view.placeholders: PlaceholderRow {
@@ -358,6 +363,7 @@ export component SongsPage inherits Rectangle {
                 index: self.at;
                 song: Songs.rows[self.at];
                 album-width: root.album-width;
+                plays-width: root.plays-width;
                 selected: keys.selected == self.at;
                 lit: self.song.current;
                 ring: keys.ring && keys.selected == self.at;

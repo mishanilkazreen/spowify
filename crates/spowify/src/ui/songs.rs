@@ -18,11 +18,11 @@ use spowify_core::spotify::{
 use super::editing::Edits;
 use super::shared::{Shared, Sizes, album_kind, link};
 use super::{Ui, initial};
-use crate::backend::Command;
+use crate::backend::{Command, Plays};
 use crate::controller::{Request, Source, album_rows};
 use crate::covers::Shape;
 use crate::filters::SongFilter;
-use crate::format::{clock, hours_and_minutes, plain_text, songs};
+use crate::format::{clock, grouped, hours_and_minutes, plain_text, songs};
 use crate::library::{Pager, play_from};
 use crate::links;
 use crate::lookahead::LookAhead;
@@ -70,6 +70,8 @@ pub struct List {
     pub pages: Pager,
     pub filter: SongFilter,
     pub edits: Edits,
+    /// How often each song of an album was played. `None` until known.
+    plays: Option<Arc<Plays>>,
     /// The version of the playlist these songs are from, if known.
     snapshot: String,
     /// The epoch of the request that checks whether the songs have changed.
@@ -173,6 +175,8 @@ pub struct SongsState {
     /// Shows the placeholders if the songs take long.
     slow: Timer,
     pub rows: Rc<Rows<TrackRow, SongRow>>,
+    /// The open list's play counts, shared with `rows`.
+    plays: Rc<RefCell<Option<Arc<Plays>>>>,
     /// The rows on screen.
     visible: RefCell<Range<usize>>,
     ahead: RefCell<LookAhead>,
@@ -185,6 +189,8 @@ pub struct SongsState {
 impl SongsState {
     pub fn new(shared: &Rc<Shared>) -> Self {
         let shared = Rc::clone(shared);
+        let plays: Rc<RefCell<Option<Arc<Plays>>>> = Rc::default();
+        let open_plays = Rc::clone(&plays);
         Self {
             source: RefCell::default(),
             list: RefCell::default(),
@@ -192,8 +198,14 @@ impl SongsState {
             epoch: Cell::new(0),
             slow: Timer::default(),
             rows: Rc::new(Rows::new(move |row: &TrackRow| {
-                shared.song_row(&row.track, clock(row.track.duration_ms))
+                let plays = open_plays.borrow();
+                let count = plays.as_ref().and_then(|plays| plays.get(&row.track.uri));
+                SongRow {
+                    plays: count.copied().map(grouped).unwrap_or_default().into(),
+                    ..shared.song_row(&row.track, clock(row.track.duration_ms))
+                }
             })),
+            plays,
             visible: RefCell::default(),
             ahead: RefCell::default(),
             look_ahead: Timer::default(),
@@ -239,6 +251,7 @@ impl SongsState {
 
     pub fn show(&self) {
         let list = self.list.borrow();
+        self.plays.replace(list.plays.clone());
         self.rows.show(list.filter.apply(&list.all));
     }
 
@@ -269,6 +282,7 @@ impl SongsState {
         *list = List {
             about: std::mem::take(&mut list.about),
             filter: std::mem::take(&mut list.filter),
+            plays: list.plays.take(),
             ..self.blank_list()
         };
         drop(list);
@@ -369,6 +383,28 @@ impl Ui {
             });
             self.load_songs();
         }
+        self.load_album_plays();
+        self.show_songs_page();
+    }
+
+    /// Asks for the open album's play counts, unless they are known.
+    fn load_album_plays(&self) {
+        if let Some(Source::Album(id)) = self.songs.source()
+            && self.songs.list.borrow().plays.is_none()
+        {
+            self.send(Request::AlbumPlays(id));
+        }
+    }
+
+    pub(super) fn album_plays_arrived(&self, id: &str, found: Option<Arc<Plays>>) {
+        let is_open =
+            matches!(&*self.songs.source.borrow(), Some(Source::Album(open)) if open == id);
+        if !is_open || found.is_none() {
+            return;
+        }
+        self.songs.list.borrow_mut().plays = found;
+        self.songs.show();
+        self.songs.rows.refresh(|_| true);
         self.show_songs_page();
     }
 
@@ -725,6 +761,7 @@ impl Ui {
         self.with_window(|window| {
             let page = window.global::<Songs>();
             page.set_title((&about.title).into());
+            page.set_has_plays(list.plays.as_ref().is_some_and(|plays| !plays.is_empty()));
             let kind = match about.public {
                 Some(true) => "Public playlist",
                 Some(false) => "Private playlist",
