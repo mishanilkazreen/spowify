@@ -27,10 +27,12 @@ use tokio::sync::watch;
 use crate::error::{AppError, ErrorKind, Result};
 
 pub use auth::SignIn;
+pub use catalog::SearchKind;
 pub use cover::PlaylistCover;
-pub use discover::{ArtistFacts, Release, TimeRange};
+pub use discover::{ArtistFacts, Release, ReleaseGroup, TimeRange};
 pub(crate) use ids::is_id;
 pub use library::{SavedSong, SavedSongs, SavedSongsPage};
+pub use playback::RemoteCommand;
 pub use playlists::{PlaylistEdit, PlaylistMove, PlaylistSettings};
 pub use secrets::{KeyringStore, MemoryStore, SecretStore};
 pub use views::{

@@ -333,13 +333,27 @@ impl App {
         self.spotify.play_on(&device_id, request).await
     }
 
-    /// Loads the Spotify Connect devices. This app isn't marked if several devices share its name
-    /// and it isn't active.
+    /// Loads the Spotify Connect devices. Adds this app if Spotify doesn't list it, or if several
+    /// devices share its name.
     pub async fn devices(&self) -> Result<Vec<ConnectDevice>> {
         let mut devices = self.spotify.connect_devices().await?;
         let name = self.player.visible_name();
         if let Some(index) = find_this_device(&devices, &name, self.is_active()) {
             devices[index].is_this_app = true;
+        } else {
+            let state = self.player.state();
+            let state = state.borrow();
+            devices.push(ConnectDevice {
+                id: None,
+                name,
+                kind: "Computer".into(),
+                active: state.active,
+                restricted: false,
+                private_session: false,
+                volume: Some(state.volume),
+                supports_volume: true,
+                is_this_app: true,
+            });
         }
         Ok(devices)
     }

@@ -1,5 +1,7 @@
 //! Loads and edits playlists.
 
+use std::time::Duration;
+
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -10,6 +12,9 @@ use super::{PlaylistCover, SpotifyClient, http, ids, internal, invalid, lock, wi
 
 const TRACKS_LIMIT: &str = "100";
 const EDIT_BATCH: usize = 100;
+/// How often to look again if a removed song still shows up.
+const REMOVAL_CHECKS: u32 = 3;
+const REMOVAL_WAIT: Duration = Duration::from_millis(400);
 const OWNER_ONLY: &str = "Only the playlist's owner can change this.";
 const ITEM_KINDS: &[&str] = &["track", "episode"];
 const ITEM_TYPES: &str = "track,episode";
@@ -204,6 +209,118 @@ impl SpotifyClient {
         Ok(())
     }
 
+    /// Removes the song at `position` and keeps its other copies. Returns how many copies Spotify
+    /// removed as well and had to be added again. `copies` says how often the playlist has the
+    /// song, or `None` if that isn't known.
+    pub async fn remove_copy(
+        &self,
+        id: &str,
+        uri: &str,
+        position: u32,
+        copies: Option<u32>,
+    ) -> Result<u32> {
+        ids::uri(uri, ITEM_KINDS)?;
+        if copies == Some(1) {
+            self.remove_from_playlist(id, &[uri.to_owned()]).await?;
+            return Ok(0);
+        }
+
+        let path = items_path(id)?;
+        let _edit = self.inner.playlist_edit.lock().await;
+        self.refresh_snapshot(id).await?;
+        let mut expected = self.playlist_uris(id).await?;
+        let index = usize::try_from(position).unwrap_or(usize::MAX);
+        if expected.get(index).is_none_or(|found| found != uri) {
+            return Err(invalid("This playlist has changed. Try again."));
+        }
+        let is_only_copy = count(&expected, uri) == 1;
+        let item = if is_only_copy {
+            json!({"uri": uri})
+        } else {
+            json!({"uri": uri, "positions": [position]})
+        };
+        let body = self.with_snapshot(id, json!({"items": [item]}));
+        self.edit_items(id, Method::DELETE, &path, body).await?;
+        if is_only_copy {
+            return Ok(0);
+        }
+
+        // Spotify only documents `positions` for local files, and may remove every copy.
+        expected.remove(index);
+        let missing = self.missing_copies(id, uri, &expected).await?;
+        for (done, position) in missing.iter().enumerate() {
+            let body = json!({"uris": [uri], "position": position});
+            let added = self.edit_items(id, Method::POST, &path, body).await;
+            added.map_err(|error| {
+                let left = missing.len() - done;
+                AppError::new(
+                    error.kind,
+                    format!(
+                        "Spotify removed every copy of this song, and {left} couldn't be added \
+                         back. {}",
+                        error.message
+                    ),
+                )
+            })?;
+        }
+        Ok(u32::try_from(missing.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Loads the playlist after a removal and returns the positions where copies are missing.
+    async fn missing_copies(&self, id: &str, uri: &str, expected: &[String]) -> Result<Vec<usize>> {
+        let wanted = count(expected, uri);
+        for check in 1..=REMOVAL_CHECKS {
+            let now = self.playlist_uris(id).await.map_err(|error| {
+                AppError::new(
+                    error.kind,
+                    "The song was removed, but its other copies couldn't be checked. Look at the \
+                     playlist again.",
+                )
+            })?;
+            let kept = count(&now, uri);
+            if kept <= wanted {
+                let positions = (0..).zip(expected).filter(|(_, other)| *other == uri);
+                let missing = positions.map(|(position, _)| position).skip(kept);
+                // Someone else may have made the playlist shorter in the meantime.
+                let ends = now.len()..;
+                return Ok(missing.zip(ends).map(|(at, end)| at.min(end)).collect());
+            }
+            if check < REMOVAL_CHECKS {
+                tokio::time::sleep(REMOVAL_WAIT).await;
+            }
+        }
+        Err(internal("Spotify didn't remove this song. Try again."))
+    }
+
+    /// Loads the URI at each position. Entries that Spotify hides are empty.
+    async fn playlist_uris(&self, id: &str) -> Result<Vec<String>> {
+        let mut uris = Vec::new();
+        let mut offset = 0;
+        loop {
+            let page = self.playlist_tracks(id, offset).await?;
+            for row in page.items {
+                let position = usize::try_from(row.position).unwrap_or(usize::MAX);
+                uris.resize(position, String::new());
+                uris.push(row.track.uri);
+            }
+            match page.next_offset {
+                Some(next) => offset = next,
+                None => {
+                    let total = usize::try_from(page.total).unwrap_or(uris.len());
+                    uris.resize(total.max(uris.len()), String::new());
+                    return Ok(uris);
+                }
+            }
+        }
+    }
+
+    async fn refresh_snapshot(&self, id: &str) -> Result<()> {
+        let path = format!("/playlists/{}", ids::id(id)?);
+        let playlist: wire::Playlist = self.get(&path, &[("fields", "snapshot_id")]).await?;
+        self.remember_snapshot(id, playlist.snapshot_id);
+        Ok(())
+    }
+
     /// Moves the track at `from` in front of `insert_before`.
     pub async fn move_playlist_track(&self, id: &str, from: u32, insert_before: u32) -> Result<()> {
         let change = PlaylistMove {
@@ -264,6 +381,10 @@ impl SpotifyClient {
     }
 }
 
+fn count(uris: &[String], uri: &str) -> usize {
+    uris.iter().filter(|other| *other == uri).count()
+}
+
 fn explain_forbidden(error: AppError, message: &str) -> AppError {
     if error.kind == ErrorKind::Forbidden {
         AppError::new(ErrorKind::Forbidden, message)
@@ -311,6 +432,8 @@ fn playlist_name(name: &str) -> Result<&str> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use serde_json::json;
 
     use super::super::testing::{Reply, Server, sign_in_with_scopes, signed_in};
@@ -373,6 +496,142 @@ mod tests {
         assert_eq!(edits[1]["snapshot_id"], "s1");
         assert_eq!(edits[2]["range_start"], 4);
         assert_eq!(edits[2]["snapshot_id"], "s2");
+    }
+
+    /// What a fake playlist does with the `positions` of a removal.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Positions {
+        Used,
+        Ignored,
+        /// Ignored, and nothing can be added afterwards.
+        IgnoredForGood,
+    }
+
+    /// Starts a server with one playlist of the given songs, two to a page.
+    async fn editable_playlist(songs: &[&str], positions: Positions) -> (Server, SharedSongs) {
+        let list = songs.iter().map(|song| format!("spotify:track:{song}"));
+        let list = SharedSongs::new(Mutex::new(list.collect()));
+        let shared = SharedSongs::clone(&list);
+        let server = Server::api(move |request| {
+            let mut list = lock(&shared);
+            if request.method == "GET" {
+                if request.path == "/playlists/p1" {
+                    return Reply::json(r#"{"snapshot_id":"s0"}"#);
+                }
+                let offset: usize = request.query("offset").parse().unwrap();
+                let rows = list.iter().skip(offset).take(2);
+                let items: Vec<_> = rows.map(|uri| json!({"item": {"uri": uri}})).collect();
+                let next = (offset + 2 < list.len()).then_some("more");
+                let page = json!({"items": items, "total": list.len(), "next": next});
+                return Reply::json(&page.to_string());
+            }
+            let body = request.json();
+            if request.method == "DELETE" {
+                let item = &body["items"][0];
+                match item["positions"][0].as_u64() {
+                    Some(at) if positions == Positions::Used => {
+                        list.remove(usize::try_from(at).unwrap());
+                    }
+                    _ => list.retain(|uri| *uri != item["uri"]),
+                }
+            } else {
+                if positions == Positions::IgnoredForGood {
+                    return Reply::new(500, "");
+                }
+                let at = usize::try_from(body["position"].as_u64().unwrap()).unwrap();
+                list.insert(at, body["uris"][0].as_str().unwrap().to_owned());
+            }
+            Reply::json(r#"{"snapshot_id":"s1"}"#)
+        })
+        .await;
+        (server, list)
+    }
+
+    type SharedSongs = Arc<Mutex<Vec<String>>>;
+
+    fn names(list: &SharedSongs) -> String {
+        let list = lock(list);
+        let names: Vec<_> = list
+            .iter()
+            .map(|uri| &uri["spotify:track:".len()..])
+            .collect();
+        names.join(" ")
+    }
+
+    const SONGS: &[&str] = &["a", "b", "a", "c", "a"];
+
+    #[tokio::test]
+    async fn removing_one_copy_keeps_the_others() {
+        for (positions, restored) in [(Positions::Used, 0), (Positions::Ignored, 2)] {
+            let (server, list) = editable_playlist(SONGS, positions).await;
+
+            let result = signed_in(&server)
+                .remove_copy("p1", "spotify:track:a", 2, None)
+                .await;
+
+            assert_eq!(result.unwrap(), restored);
+            assert_eq!(names(&list), "a b c a");
+            let requests = server.api_requests();
+            let removal = requests.iter().find(|r| r.method == "DELETE").unwrap();
+            assert_eq!(
+                removal.json(),
+                json!({
+                    "items": [{"uri": "spotify:track:a", "positions": [2]}],
+                    "snapshot_id": "s0"
+                })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn copies_that_cannot_be_added_back_are_reported() {
+        let (server, list) = editable_playlist(SONGS, Positions::IgnoredForGood).await;
+
+        let result = signed_in(&server)
+            .remove_copy("p1", "spotify:track:a", 0, Some(3))
+            .await;
+
+        let message = result.unwrap_err().message;
+        assert!(message.contains("2 couldn't be added back"), "{message}");
+        assert_eq!(names(&list), "b c");
+    }
+
+    #[tokio::test]
+    async fn a_song_that_occurs_once_is_removed_by_uri() {
+        let (server, list) = editable_playlist(SONGS, Positions::Ignored).await;
+        let client = signed_in(&server);
+        let removals = || {
+            let mut requests = server.api_requests();
+            requests.retain(|request| request.method == "DELETE");
+            requests
+        };
+
+        client
+            .remove_copy("p1", "spotify:track:b", 1, Some(1))
+            .await
+            .unwrap();
+        assert_eq!(server.api_requests().len(), 1);
+        client
+            .remove_copy("p1", "spotify:track:c", 2, None)
+            .await
+            .unwrap();
+
+        assert_eq!(names(&list), "a a a");
+        for removal in removals() {
+            assert!(removal.json()["items"][0].get("positions").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_is_removed_if_the_playlist_has_changed() {
+        let (server, list) = editable_playlist(SONGS, Positions::Used).await;
+
+        let result = signed_in(&server)
+            .remove_copy("p1", "spotify:track:a", 1, None)
+            .await;
+
+        assert_eq!(result.unwrap_err().kind, ErrorKind::InvalidInput);
+        assert_eq!(names(&list), "a b a c a");
     }
 
     #[tokio::test]

@@ -29,6 +29,10 @@ pub struct Preferences {
     /// Older versions saved `showLyrics: false` without asking, so that name is ignored.
     #[serde(rename = "lyrics")]
     pub show_lyrics: bool,
+    /// True if the library shows playlists in the user's own order.
+    pub own_order: bool,
+    /// True once the user was told that only Spowify knows this order.
+    pub order_explained: bool,
 }
 
 impl Default for Preferences {
@@ -37,6 +41,8 @@ impl Default for Preferences {
             library_width: None,
             panel_width: None,
             show_lyrics: true,
+            own_order: false,
+            order_explained: false,
         }
     }
 }
@@ -154,6 +160,8 @@ mod tests {
                 library_width: Some(300.5),
                 panel_width: None,
                 show_lyrics: false,
+                own_order: true,
+                order_explained: true,
             },
             playlist_layout: PlaylistLayout {
                 pinned: vec!["a".into()],

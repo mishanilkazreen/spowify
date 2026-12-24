@@ -26,6 +26,7 @@ pub(super) struct Cache {
     pub(super) top_tracks: Shelf<Vec<Track>>,
     pub(super) releases: Shelf<Page<Release>>,
     pub(super) new_albums: Shelf<Page<Card>>,
+    pub(super) artist_songs: Shelf<Vec<Track>>,
     pub(super) artist_playlists: Shelf<Vec<Card>>,
     /// The playlist versions that edits are applied to.
     pub(super) snapshots: HashMap<String, String>,

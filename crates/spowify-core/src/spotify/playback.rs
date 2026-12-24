@@ -6,12 +6,60 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::error::Result;
+use crate::model::RepeatMode;
 
 use super::views::{self, ConnectDevice, Device, PlayRequest, Playback};
 use super::{SpotifyClient, http, ids, invalid, wire};
 
 /// The most tracks to send in one play request.
 const MAX_PLAY_URIS: usize = 100;
+
+/// Controls playback on another device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteCommand {
+    Resume,
+    Pause,
+    Next,
+    Previous,
+    /// Goes to a position in milliseconds.
+    Seek(u64),
+    Shuffle(bool),
+    Repeat(RepeatMode),
+}
+
+impl RemoteCommand {
+    /// Returns the method, the path and the parameter that Spotify expects.
+    fn request(self) -> (Method, &'static str, Option<(&'static str, String)>) {
+        match self {
+            Self::Resume => (Method::PUT, "/me/player/play", None),
+            Self::Pause => (Method::PUT, "/me/player/pause", None),
+            Self::Next => (Method::POST, "/me/player/next", None),
+            Self::Previous => (Method::POST, "/me/player/previous", None),
+            Self::Seek(position) => (
+                Method::PUT,
+                "/me/player/seek",
+                Some(("position_ms", position.to_string())),
+            ),
+            Self::Shuffle(on) => (
+                Method::PUT,
+                "/me/player/shuffle",
+                Some(("state", on.to_string())),
+            ),
+            Self::Repeat(mode) => {
+                let mode = match mode {
+                    RepeatMode::Off => "off",
+                    RepeatMode::Context => "context",
+                    RepeatMode::Track => "track",
+                };
+                (
+                    Method::PUT,
+                    "/me/player/repeat",
+                    Some(("state", mode.to_owned())),
+                )
+            }
+        }
+    }
+}
 
 impl SpotifyClient {
     /// Loads the devices and marks those called `this_device_name`.
@@ -77,6 +125,17 @@ impl SpotifyClient {
         let body = json!({"device_ids": [device(device_id)?]});
         self.send(Method::PUT, "/me/player", &[], Some(&body))
             .await?;
+        Ok(())
+    }
+
+    /// Controls what plays on a device.
+    pub async fn control(&self, device_id: &str, command: RemoteCommand) -> Result<()> {
+        let (method, path, parameter) = command.request();
+        let mut query = vec![("device_id", device(device_id)?)];
+        if let Some((name, value)) = &parameter {
+            query.push((name, value));
+        }
+        self.send(method, path, &query, None).await?;
         Ok(())
     }
 
@@ -214,6 +273,45 @@ mod tests {
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[1].query("volume_percent"), "55");
         assert_eq!(requests[1].query("device_id"), "p");
+    }
+
+    #[tokio::test]
+    async fn another_device_can_be_controlled() {
+        let server = Server::api(|_| Reply::new(204, "")).await;
+        let client = signed_in(&server);
+        let commands = [
+            (RemoteCommand::Resume, "PUT", "play", ("position_ms", "")),
+            (RemoteCommand::Next, "POST", "next", ("position_ms", "")),
+            (
+                RemoteCommand::Seek(1500),
+                "PUT",
+                "seek",
+                ("position_ms", "1500"),
+            ),
+            (
+                RemoteCommand::Shuffle(true),
+                "PUT",
+                "shuffle",
+                ("state", "true"),
+            ),
+            (
+                RemoteCommand::Repeat(RepeatMode::Track),
+                "PUT",
+                "repeat",
+                ("state", "track"),
+            ),
+        ];
+
+        for (command, method, path, (name, value)) in commands {
+            client.control("p", command).await.unwrap();
+
+            let request = server.api_requests().pop().unwrap();
+            assert_eq!(request.method, method);
+            assert_eq!(request.path, format!("/me/player/{path}"));
+            assert_eq!(request.query("device_id"), "p");
+            assert_eq!(request.query(name), value);
+        }
+        assert!(client.control("", RemoteCommand::Pause).await.is_err());
     }
 
     #[tokio::test]

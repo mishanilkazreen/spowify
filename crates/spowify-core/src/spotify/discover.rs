@@ -40,6 +40,28 @@ impl TimeRange {
     }
 }
 
+/// The kinds of releases that Spotify lists separately for an artist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReleaseGroup {
+    Albums,
+    /// Spotify counts EPs as singles.
+    Singles,
+    Compilations,
+    /// Releases by others with a song by the artist.
+    AppearsOn,
+}
+
+impl ReleaseGroup {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Albums => "album",
+            Self::Singles => "single",
+            Self::Compilations => "compilation",
+            Self::AppearsOn => "appears_on",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
     pub album: Card,
@@ -202,6 +224,42 @@ impl SpotifyClient {
             load,
         )
         .await
+    }
+
+    /// Finds up to ten songs by an artist. The order is Spotify's and says nothing about plays.
+    pub async fn artist_songs(&self, id: &str, name: &str) -> Result<Vec<Track>> {
+        let id = ids::id(id)?;
+        // A quote would end the name early.
+        let name: String = name.chars().filter(|c| *c != '"').collect();
+        let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
+        if name.is_empty() {
+            return Ok(Vec::new());
+        }
+        let load = async {
+            let query = [
+                ("q", &*format!("artist:\"{name}\"")),
+                ("type", "track"),
+                ("limit", SEARCH_LIMIT),
+            ];
+            let found: wire::Search = self.get("/search", &query).await?;
+            let songs = found.tracks.and_then(|page| page.items);
+            let mut songs = views::present(songs, views::track);
+            // Other artists can have the same name.
+            songs.retain(|song| song.artists.iter().any(|a| a.id.as_deref() == Some(id)));
+            Ok(songs)
+        };
+        self.cached_for(LONG_LIFETIME, |cache| &mut cache.artist_songs, id, load)
+            .await
+    }
+
+    /// Loads up to ten releases of one kind.
+    pub async fn artist_releases(
+        &self,
+        id: &str,
+        group: ReleaseGroup,
+        offset: u32,
+    ) -> Result<Page<Release>> {
+        self.releases(id, group.as_str(), offset).await
     }
 
     /// Counts an artist's releases and finds the latest and the oldest.
@@ -456,6 +514,43 @@ mod tests {
 
         assert_eq!(error.kind, ErrorKind::RateLimited);
         assert_eq!(server.api_requests().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn artist_songs_leave_out_others_with_the_same_name() {
+        let server = Server::api(|_| {
+            let song = |uri: &str, artist: &str| {
+                json!({"uri": format!("spotify:track:{uri}"), "artists": [{"id": artist, "name": "Muse"}]})
+            };
+            let items = [song("a", "one"), song("b", "two"), song("c", "one")];
+            Reply::json(&json!({"tracks": {"items": items}}).to_string())
+        })
+        .await;
+        let client = signed_in(&server);
+
+        let songs = client.artist_songs("one", "Mu\"se").await.unwrap();
+        client.artist_songs("one", "Muse").await.unwrap();
+
+        let uris: Vec<_> = songs.iter().map(|song| song.uri.as_str()).collect();
+        assert_eq!(uris, ["spotify:track:a", "spotify:track:c"]);
+        let requests = server.api_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].query("q"), "artist:\"Muse\"");
+        assert_eq!(requests[0].query("limit"), "10");
+    }
+
+    #[tokio::test]
+    async fn releases_load_by_group() {
+        let server = Server::api(|request| listing(request, &["2020"; 12])).await;
+        let client = signed_in(&server);
+
+        let load = |offset| client.artist_releases("a", ReleaseGroup::AppearsOn, offset);
+        let first = load(0).await.unwrap();
+        let second = load(10).await.unwrap();
+
+        assert_eq!((first.total, first.next_offset), (12, Some(10)));
+        assert_eq!(second.next_offset, None);
+        assert_eq!(second.items[1].album.id, "aappears_on11");
     }
 
     #[tokio::test]

@@ -12,9 +12,21 @@ use super::{SpotifyClient, ids, internal, wire};
 
 const SHELF_SIZE: usize = 20;
 const SEARCH_LIMIT: &str = "10";
+const SEARCH_PAGE: u32 = 10;
+/// Spotify returns nothing beyond this many results.
+const SEARCH_END: u32 = 1000;
 const MAX_QUERY_CHARS: usize = 250;
 const ALBUM_TRACKS_LIMIT: &str = "50";
 const ARTIST_ALBUMS_LIMIT: &str = "10";
+
+/// A kind of search result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SearchKind {
+    Songs,
+    Artists,
+    Albums,
+    Playlists,
+}
 
 impl SpotifyClient {
     /// Loads recently played and top items. Fails only if every list does.
@@ -90,6 +102,63 @@ impl SpotifyClient {
                 views::playlist_card(playlist, me.as_deref())
             }),
         })
+    }
+
+    /// Loads more results of one kind and returns them with the offset of the next ones.
+    pub async fn search_more(
+        &self,
+        query: &str,
+        kind: SearchKind,
+        offset: u32,
+    ) -> Result<(SearchResults, Option<u32>)> {
+        let query: String = query.trim().chars().take(MAX_QUERY_CHARS).collect();
+        if query.is_empty() || offset + SEARCH_PAGE > SEARCH_END {
+            return Ok((SearchResults::default(), None));
+        }
+        let kind_name = match kind {
+            SearchKind::Songs => "track",
+            SearchKind::Artists => "artist",
+            SearchKind::Albums => "album",
+            SearchKind::Playlists => "playlist",
+        };
+        let params = [
+            ("q", query.as_str()),
+            ("type", kind_name),
+            ("limit", SEARCH_LIMIT),
+            ("offset", &offset.to_string()),
+        ];
+        let found: wire::Search = self.get("/search", &params).await?;
+        let mut results = SearchResults::default();
+        let next = match kind {
+            SearchKind::Songs => {
+                let page = views::page(found.tracks.unwrap_or_default(), offset, views::track);
+                results.tracks = page.items;
+                page.next_offset
+            }
+            SearchKind::Artists => {
+                let paging = found.artists.unwrap_or_default();
+                let page = views::page(paging, offset, views::artist_card);
+                results.artists = page.items;
+                page.next_offset
+            }
+            SearchKind::Albums => {
+                let paging = found.albums.unwrap_or_default();
+                let page = views::page(paging, offset, views::album_card);
+                results.albums = page.items;
+                page.next_offset
+            }
+            SearchKind::Playlists => {
+                let me = self.profile().await.ok().map(|profile| profile.id);
+                let paging = found.playlists.unwrap_or_default();
+                let page = views::page(paging, offset, |playlist| {
+                    views::playlist_card(playlist, me.as_deref())
+                });
+                results.playlists = page.items;
+                page.next_offset
+            }
+        };
+        let next = next.filter(|next| next + SEARCH_PAGE <= SEARCH_END);
+        Ok((results, next))
     }
 
     /// Loads an album and its first page of tracks.
@@ -211,6 +280,28 @@ mod tests {
         let error = signed_in(&server).home().await.unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn more_results_of_one_kind_stop_at_spotifys_limit() {
+        let server = Server::api(|request| {
+            assert_eq!(request.query("type"), "artist");
+            let items = json!([{"id": "x", "name": "X"}, null, {"id": "y", "name": "Y"}]);
+            let page = json!({"items": items, "total": 5000, "next": "more"});
+            Reply::json(&json!({"artists": page}).to_string())
+        })
+        .await;
+        let client = signed_in(&server);
+        let load = |offset| client.search_more("a", super::SearchKind::Artists, offset);
+
+        let (results, next) = load(10).await.unwrap();
+        assert_eq!((results.artists.len(), next), (2, Some(13)));
+        let (_, next) = load(988).await.unwrap();
+        assert_eq!(next, None);
+        let (results, _) = load(991).await.unwrap();
+        assert!(results.artists.is_empty());
+
+        assert_eq!(server.api_requests().len(), 2);
     }
 
     #[tokio::test]

@@ -70,9 +70,13 @@ pub struct Card {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlaylistAbout {
     pub owner: String,
+    /// The owner's user ID, or empty if unknown.
+    pub owner_id: String,
     /// Spotify escapes this like HTML.
     pub description: String,
     pub public: bool,
+    /// True if everyone who can open the playlist can change its songs.
+    pub collaborative: bool,
     /// The playlist's version, or empty if unknown.
     pub snapshot_id: String,
 }
@@ -427,13 +431,18 @@ pub(super) fn playlist_card(playlist: wire::Playlist, me: Option<&str>) -> Optio
         .as_ref()
         .and_then(|owner| owner.id.as_deref());
     let owned = owner_id.is_some() && owner_id == me;
-    let editable = playlist.collaborative.unwrap_or(false) || owned;
+    let collaborative = playlist.collaborative.unwrap_or(false);
+    let editable = collaborative || owned;
     let song_count = playlist.items.as_ref().and_then(|items| items.total);
-    let owner = playlist.owner.and_then(|owner| owner.display_name);
+    let (owner_id, owner) = playlist
+        .owner
+        .map_or((None, None), |owner| (owner.id, owner.display_name));
     let about = PlaylistAbout {
         owner: owner.clone().unwrap_or_default(),
+        owner_id: owner_id.unwrap_or_default(),
         description: playlist.description.unwrap_or_default(),
         public: playlist.public.unwrap_or(false),
+        collaborative,
         snapshot_id: playlist.snapshot_id.unwrap_or_default(),
     };
     let card = card(
