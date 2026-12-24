@@ -22,13 +22,13 @@ export component AppWindow inherits Window {
     default-font-family: Theme.font;
     default-font-size: Theme.text-size;
 
-    // Sets the theme for the app and for the standard widgets, which use their own palette.
+    // Sets the theme for the app and the standard widgets.
     public function force-scheme(dark: bool) {
         Theme.mode = dark ? 2 : 1;
         Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
     }
 
-    // The screen's scale factor. Covers are loaded again when it changes.
+    // The screen's scale factor.
     property <float> pixel-scale: 1px / 1phx;
     changed pixel-scale => { CoverSizes.changed-size(); }
 

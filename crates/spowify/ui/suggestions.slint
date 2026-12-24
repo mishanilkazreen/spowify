@@ -1,0 +1,113 @@
+// The list below the search field while the user types.
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Badge, Cover, Detail, FollowButton, Icon, Label, Line } from "controls.slint";
+import { MenuFrame } from "menu.slint";
+import { SaveButton } from "saving.slint";
+import { Saved, Search, Suggestion, SuggestionKind } from "state.slint";
+
+component SuggestionRow inherits Rectangle {
+    in property <Suggestion> found;
+    in property <int> index;
+    property <bool> picked: Search.chosen == index;
+    property <length> side: Theme.cover-row;
+    height: Theme.compact-height;
+    border-radius: Theme.gap;
+    background: picked || touch.has-hover ? Theme.selected : transparent;
+    accessible-role: list-item;
+    accessible-label: found.name + (found.detail == "" ? "" : ", " + found.detail);
+    accessible-item-index: index;
+    accessible-item-selectable: true;
+    accessible-item-selected: picked;
+    accessible-action-default => { Search.pick(index); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Search.pick(root.index); }
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: 10px;
+            cross-axis-alignment: center;
+            if root.found.kind == SuggestionKind.recent: Rectangle {
+                width: root.side;
+                height: root.side;
+                Icon { source: Icons.history; tone: Theme.muted; }
+            }
+            if root.found.kind == SuggestionKind.artist: Badge { size: root.side; picture: root.found.cover; }
+            if root.found.kind != SuggestionKind.artist && root.found.kind != SuggestionKind.recent: Cover { side: root.side; source: root.found.cover; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                alignment: center;
+                HorizontalLayout {
+                    alignment: start;
+                    if root.found.before != "": Label { text: root.found.before; min-width: self.preferred-width; color: Theme.muted; accessible-role: none; }
+                    Label { text: root.found.matched; min-width: self.preferred-width; font-weight: Theme.bold; accessible-role: none; }
+                    Label { text: root.found.after; color: Theme.muted; accessible-role: none; }
+                }
+                if root.found.detail != "": Detail { text: root.found.detail; accessible-role: none; }
+            }
+            if root.found.kind == SuggestionKind.artist && root.found.saved != Saved.none: FollowButton {
+                height: Theme.chip-height;
+                uri: root.found.uri;
+                name: root.found.name;
+                followed: root.found.saved;
+            }
+            if root.found.kind == SuggestionKind.song: SaveButton { uri: root.found.uri; title: root.found.name; saved: root.found.saved; }
+        }
+    }
+}
+
+component KeyHint inherits HorizontalLayout {
+    in property <string> key;
+    in property <image> icon;
+    in property <string> text;
+    spacing: 6px;
+    cross-axis-alignment: center;
+    Rectangle {
+        height: 20px;
+        border-radius: 5px;
+        background: Theme.selected;
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            cross-axis-alignment: center;
+            if root.icon.width > 0: Icon { source: root.icon; size: 12px; tone: Theme.muted; }
+            if root.icon.width == 0: Detail { text: root.key; font-size: Theme.text-tiny; accessible-role: none; }
+        }
+    }
+    Detail { text: root.text; }
+}
+
+export component Suggestions inherits MenuFrame {
+    out property <bool> hovered: area.has-hover;
+    height: self.preferred-height;
+    fades: false;
+    accessible-role: list;
+    accessible-label: "Suggestions";
+    area := TouchArea {
+        VerticalLayout {
+            for found[i] in Search.suggestions: SuggestionRow { found: found; index: i; }
+            if Search.suggestion-note != "": HorizontalLayout {
+                padding: 10px;
+                Detail { text: Search.suggestion-note; }
+            }
+            Rectangle { height: 6px; }
+            Rectangle {
+                height: 1px;
+                Line { y: 0px; }
+            }
+            HorizontalLayout {
+                height: 32px;
+                padding-top: 6px;
+                padding-left: 6px;
+                spacing: Theme.gap-large;
+                alignment: start;
+                cross-axis-alignment: center;
+                KeyHint { icon: Icons.order; text: "Choose"; }
+                KeyHint { icon: Icons.enter; text: Search.chosen < 0 ? "All results" : "Open"; }
+                KeyHint { key: "Esc"; text: "Close"; }
+            }
+        }
+    }
+}

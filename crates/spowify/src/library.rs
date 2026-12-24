@@ -9,7 +9,7 @@ use spowify_core::spotify::{Page, PlayRequest, TrackRow};
 /// The most songs to send to Spotify in one play request.
 const PLAY_LIMIT: usize = 100;
 
-/// Keeps track of which pages of a list have loaded. Doesn't hold the items.
+/// Keeps track of which pages of a list have loaded.
 #[derive(Debug)]
 pub struct Pager {
     next: Option<u32>,
@@ -33,7 +33,7 @@ impl Default for Pager {
 }
 
 impl Pager {
-    /// Starts a list with its own epoch. Lists that share answers need different ones.
+    /// Starts a list with its own epoch.
     pub fn starting_at(epoch: u32) -> Self {
         Self {
             epoch,
@@ -41,8 +41,7 @@ impl Pager {
         }
     }
 
-    /// Forgets the page that is loading, and ignores its answer. Also allows a failed page to be
-    /// tried again.
+    /// Ignores the page that is loading and allows a failed one again.
     pub fn interrupt(&mut self, epoch: u32) {
         self.epoch = epoch;
         self.loading = false;
@@ -54,13 +53,7 @@ impl Pager {
         self.next != Some(0)
     }
 
-    /// Returns true if there is nothing more to load.
-    pub fn is_complete(&self) -> bool {
-        self.next.is_none()
-    }
-
-    /// Returns the next offset and epoch to load. Returns `None` if a page is loading, the last
-    /// one failed, or there are no more.
+    /// Returns the next offset and epoch to load, if a page can be loaded now.
     pub fn request(&mut self) -> Option<(u32, u32)> {
         if self.loading || self.failed {
             return None;
@@ -70,8 +63,7 @@ impl Pager {
         Some((offset, self.epoch))
     }
 
-    /// Records a loaded page and returns its items. Returns `None` if the list was reset after the
-    /// request.
+    /// Returns the items of a loaded page, or `None` if the list was reset.
     pub fn accept<T>(&mut self, epoch: u32, page: Result<Page<T>>) -> Option<Result<Vec<T>>> {
         if epoch != self.epoch {
             return None;

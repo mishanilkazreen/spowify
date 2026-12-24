@@ -1,4 +1,4 @@
-//! List models that build each row only when it is shown, so that only visible covers are loaded.
+//! List models that build each row only when it is shown.
 
 use std::any::Any;
 use std::cell::{Ref, RefCell};
@@ -30,7 +30,7 @@ impl<T: 'static, R: 'static> Rows<T, R> {
         self.items.borrow().get(index).cloned()
     }
 
-    /// Replaces the items. If new ones were only added at the end, existing rows aren't redrawn.
+    /// Replaces the items without redrawing rows that stay.
     pub fn show(&self, items: Vec<Rc<T>>) {
         let before = self.items.borrow().len();
         let grows = items.len() >= before

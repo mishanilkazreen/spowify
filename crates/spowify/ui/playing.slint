@@ -1,0 +1,44 @@
+// The moving bars beside what is playing. Spotify forbids matching them to the music.
+import { Theme } from "theme.slint";
+import { MotionCheck } from "motion.slint";
+import { Frame, Lyrics, Playback } from "state.slint";
+
+export component PlayingMark inherits Rectangle {
+    property <angle> turn: 40deg;
+    // 0 lets the bars rest.
+    property <float> level: Playback.playing ? 1 : 0;
+    animate level { duration: 300ms; easing: ease-out; }
+    // True if the system asks for less motion.
+    property <bool> still;
+    property <bool> active: Frame.active && !Frame.minimized;
+    changed active => { still = false; }
+
+    width: Theme.icon-small;
+    height: Theme.icon-small;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    accessible-role: none;
+
+    motion := MotionCheck { }
+    Timer {
+        interval: 66ms;
+        running: Playback.playing && root.active && !root.still && !Lyrics.open;
+        triggered => {
+            // Checks once per round, because each check costs a redraw.
+            if (root.turn == 0deg && motion.is-reduced()) {
+                root.still = true;
+            }
+            root.turn = mod(root.turn + 8deg, 360deg);
+        }
+    }
+    // Whole speeds repeat without a jump.
+    for bar[i] in [{ speed: 3, start: 0deg }, { speed: 4, start: 130deg }, { speed: 2, start: 250deg }, { speed: 5, start: 60deg }]: line := Rectangle {
+        property <float> wave: 0.5 + 0.5 * sin(root.turn * bar.speed + bar.start);
+        x: 1px + i * 4px;
+        y: parent.height - self.height - 1px;
+        width: 2px;
+        height: 3px + 11px * wave * root.level;
+        border-radius: 1px;
+        background: Theme.accent-text;
+    }
+}

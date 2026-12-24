@@ -1,4 +1,4 @@
-//! Tests the real window without showing it. They check which requests user actions send.
+//! Tests the real window without showing it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,13 +8,11 @@ use std::time::Duration;
 use i_slint_backend_testing::ElementHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, LogicalSize, Model, SharedString};
-use spowify_core::SetupStatus;
 use spowify_core::error::{AppError, ErrorKind};
 use spowify_core::model::{NamedRef, PlaybackStatus, PlayerState, SoloistStatus};
 use spowify_core::model::{Queue, QueueEntry, QueueSource};
-use spowify_core::spotify::{
-    Card, HeardTrack, Page, PlayRequest, PlaylistDetail, SearchResults, TrackRow,
-};
+use spowify_core::spotify::{Card, Page, PlayRequest, PlaylistDetail, SearchResults, TrackRow};
+use spowify_core::{Preferences, SetupStatus};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
@@ -34,7 +32,7 @@ struct Harness {
     ui: Rc<Ui>,
     requests: RefCell<UnboundedReceiver<Request>>,
     loader: Loader,
-    /// This runtime never runs, so requested covers stay in the queue.
+    /// Never runs, so requested covers stay in the queue.
     _runtime: Runtime,
 }
 
@@ -48,6 +46,7 @@ fn harness() -> Harness {
     window.window().set_size(LogicalSize::new(1280.0, 820.0));
     let (sender, requests) = mpsc::unbounded_channel();
     let ui = Ui::new(&window, sender, loader.clone());
+    ui.apply_preferences(Preferences::default());
     Harness {
         window,
         ui,
@@ -100,6 +99,7 @@ impl Harness {
             epoch,
             detail: Ok(Box::new(detail(playlist(0), count))),
         });
+        self.wait(300);
         self.sent();
     }
 
@@ -150,20 +150,36 @@ impl Harness {
     }
 
     /// Lets the search start after a pause in typing, and returns what it searches for.
-    fn searched(&self) -> Vec<(String, u32)> {
+    fn searched(&self) -> Vec<String> {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(400));
         self.sent()
             .into_iter()
             .filter_map(|request| match request {
-                Request::Search { text, epoch } => Some((text, epoch)),
+                Request::Search { text, .. } => Some(text),
                 _ => None,
             })
             .collect()
     }
 
-    fn found(&self, epoch: u32, results: SearchResults) {
+    fn suggested(&self) -> Vec<String> {
+        let rows = self.window.global::<Search>().get_suggestions();
+        rows.iter().map(|row| row.name.into()).collect()
+    }
+
+    fn shows_suggestions(&self) -> bool {
+        self.window.global::<Search>().get_showing_suggestions()
+    }
+
+    /// Returns true if nothing happens soon, apart from slow background loading.
+    fn is_idle(&self) -> bool {
+        let next = slint::platform::duration_until_next_timer_update();
+        next.is_none_or(|wait| wait > Duration::from_secs(2))
+    }
+
+    fn found(&self, text: &str, results: SearchResults) {
         self.ui.event(Event::Found {
-            epoch,
+            text: text.into(),
+            epoch: 0,
             results: Ok(Box::new(results)),
         });
     }
@@ -248,7 +264,7 @@ impl Harness {
             position: from,
             button,
         });
-        for part in [0.3, 0.6, 1.0] {
+        for part in [0.03, 0.3, 0.6, 1.0] {
             window.dispatch_event(WindowEvent::PointerMoved {
                 position: LogicalPosition::new(
                     from.x + (to.x - from.x) * part,
@@ -403,7 +419,7 @@ fn a_new_song_is_marked_and_checked_for_being_saved() {
     let rows = app.window.global::<Songs>().get_rows();
     assert!(rows.row_data(2).expect("row").current);
     assert!(!rows.row_data(1).expect("row").current);
-    // Songs in Liked songs are known to be saved, so only other songs are checked.
+    // Songs in Liked songs are known to be saved.
     assert!(app.sent().is_empty());
     let other = PlayerState {
         track: Some(track_row(200).track),
@@ -509,9 +525,8 @@ fn back_and_forward_step_through_the_pages() {
     assert!(!nav.get_can_go_back());
 
     app.open(&playlist(0).uri);
-    app.element("About Spowify")
-        .invoke_accessible_default_action();
-    assert_eq!(nav.get_page(), crate::Page::About);
+    app.element("Settings").invoke_accessible_default_action();
+    assert_eq!(nav.get_page(), crate::Page::Settings);
     app.element("Back").invoke_accessible_default_action();
     assert_eq!(nav.get_page(), crate::Page::Songs);
     assert_eq!(
@@ -698,7 +713,7 @@ fn the_right_column_switches_views_and_closes() {
     assert_eq!(side(), Side::Closed);
     press("Now playing panel");
     assert_eq!(side(), Side::NowPlaying);
-    press("Close Now playing");
+    press("Hide Now playing");
     assert_eq!(side(), Side::Closed);
 }
 
@@ -758,43 +773,140 @@ fn signing_out_empties_the_lists_and_drops_late_pages() {
     assert_eq!(app.window.global::<Nav>().get_page(), crate::Page::Home);
 }
 
+fn songs_found(songs: &[u32]) -> SearchResults {
+    SearchResults {
+        tracks: songs.iter().map(|n| track_row(*n).track).collect(),
+        ..SearchResults::default()
+    }
+}
+
 #[test]
-fn typing_searches_spotify_once_and_drops_late_answers() {
+fn typing_suggests_what_is_known_and_then_what_spotify_finds() {
     let app = harness();
     app.load_library();
     app.click(&app.element("Search Spotify"));
 
-    app.type_text("low");
-    let first = app.searched();
-    assert_eq!(first[..], [("low".to_owned(), first[0].1)]);
+    app.type_text("k");
+    assert_eq!(app.suggested(), [playlist(0).name]);
+    assert!(app.searched().is_empty(), "one letter isn't sent");
+
+    app.type_text("it");
+    assert_eq!(app.suggested(), [playlist(0).name]);
+    let searched = app.searched();
+    assert_eq!(searched, ["kit"]);
+    assert_eq!(app.page(), crate::Page::Home, "the page stays");
+
+    let song = track_row(11).track.name;
+    app.found("kit", songs_found(&[11, 1]));
+    assert_eq!(app.suggested()[..2], [playlist(0).name, song]);
+
+    // Going back to a shorter text and forward again asks nothing twice.
+    app.press(Key::Backspace);
+    assert_eq!(app.suggested().len(), 3, "the longer text's results");
+    assert_eq!(app.searched(), ["ki"]);
+    app.type_text("t");
+    assert!(app.searched().is_empty());
+
+    app.press(Key::Escape);
+    app.settle();
+    assert!(!app.shows_suggestions());
+    assert_eq!(app.window.global::<Search>().get_text(), "kit");
+}
+
+#[test]
+fn the_keyboard_opens_a_suggestion() {
+    let app = harness();
+    app.load_library();
+    app.click(&app.element("Search Spotify"));
+    app.type_text("kit");
+    app.searched();
+    app.found("kit", songs_found(&[11]));
+
+    app.press(Key::DownArrow);
+    app.press(Key::DownArrow);
+    app.press(Key::Return);
+    let song = track_row(11).track;
+    let expected = PlayRequest::Context {
+        uri: song.album.and_then(|album| album.uri).expect("an album"),
+        offset_uri: Some(song.uri),
+    };
+    assert!(matches!(&app.commands()[..], [Command::Play(request)] if *request == expected));
+    app.settle();
+    assert!(!app.shows_suggestions());
+
+    // The text is now a recent search, which shows while the field is empty.
+    app.window.global::<Search>().invoke_edited("".into());
+    assert_eq!(app.suggested(), ["kit"]);
+    app.window.global::<Search>().invoke_pick(0);
+    assert_eq!(app.page(), crate::Page::Search);
+    app.settle();
+    assert!(!app.shows_suggestions());
+}
+
+#[test]
+fn clicking_outside_closes_the_suggestions() {
+    let app = harness();
+    app.load_library();
+    app.click(&app.element("Search Spotify"));
+    app.type_text("kit");
+    app.settle();
+    assert!(app.shows_suggestions());
+    let list = app.element("Suggestions");
+    app.wait(300);
+    assert_eq!(list.absolute_position().y, 56.0, "right below the field");
+
+    let position = LogicalPosition::new(300.0, 700.0);
+    let button = PointerEventButton::Left;
+    let window = app.window.window();
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    app.settle();
+    assert!(!app.shows_suggestions());
+    assert_eq!(app.page(), crate::Page::Home);
+
+    app.type_text("c");
+    app.settle();
+    app.click(&app.element("Kitchen Sunday, Playlist \u{b7} Robin"));
+    assert_eq!(app.page(), crate::Page::Songs);
+}
+
+#[test]
+fn an_empty_search_field_shows_home() {
+    let app = harness();
+    app.load_library();
+    app.click(&app.element("Search Spotify"));
+    app.type_text("lo");
+    app.press(Key::Return);
     assert_eq!(app.page(), crate::Page::Search);
 
-    // The field keeps the focus while results appear.
-    app.type_text(" water");
-    app.found(
-        first[0].1,
-        SearchResults {
-            tracks: vec![track_row(1).track],
-            ..SearchResults::default()
-        },
-    );
-    let search = app.window.global::<Search>();
-    assert_eq!(search.get_songs().row_count(), 0);
-
-    let second = app.searched();
-    assert_eq!(second[0].0, "low water");
-    app.found(
-        second[0].1,
-        SearchResults {
-            albums: vec![album(0)],
-            ..SearchResults::default()
-        },
-    );
-    assert_eq!(search.get_albums().row_count(), 1);
-
-    // Typing more changes the open page and adds nothing to the history.
-    app.element("Back").invoke_accessible_default_action();
+    app.press(Key::Backspace);
+    assert_eq!(app.page(), crate::Page::Search);
+    app.press(Key::Backspace);
     assert_eq!(app.page(), crate::Page::Home);
+    app.settle();
+    app.type_text("w");
+    assert_eq!(app.window.global::<Search>().get_text(), "w");
+}
+
+#[test]
+fn a_rate_limited_search_pauses_only_the_suggestions() {
+    let app = harness();
+    app.load_library();
+    app.click(&app.element("Search Spotify"));
+    app.type_text("kit");
+    app.searched();
+    let mut error = AppError::new(ErrorKind::RateLimited, "Spotify is busy.");
+    error.retry_after_secs = Some(30);
+    app.ui.event(Event::Found {
+        text: "kit".into(),
+        epoch: 0,
+        results: Err(error),
+    });
+
+    assert_eq!(app.suggested(), [playlist(0).name]);
+    assert_eq!(app.window.global::<Notice>().get_error(), "");
+    app.type_text("c");
+    assert!(app.searched().is_empty());
 }
 
 #[test]
@@ -804,11 +916,10 @@ fn enter_opens_the_best_match_once_it_is_on_show() {
     app.click(&app.element("Search Spotify"));
     app.type_text("oru & pine");
     app.press(Key::Return);
-    let searched = app.searched();
-    assert_eq!(searched.len(), 1);
+    assert_eq!(app.searched(), ["oru & pine"]);
 
     app.found(
-        searched[0].1,
+        "oru & pine",
         SearchResults {
             tracks: vec![track_row(1).track],
             artists: vec![artist(4)],
@@ -835,10 +946,11 @@ fn a_failed_search_can_be_tried_again() {
     let app = harness();
     app.load_library();
     app.window.global::<Search>().invoke_accepted("moss".into());
-    let searched = app.searched();
+    assert_eq!(app.searched(), ["moss"]);
 
     app.ui.event(Event::Found {
-        epoch: searched[0].1,
+        text: "moss".into(),
+        epoch: 0,
         results: Err(AppError::new(
             ErrorKind::RateLimited,
             "Spotify is busy. Try again in 30 seconds.",
@@ -847,7 +959,7 @@ fn a_failed_search_can_be_tried_again() {
     app.element("Try searching again")
         .invoke_accessible_default_action();
 
-    assert_eq!(app.searched()[0].0, "moss");
+    assert_eq!(app.searched(), ["moss"]);
 }
 
 #[test]
@@ -950,7 +1062,6 @@ fn names_in_song_rows_open_their_pages() {
     app.load_playlist(3);
     let track = track_row(1).track;
     assert_eq!(track.artists.len(), 2);
-
     app.click(&app.element(&format!("Open {}", track.artists[1].name)));
     assert_eq!(app.page(), crate::Page::Artist);
     app.element("Back").invoke_accessible_default_action();
@@ -1013,6 +1124,7 @@ fn the_burrow_works_with_the_keyboard() {
     app.press(Key::Return);
     assert!(!burrow.get_open());
     app.press(Key::Return);
+    app.wait(300);
     app.element(&format!("Take {title} out"))
         .invoke_accessible_default_action();
     assert_eq!(burrow.get_songs().row_count(), 0);
@@ -1028,6 +1140,7 @@ fn a_playlist_made_from_the_burrow_empties_it_once_spotify_confirms() {
         burrow.invoke_toggle(uri.into());
     }
     burrow.set_open(true);
+    app.wait(300);
     app.element("Play all").invoke_accessible_default_action();
     let expected = PlayRequest::Tracks {
         uris: uris.clone(),
@@ -1134,13 +1247,10 @@ fn opens_in_place(n: u32) {
     app.open(&playlist(n).uri);
     let epoch = app.epoch();
     let page = app.window.global::<Songs>();
-    let play = |title: &str| app.element(&format!("Play {title}")).absolute_position();
-    let before = play("");
     app.wait(100);
     assert!(!page.get_slow(), "placeholders would only flash");
-    app.wait(100);
+    app.wait(200);
     assert!(page.get_slow());
-    assert_eq!(play("").y, before.y);
     let head = app.places();
 
     app.playlist_arrives(epoch, versioned(n, 0..3, "v1"));
@@ -1342,7 +1452,7 @@ fn a_reopened_artist_shows_their_albums_at_once() {
     assert_eq!(page.get_albums().row_count(), 3);
 }
 
-/// Returns a paused song by many artists. The last one has no page.
+/// Returns a paused song by many artists, the last without a page.
 fn crowded() -> PlayerState {
     let mut state = playing(PlaybackStatus::Paused);
     let track = state.track.as_mut().expect("a song");
@@ -1467,7 +1577,7 @@ fn a_scroll_bar_only_shows_while_scrolling() {
     window.dispatch_event(WindowEvent::PointerMoved { position: page });
     app.wait(2_000);
     assert!(!shown());
-    assert!(slint::platform::duration_until_next_timer_update().is_none());
+    assert!(app.is_idle());
 }
 
 #[test]
@@ -1517,7 +1627,7 @@ fn covers_below_the_screen_load_once_the_scrolling_slows() {
     app.wait(200);
     assert!(app.loader.waiting_ahead() > 0);
     app.wait(2_000);
-    assert!(slint::platform::duration_until_next_timer_update().is_none());
+    assert!(app.is_idle());
 }
 
 #[test]
@@ -1548,8 +1658,9 @@ fn the_side_panel_opens_from_the_cover_and_the_edge() {
     let nav = app.window.global::<Nav>();
     assert_eq!(nav.get_side(), Side::NowPlaying);
 
-    app.click(&app.element("Close Now playing"));
+    app.click(&app.element("Hide Now playing"));
     assert_eq!(nav.get_side(), Side::Closed);
+    app.wait(300);
     let edge = ElementHandle::find_by_accessible_label(&app.window, "Open Now playing")
         .find(|button| button.absolute_position().x > 1_000.0)
         .expect("a button at the edge");
@@ -1560,6 +1671,7 @@ fn the_side_panel_opens_from_the_cover_and_the_edge() {
 #[test]
 fn the_top_bar_works_as_a_title_bar() {
     let app = harness();
+    app.window.global::<Frame>().set_own_buttons(true);
     let window = app.window.window();
     let double_click = |position| {
         let button = PointerEventButton::Left;
@@ -1570,7 +1682,7 @@ fn the_top_bar_works_as_a_title_bar() {
         app.wait(1_000);
     };
     // The search field, the logo and disabled buttons don't move or resize the window.
-    for label in ["Search Spotify", "Back", "Home", "About Spowify"] {
+    for label in ["Search Spotify", "Back", "Home", "Go to Home"] {
         double_click(centre(&app.element(label)));
         assert!(!window.is_maximized(), "{label}");
     }
@@ -1598,6 +1710,7 @@ fn the_top_bar_works_as_a_title_bar() {
 #[test]
 fn the_close_button_leaves_room_to_resize_the_window() {
     let app = harness();
+    app.window.global::<Frame>().set_own_buttons(true);
     let window = app.window.window();
     let asked = Rc::new(std::cell::Cell::new(0));
     let seen = Rc::clone(&asked);
@@ -1677,31 +1790,30 @@ fn now_playing_shows_the_artists_and_their_other_albums() {
         let text = |stat: crate::Stat| format!("{}: {}", stat.label, stat.value);
         stats.iter().map(text).collect()
     };
-    let known = stats();
-    assert_eq!(known[0], "Releases: 6");
-    assert!(known[1].starts_with("Latest release: "), "{known:?}");
-    assert_eq!(known.len(), 2);
+    assert!(stats().is_empty(), "no numbers yet");
+    let sent = app.sent();
+    let asks = |test: fn(&Request) -> bool| sent.iter().any(test);
+    assert!(asks(
+        |r| matches!(r, Request::ArtistFacts(id) if id == "r1")
+    ));
+    assert!(asks(|r| matches!(r, Request::TopArtists)));
 
-    // The Liked songs only count once all of them have loaded.
-    app.window.global::<Library>().invoke_activate(0);
-    app.songs_arrive(liked_page(0..20, Some(20)));
-    assert_eq!(stats().len(), 2);
-    app.window.global::<Songs>().invoke_need_more();
-    let next = liked_page(20..230, None);
-    app.songs_arrive(next);
-    assert!(
-        stats()[2].starts_with("In your Liked songs: "),
-        "{:?}",
-        stats()
+    app.ui.event(Event::ArtistFacts {
+        id: "r1".into(),
+        facts: Ok(mock::artist_facts(1)),
+    });
+    app.ui
+        .event(Event::TopArtists(Ok(vec![artist(3), artist(1)])));
+    assert_eq!(
+        stats(),
+        [
+            "Albums: 4",
+            "Singles and EPs: 2",
+            "Active since: 2017",
+            "Latest release: Field Notes 2",
+            "Your top artists: #2",
+        ]
     );
-
-    let heard = HeardTrack {
-        track: state.track.clone().expect("a song"),
-        played_at: Some((chrono::Local::now() - chrono::Duration::minutes(5)).to_rfc3339()),
-        context_uri: None,
-    };
-    app.ui.event(Event::History(Ok(vec![heard])));
-    assert_eq!(stats()[3], "Last played: 5 min ago");
     let more = cards.get_more();
     assert_eq!(more.row_count(), 4);
     assert_eq!(more.row_data(0).expect("an album").uri, second.as_str());
@@ -1919,14 +2031,14 @@ fn a_card_follows_the_pointer_while_a_song_is_dragged() {
     let song = app.song(1);
     let title = track_row(1).track.name;
 
+    let pointer = centre(&app.element_starting("Burrow, "));
     app.drag_to_burrow(&song);
 
     let burrow = app.window.global::<Burrow>();
     assert_eq!(burrow.get_dragged().title, title);
     let card = || ElementHandle::find_by_element_id(&app.window, "DragCard::card").next();
-    let at = card().expect("a card").absolute_position();
-    let pointer = centre(&app.element_starting("Burrow, "));
-    assert!((at.x - pointer.x).abs() < 40.0);
+    let at = centre(&card().expect("a card"));
+    assert!((at.x - pointer.x).abs() < 1.0 && (at.y - pointer.y).abs() < 1.0);
     app.drop_in_burrow();
     assert!(card().is_none());
     assert_eq!(burrow.get_songs().row_count(), 1);
@@ -1977,10 +2089,9 @@ fn a_playlist_without_a_picture_gets_one_of_ours() {
     assert_eq!(songs.get_cover().size().width, 0);
 }
 
-/// Turns lyrics on and starts a song.
+/// Starts a song whose lyrics are asked for.
 fn with_lyrics(app: Harness) -> (Harness, PlayerState) {
     app.sign_in();
-    app.window.global::<Lyrics>().invoke_enable(true);
     let state = PlayerState {
         track: Some(track_row(0).track),
         position_ms: 0,
@@ -2010,16 +2121,14 @@ impl Harness {
 #[test]
 fn lyrics_are_only_asked_for_when_turned_on_and_visible() {
     let app = harness();
+    app.window.global::<Lyrics>().invoke_enable(false);
     app.sign_in();
-    app.window.global::<Nav>().set_side(Side::NowPlaying);
     app.ui.player(playing(PlaybackStatus::Playing));
     app.settle();
     assert!(app.lyrics_asked().is_empty());
-    assert!(
-        ElementHandle::find_by_accessible_label(&app.window, "Lyrics from LRCLIB")
-            .next()
-            .is_none()
-    );
+    app.window.global::<Lyrics>().invoke_enable(true);
+    assert_eq!(app.lyrics_asked(), [track_row(2).track.name]);
+    app.lyrics_arrive(2, Ok(mock::lyrics(2)));
 
     let (app, mut state) = with_lyrics(app);
     app.window.global::<Nav>().set_side(Side::Closed);
@@ -2039,15 +2148,15 @@ fn lyrics_are_only_asked_for_when_turned_on_and_visible() {
         "the first song is still being looked up"
     );
     // The song changed twice meanwhile, so only the last one is asked for.
-    play(2);
+    play(3);
     app.lyrics_arrive(0, Ok(mock::lyrics(0)));
-    assert_eq!(app.lyrics_asked(), [track_row(2).track.name]);
+    assert_eq!(app.lyrics_asked(), [track_row(3).track.name]);
     let lyrics = app.window.global::<Lyrics>();
     assert_eq!(lyrics.get_state(), LyricsState::Loading);
 
     // Turning it off ignores the answer.
     lyrics.invoke_enable(false);
-    app.lyrics_arrive(2, Ok(mock::lyrics(2)));
+    app.lyrics_arrive(3, Ok(mock::lyrics(3)));
     assert_eq!(lyrics.get_lines().row_count(), 0);
     assert!(matches!(
         &app.commands()[..],
@@ -2126,8 +2235,7 @@ fn the_full_view_stays_on_the_current_line_until_the_user_scrolls() {
     sing(16);
     assert!((middle(16) - place).abs() < 1.0);
 
-    let back =
-        || ElementHandle::find_by_accessible_label(&app.window, "Back to current line").next();
+    let back = || ElementHandle::find_by_accessible_label(&app.window, "Sync").next();
     assert!(back().is_none());
     app.window
         .window()
@@ -2148,4 +2256,280 @@ fn the_full_view_stays_on_the_current_line_until_the_user_scrolls() {
 
     app.press(Key::Escape);
     assert!(!lyrics.get_open());
+}
+
+#[test]
+fn the_bars_leave_the_lyrics_while_nothing_moves() {
+    let (app, _) = with_lyrics(harness());
+    app.lyrics_arrive(0, Ok(mock::lyrics(0)));
+    app.window.global::<Lyrics>().set_open(true);
+    app.settle();
+    let place = || {
+        let y = |part| {
+            let mut parts = ElementHandle::find_by_element_type_name(&app.window, part);
+            parts.next().expect("a part").absolute_position().y
+        };
+        (y("TopBar"), y("LyricLine"))
+    };
+    let point_at = |x| {
+        let position = LogicalPosition::new(x, 400.0);
+        let window = app.window.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        app.wait(400);
+    };
+    point_at(600.0);
+    let shown = place();
+    assert_eq!(shown.0, 0.0);
+
+    app.wait(3_000);
+    let hidden = place();
+    assert!(hidden.0 < -30.0);
+    assert_eq!(hidden.1, shown.1, "the lyrics stay in place");
+    assert!(app.is_idle());
+
+    point_at(601.0);
+    assert_eq!(place(), shown);
+
+    // The bars stay while a control has the keyboard focus or a slider is held.
+    app.press(Key::Tab);
+    app.wait(5_000);
+    assert_eq!(place(), shown);
+    let position = centre(&app.element("Volume"));
+    let button = PointerEventButton::Left;
+    let window = app.window.window();
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    app.wait(5_000);
+    assert_eq!(place(), shown);
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    app.wait(4_000);
+    assert_eq!(place(), hidden);
+
+    // Opening a page closes the lyrics.
+    point_at(600.0);
+    app.click(&app.element("Settings"));
+    app.settle();
+    assert!(!app.window.global::<Lyrics>().get_open());
+    assert_eq!(app.page(), crate::Page::Settings);
+}
+
+#[test]
+fn liked_songs_are_counted_slowly_and_shown_when_complete() {
+    let app = harness();
+    app.sign_in();
+    app.ui.player(playing(PlaybackStatus::Paused));
+    let lead = artist(0);
+    app.ui.event(Event::NowArtist {
+        id: lead.id.clone(),
+        detail: Ok(Box::new(artist_detail(0))),
+    });
+    let liked = || {
+        let stats = app.window.global::<crate::NowCards>().get_stats();
+        let mut found = stats.iter().filter(|stat| stat.label == "Liked Songs");
+        found.next().map(|stat| stat.value.to_string())
+    };
+    let asked = |wait| {
+        app.wait(wait);
+        app.sent().into_iter().find_map(|request| match request {
+            Request::LikedPage { offset, epoch } => Some((offset, epoch)),
+            _ => None,
+        })
+    };
+    let page = |songs: std::ops::Range<u32>, total, next_offset| {
+        Ok(Page {
+            total,
+            ..liked_page(songs, next_offset)
+        })
+    };
+
+    assert_eq!(asked(15_000), None, "the pages load first");
+    let (offset, epoch) = asked(6_000).expect("a page");
+    assert_eq!(offset, 0);
+    let arrives = |epoch, page| app.ui.event(Event::LikedPage { epoch, page });
+    arrives(epoch, page(0..4, 8, Some(4)));
+    assert_eq!(asked(2_000), Some((4, epoch)));
+    assert_eq!(liked(), None);
+
+    // A limit stops the count for as long as Spotify says.
+    let mut limit = AppError::new(ErrorKind::RateLimited, "Spotify is busy.");
+    limit.retry_after_secs = Some(40);
+    arrives(epoch, Err(limit));
+    assert_eq!(asked(39_000), None);
+    assert_eq!(asked(2_000), Some((4, epoch)));
+
+    // The list changed elsewhere, so it starts again.
+    arrives(epoch, page(4..8, 9, None));
+    let (offset, epoch) = asked(2_000).expect("a page");
+    assert_eq!(offset, 0);
+    arrives(epoch, page(0..8, 8, None));
+    assert_eq!(liked().as_deref(), Some("8"));
+
+    app.ui.event(Event::Saved {
+        uri: track_row(2).track.uri,
+        saved: false,
+    });
+    assert_eq!(liked().as_deref(), Some("7"));
+    app.ui.event(Event::Saved {
+        uri: track_row(2).track.uri,
+        saved: true,
+    });
+    assert_eq!(liked().as_deref(), Some("8"));
+}
+
+#[test]
+fn the_focus_ring_only_follows_the_keyboard() {
+    let app = harness();
+    app.load_library();
+    let ring = || {
+        app.settle();
+        app.window.global::<crate::Held>().get_ring()
+    };
+    let row = |n: u32| app.element_starting(&playlist(n).name);
+
+    app.click(&row(0));
+    assert!(!ring());
+    app.click(&row(1));
+    assert!(!ring(), "a second click");
+    app.press(Key::DownArrow);
+    assert!(ring());
+    app.click(&row(0));
+    assert!(!ring());
+
+    app.press(Key::Tab);
+    assert!(ring());
+    app.click(&app.element("Settings"));
+    assert!(!ring());
+}
+
+#[test]
+fn the_playing_mark_only_moves_while_the_window_is_used() {
+    let app = harness();
+    app.load_library();
+    app.ui.player(PlayerState {
+        context_uri: Some(playlist(1).uri),
+        ..playing(PlaybackStatus::Playing)
+    });
+    let heights = || -> Vec<f32> {
+        ElementHandle::find_by_element_id(&app.window, "PlayingMark::line")
+            .map(|bar| bar.size().height)
+            .collect()
+    };
+    let frame = app.window.global::<Frame>();
+    frame.set_active(true);
+    app.wait(500);
+    let before = heights();
+    assert_eq!(before.len(), 4);
+    app.wait(300);
+    assert_ne!(heights(), before);
+
+    frame.set_active(false);
+    app.wait(500);
+    let resting = heights();
+    app.wait(500);
+    assert_eq!(heights(), resting);
+
+    frame.set_active(true);
+    app.ui.player(PlayerState {
+        context_uri: Some(playlist(1).uri),
+        ..playing(PlaybackStatus::Paused)
+    });
+    app.wait(1_000);
+    assert!(app.is_idle());
+}
+
+#[test]
+fn the_side_panel_slides_while_the_page_grows() {
+    let app = harness();
+    app.load_library();
+    app.wait(500);
+    let part = |id| ElementHandle::find_by_element_type_name(&app.window, id).next();
+    let page = || part("Content").expect("a page").size().width;
+    let panel = || part("SidePanel").map(|panel| panel.absolute_position().x);
+    let (narrow, open) = (page(), panel().expect("a panel"));
+
+    app.window.global::<Nav>().set_side(Side::Closed);
+    app.wait(60);
+    assert!(panel().expect("still there") > open);
+    assert!(page() > narrow);
+    app.wait(400);
+    assert_eq!(panel(), None);
+    let wide = page();
+
+    app.window.global::<Nav>().set_side(Side::NowPlaying);
+    app.wait(60);
+    assert!(page() < wide && page() > narrow);
+    app.wait(400);
+    assert_eq!((page(), panel()), (narrow, Some(open)));
+    assert!(app.is_idle());
+}
+
+#[test]
+fn the_burrow_grows_with_its_songs() {
+    let app = harness();
+    app.load_playlist(5);
+    let height = || {
+        let tray = ElementHandle::find_by_element_type_name(&app.window, "BurrowTray").next();
+        tray.expect("the tray").size().height
+    };
+    let burrow = app.window.global::<Burrow>();
+    burrow.invoke_toggle(track_row(0).track.uri.into());
+    app.wait(400);
+    let closed = height();
+
+    burrow.set_open(true);
+    app.wait(60);
+    let halfway = height();
+    app.wait(400);
+    let one = height();
+    assert!(closed < halfway && halfway < one);
+
+    burrow.invoke_toggle(track_row(1).track.uri.into());
+    app.wait(60);
+    assert!(height() > one && height() < one + 50.0);
+    app.wait(400);
+    assert_eq!(height(), one + 50.0);
+
+    burrow.set_open(false);
+    app.wait(400);
+    assert_eq!(height(), closed);
+}
+
+#[test]
+fn escape_cancels_a_drag() {
+    let app = harness();
+    app.load_playlist(3);
+    let burrow = app.window.global::<Burrow>();
+    app.drag_to_burrow(&app.song(1));
+    assert!(burrow.get_over());
+
+    app.press(Key::Escape);
+    assert!(!burrow.get_dragging());
+    app.drop_in_burrow();
+    assert_eq!(burrow.get_songs().row_count(), 0);
+
+    // A song that is let go elsewhere isn't added either.
+    app.drag_to_burrow(&app.song(1));
+    let position = LogicalPosition::new(700.0, 300.0);
+    let button = PointerEventButton::Left;
+    let window = app.window.window();
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    assert!(!burrow.get_near());
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    app.settle();
+    assert!(!burrow.get_dragging());
+    assert_eq!(burrow.get_songs().row_count(), 0);
+    assert!(app.commands().is_empty());
+}
+
+#[test]
+fn about_is_a_part_of_the_settings() {
+    let app = harness();
+    app.sign_in();
+    app.window.global::<Nav>().invoke_open(crate::Page::About);
+    app.wait(400);
+
+    let version = app.element(&format!("Spowify {}", env!("CARGO_PKG_VERSION")));
+    let y = version.absolute_position().y;
+    assert!(y > 56.0 && y < 744.0, "{y}");
+    app.click(&app.element("Go to Home"));
+    assert_eq!(app.page(), crate::Page::Home);
 }

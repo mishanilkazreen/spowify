@@ -11,8 +11,12 @@ export component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
     callback edited(string);
     callback accepted(string);
-    // Called when the down arrow is pressed.
-    callback left-down();
+    in property <InputType> input-type;
+    // Called when the down or up arrow is pressed.
+    callback down-pressed();
+    callback up-pressed();
+    // Called for Escape. Returning true keeps the text.
+    callback escaped() -> bool;
     out property <bool> has-focus: input.has-focus;
 
     public function take-focus() { input.focus(); }
@@ -26,8 +30,8 @@ export component Field inherits Rectangle {
     vertical-stretch: 0;
     min-width: 100px;
     border-radius: round ? root.height / 2 : Theme.radius;
-    border-width: input.has-focus ? 2px : 1px;
-    border-color: input.has-focus ? Theme.highlight : Theme.border;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.muted : Theme.border;
     background: Theme.surface;
 
     TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
@@ -49,6 +53,7 @@ export component Field inherits Rectangle {
                 selection-background-color: Theme.accent;
                 selection-foreground-color: Theme.on-accent;
                 single-line: true;
+                input-type: root.input-type;
                 vertical-alignment: center;
                 accessible-role: text-input;
                 accessible-label: root.label;
@@ -56,12 +61,19 @@ export component Field inherits Rectangle {
                 edited => { root.edited(self.text); }
                 accepted => { root.accepted(self.text); }
                 key-pressed(event) => {
+                    if (event.text == Key.Escape && root.escaped()) {
+                        return accept;
+                    }
                     if (event.text == Key.Escape && self.text != "") {
                         root.clear();
                         return accept;
                     }
                     if (event.text == Key.DownArrow) {
-                        root.left-down();
+                        root.down-pressed();
+                        return accept;
+                    }
+                    if (event.text == Key.UpArrow) {
+                        root.up-pressed();
                         return accept;
                     }
                     reject

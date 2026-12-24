@@ -13,6 +13,8 @@ import { Activity, CoverSizes, Home, Lyrics, LyricsState, Nav, NowCards, Playbac
 component PanelHead inherits HorizontalLayout {
     in property <string> title;
     in property <string> uri;
+    // The panel's name for the button.
+    in property <string> panel: title;
     height: 40px;
     cross-axis-alignment: center;
     HorizontalLayout {
@@ -20,13 +22,14 @@ component PanelHead inherits HorizontalLayout {
         horizontal-stretch: 1;
         PageLink { to: { name: root.title, uri: root.uri }; tone: Theme.text; font-size: Theme.text-song; font-weight: Theme.bold; }
     }
-    IconButton { icon: Icons.close; label: "Close " + root.title; tone: Theme.text; clicked => { Nav.side = Side.closed; } }
+    IconButton { icon: Icons.panel-hide; label: "Hide " + root.panel; tip: "Hide"; tone: Theme.text; clicked => { Nav.side = Side.closed; } }
 }
 
 component PanelCard inherits Rectangle {
     in property <string> title;
-    // A button beside the title.
+    // A button beside the title, shown as text without an icon.
     in property <string> action;
+    in property <image> action-icon;
     callback acted();
     background: Theme.raised;
     border-radius: Theme.radius-card;
@@ -36,10 +39,27 @@ component PanelCard inherits Rectangle {
         HorizontalLayout {
             cross-axis-alignment: center;
             Label { text: root.title; font-size: Theme.text-size; font-weight: Theme.bold; horizontal-stretch: 1; }
-            if root.action != "": Button { text: root.action; outlined: true; height: Theme.chip-height; clicked => { root.acted(); } }
+            if root.action != "" && root.action-icon.width > 0: IconButton { icon: root.action-icon; size: Theme.icon-small; label: root.action; tone: Theme.text; clicked => { root.acted(); } }
+            if root.action != "" && root.action-icon.width == 0: Button { text: root.action; outlined: true; height: Theme.chip-height; clicked => { root.acted(); } }
         }
         @children
     }
+}
+
+component Fact inherits VerticalLayout {
+    in property <Stat> stat;
+    // Aligns the texts to the right.
+    in property <bool> at-end;
+    property <TextHorizontalAlignment> side: at-end ? right : left;
+    accessible-role: text;
+    accessible-label: stat.label + ": " + stat.value;
+    if stat.uri == "": Label { text: stat.value; font-size: 16px; font-weight: Theme.bold; horizontal-alignment: root.side; accessible-role: none; }
+    if stat.uri != "": HorizontalLayout {
+        alignment: root.at-end ? end : start;
+        PageLink { to: { name: stat.value, uri: stat.uri }; tone: Theme.text; font-size: 16px; font-weight: Theme.bold; }
+    }
+    // Long values get shorter before the labels do.
+    Detail { text: stat.label; min-width: self.preferred-width; horizontal-alignment: root.side; accessible-role: none; }
 }
 
 component AboutArtist inherits PanelCard {
@@ -62,16 +82,10 @@ component AboutArtist inherits PanelCard {
         if NowCards.followed != Saved.none: FollowButton { uri: NowCards.artist.uri; name: NowCards.artist.name; followed: NowCards.followed; }
     }
     for line in ceil(NowCards.stats.length / 2): HorizontalLayout {
-        property <length> column: (root.space - 2 * Theme.gap-medium - self.spacing) / 2;
-        spacing: Theme.gap;
-        alignment: start;
-        for i in min(2, NowCards.stats.length - line * 2): VerticalLayout {
-            property <Stat> stat: NowCards.stats[line * 2 + i];
-            width: column;
-            accessible-role: text;
-            accessible-label: stat.label + ": " + stat.value;
-            Label { text: stat.value; font-size: 16px; font-weight: Theme.bold; accessible-role: none; }
-            Detail { text: stat.label; accessible-role: none; }
+        spacing: Theme.gap-tiny;
+        for i in min(2, NowCards.stats.length - line * 2): Fact {
+            stat: NowCards.stats[line * 2 + i];
+            at-end: i == 1;
         }
     }
 }
@@ -110,9 +124,7 @@ component MoreAlbums inherits PanelCard {
     }
 }
 
-component NowPlaying inherits ScrollView {
-    content-width: self.visible-width;
-    content-height: page.preferred-height;
+component NowPlaying inherits Rectangle {
     property <length> cover-side: floor((self.width - 28px) / 1px) * 1px;
     property <color> tint: Theme.tinted(Playback.tint);
     function size-cover() {
@@ -120,80 +132,104 @@ component NowPlaying inherits ScrollView {
         CoverSizes.changed-size();
     }
     changed cover-side => { size-cover(); }
-    init => {
-        size-cover();
+    // Opened again before it had slid out.
+    property <bool> open: Nav.side == Side.now-playing;
+    changed open => {
+        if (open) { refresh(); }
+    }
+    function refresh() {
         NowCards.refresh();
         Lyrics.refresh();
     }
+    init => {
+        size-cover();
+        refresh();
+    }
     // Starts at the top for each song.
     property <string> song: Playback.uri;
-    changed song => { self.content-y = 0px; }
+    changed song => { view.content-y = 0px; }
 
-    Rectangle {
-        x: 0px;
-        y: 0px;
-        width: root.visible-width;
-        height: top.preferred-height;
-        background: Playback.has-track ? @linear-gradient(180deg, root.tint 0%, root.tint.mix(Theme.surface, 60%) 55%, Theme.surface 100%) : Theme.surface;
-    }
-    page := VerticalLayout {
-        x: 0px;
-        y: 0px;
-        width: root.visible-width;
-        height: self.preferred-height;
-        top := VerticalLayout {
-            padding-left: 14px;
-            padding-right: 14px;
-            padding-top: 6px;
-            PanelHead {
-                title: Playback.has-track ? Playback.source.name : "Now playing";
-                uri: Playback.has-track ? Playback.source.uri : "";
-            }
-            if !Playback.has-track: Detail { height: 40px; text: "Nothing is playing."; }
-            if Playback.has-track: VerticalLayout {
-                padding-top: Theme.gap-small;
-                Cover { side: root.cover-side; large: true; source: Playback.large-cover; }
-            }
-            if Playback.has-track: HorizontalLayout {
-                padding-top: Theme.gap-medium;
-                padding-bottom: 14px;
-                cross-axis-alignment: center;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    PageLink { to: { name: Playback.title, uri: Playback.album.uri }; label: "Open " + Playback.album.name; tone: Theme.text; font-size: Theme.text-title; font-weight: Theme.bold; }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        cross-axis-alignment: center;
-                        if Playback.explicit: ExplicitMark { }
-                        ScrollingArtists { tone: Theme.text; font-size: Theme.text-size; shared: true; }
-                    }
+    VerticalLayout {
+        Rectangle {
+            background: Playback.has-track ? root.tint : Theme.surface;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 6px;
+                PanelHead {
+                    title: Playback.has-track ? Playback.source.name : "Now playing";
+                    uri: Playback.has-track ? Playback.source.uri : "";
+                    panel: "Now playing";
                 }
-                IconButton { icon: Icons.open; label: "Open this song in Spotify"; tone: Theme.text; clicked => { Playback.open-in-spotify(); } }
-                SaveButton { uri: Playback.uri; title: Playback.title; saved: Playback.saved; size: 21px; }
             }
         }
-        if Playback.has-track: VerticalLayout {
-            padding-left: 14px;
-            padding-right: 14px;
-            padding-bottom: 14px;
-            spacing: Theme.gap;
-            if Lyrics.enabled: PanelCard {
-                property <bool> can-open: Lyrics.state == LyricsState.timed || Lyrics.state == LyricsState.plain;
-                title: "Lyrics";
-                action: can-open ? "Open lyrics" : "";
-                acted => { Lyrics.open = true; }
-                LyricsPreview { }
+        view := ScrollView {
+            content-width: self.visible-width;
+            content-height: page.preferred-height;
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: view.visible-width;
+                height: top.preferred-height;
+                background: Playback.has-track ? @linear-gradient(180deg, root.tint 0%, root.tint.mix(Theme.surface, 60%) 55%, Theme.surface 100%) : Theme.surface;
             }
-            PanelCard {
-                title: "Next in line";
-                action: "Open queue";
-                acted => { Nav.side = Side.coming-up; }
-                if Queue.rows.length == 0: Detail { text: "Nothing is queued."; }
-                if Queue.rows.length > 0: CompactSong { song: Queue.rows[0]; can-play: true; play => { Queue.play(0); } }
+            page := VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: view.visible-width;
+                height: self.preferred-height;
+                top := VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    if !Playback.has-track: Detail { height: 40px; text: "Nothing is playing."; }
+                    if Playback.has-track: VerticalLayout {
+                        padding-top: Theme.gap-small;
+                        Cover { side: root.cover-side; large: true; source: Playback.large-cover; }
+                    }
+                    if Playback.has-track: HorizontalLayout {
+                        padding-top: Theme.gap-medium;
+                        padding-bottom: 14px;
+                        cross-axis-alignment: center;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            PageLink { to: { name: Playback.title, uri: Playback.album.uri }; label: "Open " + Playback.album.name; tone: Theme.text; font-size: Theme.text-title; font-weight: Theme.bold; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: center;
+                                if Playback.explicit: ExplicitMark { }
+                                ScrollingArtists { tone: Theme.text; font-size: Theme.text-size; shared: true; }
+                            }
+                        }
+                        IconButton { icon: Icons.open; label: "Open this song in Spotify"; tone: Theme.text; clicked => { Playback.open-in-spotify(); } }
+                        SaveButton { uri: Playback.uri; title: Playback.title; saved: Playback.saved; size: 21px; }
+                    }
+                }
+                if Playback.has-track: VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-bottom: 14px;
+                    spacing: Theme.gap;
+                    if Lyrics.enabled: PanelCard {
+                        property <bool> can-open: Lyrics.state == LyricsState.timed || Lyrics.state == LyricsState.plain;
+                        title: "Lyrics";
+                        action: can-open ? "Open lyrics" : "";
+                        action-icon: Icons.expand;
+                        background: Theme.lyrics-ground(Playback.tint);
+                        acted => { Lyrics.open = true; }
+                        LyricsPreview { }
+                    }
+                    PanelCard {
+                        title: "Next in line";
+                        action: "Open queue";
+                        acted => { Nav.side = Side.coming-up; }
+                        if Queue.rows.length == 0: Detail { text: "Nothing is queued."; }
+                        if Queue.rows.length > 0: CompactSong { song: Queue.rows[0]; can-play: true; play => { Queue.play(0); } }
+                    }
+                    if NowCards.artist.uri != "": AboutArtist { space: root.cover-side; }
+                    if NowCards.people.length > 1: OnThisTrack { }
+                    if NowCards.more.length > 0: MoreAlbums { space: root.cover-side; }
+                }
             }
-            if NowCards.artist.uri != "": AboutArtist { space: root.cover-side; }
-            if NowCards.people.length > 1: OnThisTrack { }
-            if NowCards.more.length > 0: MoreAlbums { space: root.cover-side; }
         }
     }
 }
@@ -215,10 +251,12 @@ component SongPanel inherits VerticalLayout {
 }
 
 export component SidePanel inherits Rectangle {
+    // The panel to show, even while it slides out.
+    in property <Side> side;
     background: Theme.surface;
 
-    if Nav.side == Side.now-playing: NowPlaying { }
-    if Nav.side == Side.coming-up: SongPanel {
+    if root.side == Side.now-playing: NowPlaying { }
+    if root.side == Side.coming-up: SongPanel {
         title: "Coming up";
         note: Queue.note;
         ListView {
@@ -231,7 +269,7 @@ export component SidePanel inherits Rectangle {
             }
         }
     }
-    if Nav.side == Side.activity: SongPanel {
+    if root.side == Side.activity: SongPanel {
         init => { Activity.refresh(); }
         title: "Your listening activity";
         note: Activity.rows.length > 0 ? "" : Home.loading ? "Loading..." : "Nothing heard yet.";

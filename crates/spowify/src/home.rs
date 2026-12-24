@@ -15,7 +15,7 @@ pub struct CarryOn {
     pub kind: CardKind,
     pub title: String,
     pub detail: String,
-    /// The last song played from it. Spotify doesn't say how much of the song was played.
+    /// The last song played from it.
     pub last_song: String,
     pub image_url: Option<String>,
     pub image_sizes: Vec<ImageSize>,

@@ -33,7 +33,7 @@ pub struct ArtistState {
     recent: RefCell<Recent<String, Kept>>,
     /// The epoch of the request that checks for new albums.
     checking: Cell<Option<u32>>,
-    /// The last epoch used. All artists share it, so that an answer never reaches the wrong one.
+    /// The last epoch used, shared by all artists.
     epoch: Cell<u32>,
     /// Shows the placeholders if the artist takes long.
     slow: Timer,
@@ -162,8 +162,7 @@ impl Ui {
         }));
     }
 
-    /// Shows an artist. One who was open lately appears with their albums at once, and is then
-    /// checked for new ones.
+    /// Shows an artist, at once if they were open lately.
     pub(super) fn show_artist(&self, id: String) {
         if self.artist.id.borrow().as_ref() == Some(&id) {
             return self.check_artist();
@@ -224,7 +223,7 @@ impl Ui {
     pub(super) fn artist_arrived(&self, epoch: u32, detail: Result<Box<ArtistDetail>>) {
         if self.artist.checking.get() == Some(epoch) {
             self.artist.checking.set(None);
-            // After an error, the albums on show can still be used.
+            // The albums on show can still be used.
             if let Ok(detail) = detail {
                 *self.artist.card.borrow_mut() = Some(Rc::new(detail.card));
                 self.artist.add_new_albums(detail.albums.items);

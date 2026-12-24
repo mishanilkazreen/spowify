@@ -45,8 +45,7 @@ struct About {
     /// The album, once something about it is known.
     album: Option<Rc<Card>>,
     artists: Vec<NameLink>,
-    /// True for a playlist of which only the URI was known when it opened. Every line then keeps its
-    /// place, even if it stays empty.
+    /// True if only the URI was known, so that every line keeps its place.
     opened_blank: bool,
 }
 
@@ -58,7 +57,7 @@ struct List {
     all: Vec<Rc<TrackRow>>,
     pages: Pager,
     filter: SongFilter,
-    /// The version of the playlist these songs are from. Empty if unknown.
+    /// The version of the playlist these songs are from, if known.
     snapshot: String,
     /// The epoch of the request that checks whether the songs have changed.
     checking: Option<u32>,
@@ -90,7 +89,7 @@ impl List {
 
     /// Adds a song at the end.
     fn add(&mut self, track: Option<Track>) {
-        // If more pages are still to load, the new song will arrive with the last one.
+        // The new song will arrive with the last page.
         if !self.pages.has_more()
             && let Some(track) = track
         {
@@ -122,7 +121,7 @@ impl List {
         self.pages.shrank(removed);
     }
 
-    /// Formats the number of songs. Adds the total length once all of them have loaded.
+    /// Formats the number of songs, with the total length once known.
     fn summary(&self) -> String {
         let about = &self.about;
         let total = if self.all.is_empty() {
@@ -156,7 +155,7 @@ pub struct SongsState {
     list: RefCell<List>,
     /// Pages that were open before, with their songs.
     recent: RefCell<Recent<Source, List>>,
-    /// The last epoch used. All lists share it, so that an answer never reaches the wrong one.
+    /// The last epoch used, shared by all lists.
     epoch: Cell<u32>,
     /// Shows the placeholders if the songs take long.
     slow: Timer,
@@ -188,27 +187,6 @@ impl SongsState {
 
     pub fn source(&self) -> Option<Source> {
         self.source.borrow().clone()
-    }
-
-    /// Counts an artist's Liked songs. Returns `None` unless every Liked song has loaded.
-    fn liked_by_artist(&self, id: &str, is_liked: impl Fn(&str) -> bool) -> Option<usize> {
-        let count = |list: &List| {
-            let by_artist = |track: &Track| {
-                let mut artists = track.artists.iter();
-                artists.any(|artist| artist.id.as_deref() == Some(id)) && is_liked(&track.uri)
-            };
-            let songs = list.all.iter();
-            list.pages
-                .is_complete()
-                .then(|| songs.filter(|row| by_artist(&row.track)).count())
-        };
-        if self.source() == Some(Source::Liked) {
-            return count(&self.list.borrow());
-        }
-        self.recent
-            .borrow_mut()
-            .get_mut(&Source::Liked)
-            .and_then(|list| count(list))
     }
 
     pub fn playlist_id(&self) -> Option<String> {
@@ -319,8 +297,7 @@ impl Ui {
         });
     }
 
-    /// Shows a playlist, album or Liked songs. One that was open lately appears with its songs at
-    /// once, and is then checked for changes.
+    /// Shows a playlist, album or Liked songs, at once if it was open lately.
     pub(super) fn show_songs_of(&self, source: Source) {
         if self.songs.source().as_ref() == Some(&source) {
             return self.check_songs();
@@ -583,9 +560,8 @@ impl Ui {
                     list.filter.needs_everything()
                 };
                 self.songs.show();
-                // The list only asks for more when its length changes, so ask here if it didn't.
+                // The list only asks for more when its length changes.
                 let same_length = self.songs.rows.items().len() == before;
-                self.show_stats();
                 if same_length || needs_everything {
                     self.load_songs();
                 }
@@ -595,8 +571,7 @@ impl Ui {
         self.show_songs_page();
     }
 
-    /// Compares the songs on show with the first page of the current ones. An error changes
-    /// nothing, because the page can still be used.
+    /// Compares the songs on show with the first page of the current ones.
     fn songs_checked(&self, page: Result<(String, Page<TrackRow>)>) {
         let mut list = self.songs.list.borrow_mut();
         list.checking = None;
@@ -621,7 +596,7 @@ impl Ui {
         self.show_songs_page();
     }
 
-    /// Collects the changed songs and shows them once there are enough to fill the page as before.
+    /// Collects the changed songs until they fill the page as before.
     fn newer_songs_arrived(&self, epoch: u32, page: Result<Page<TrackRow>>) {
         let Some(source) = self.songs.source() else {
             return;
@@ -827,8 +802,7 @@ impl Ui {
         });
     }
 
-    /// Updates the Liked songs page while it isn't on show. While it is, unliked songs stay, so
-    /// that they can be liked again.
+    /// Updates the Liked songs page unless it is on show.
     pub(super) fn liked_songs_changed(&self, uri: &str, liked: bool) {
         if self.shared.page.borrow().as_deref() == Some(links::LIKED) {
             return;
@@ -843,11 +817,6 @@ impl Ui {
                 None => list.remove(uri),
             }
         });
-    }
-
-    pub(super) fn liked_songs_by(&self, artist_id: &str) -> Option<usize> {
-        self.songs
-            .liked_by_artist(artist_id, |uri| self.shared.saved_state(uri) != Saved::No)
     }
 
     pub(super) fn rename_opened_playlist(&self, id: &str, name: &str, description: &str) {

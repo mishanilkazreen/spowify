@@ -1,8 +1,9 @@
-import { LineEdit, Switch } from "std-widgets.slint";
 import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
-import { Button, Label } from "controls.slint";
-import { Lyrics, Setup, SoloistStage } from "state.slint";
+import { About } from "about.slint";
+import { Button, Label, Toggle } from "controls.slint";
+import { Field } from "field.slint";
+import { Lyrics, Nav, Page, Setup, SoloistStage } from "state.slint";
 
 component Heading inherits Label {
     font-size: Theme.text-title;
@@ -16,7 +17,16 @@ component Explain inherits Text {
 }
 
 export component SetupPage inherits ScrollView {
-    VerticalLayout {
+    property <Page> page: Nav.page;
+    function go-to-section() {
+        root.content-y = page == Page.about ? max(-about.y, min(0px, root.visible-height - sections.preferred-height)) : 0px;
+    }
+    changed page => { go-to-section(); }
+    init => { go-to-section(); }
+    content-width: self.visible-width;
+    content-height: max(self.visible-height, sections.preferred-height);
+
+    sections := VerticalLayout {
         alignment: start;
         padding: Theme.gap-large;
         spacing: Theme.gap;
@@ -38,9 +48,10 @@ export component SetupPage inherits ScrollView {
             }
             HorizontalLayout {
                 spacing: Theme.gap;
-                client-id := LineEdit {
-                    placeholder-text: "Client ID";
-                    accessible-label: "Spotify Client ID";
+                client-id := Field {
+                    horizontal-stretch: 1;
+                    placeholder: "Client ID";
+                    label: "Spotify Client ID";
                     accepted(text) => { Setup.save-client-id(text); }
                 }
                 Button { text: "Save Client ID"; clicked => { Setup.save-client-id(client-id.text); } }
@@ -77,10 +88,10 @@ export component SetupPage inherits ScrollView {
             Explain { text: "Paste your own Soloist API key. It is handed to Soloist and not kept by Spowify."; }
             HorizontalLayout {
                 spacing: Theme.gap;
-                key := LineEdit {
-                    placeholder-text: "Soloist API key";
+                key := Field {
+                    horizontal-stretch: 1;
+                    placeholder: "Soloist API key";
                     input-type: password;
-                    accessible-label: "Soloist API key";
                     accepted(text) => { Setup.save-key(text); self.text = ""; }
                 }
                 Button { text: "Save key"; primary: true; clicked => { Setup.save-key(key.text); key.text = ""; } }
@@ -111,12 +122,15 @@ export component SetupPage inherits ScrollView {
         Heading { text: "Lyrics"; }
         HorizontalLayout {
             alignment: start;
-            Switch {
+            Toggle {
                 text: "Show lyrics";
                 checked: Lyrics.enabled;
-                toggled => { Lyrics.enable(self.checked); }
+                clicked => { Lyrics.enable(!Lyrics.enabled); }
             }
         }
-        Explain { text: "Finds lyrics on LRCLIB by sending it the song's title, artist, album and length. Spotify's rules don't allow apps to show lyrics from other services, so turning this on could put your developer access at risk."; }
+        Explain { text: "Finds lyrics on LRCLIB by sending it the song's title, artist, album and length. Spotify's rules don't allow apps to show lyrics from other services, so this could put your developer access at risk."; }
+
+        Rectangle { height: Theme.gap-large; }
+        about := About { }
     }
 }

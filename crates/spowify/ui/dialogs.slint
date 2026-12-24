@@ -15,6 +15,10 @@ component Frame inherits Rectangle {
     border-color: Theme.border;
     border-radius: Theme.radius-menu;
     accessible-role: groupbox;
+    property <float> shown: 0;
+    animate shown { duration: Theme.motion; easing: ease-out; }
+    init => { shown = 1; }
+    opacity: shown;
     accessible-label: title;
     TouchArea { }
     VerticalLayout {

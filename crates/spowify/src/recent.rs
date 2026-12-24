@@ -36,6 +36,11 @@ impl<K: PartialEq, V> Recent<K, V> {
         pages.find(|(other, _)| other == key).map(|(_, page)| page)
     }
 
+    /// Lists the pages, newest first.
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.pages.iter().map(|(key, page)| (key, page))
+    }
+
     pub fn clear(&mut self) {
         self.pages.clear();
     }

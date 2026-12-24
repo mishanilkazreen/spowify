@@ -6,8 +6,8 @@ use spowify_core::error::Result;
 use spowify_core::lyrics::{Lyrics, Song};
 use spowify_core::model::Track;
 use spowify_core::spotify::{
-    AlbumDetail, ArtistDetail, Card, Device, HeardTrack, Page, PlaylistDetail, Profile,
-    SearchResults, TrackRow,
+    AlbumDetail, ArtistDetail, ArtistFacts, Card, Device, HeardTrack, Page, PlaylistDetail,
+    Profile, SearchResults, TrackRow,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -65,6 +65,14 @@ pub enum Request {
     },
     /// Loads the playing song's artist for the Now playing panel.
     NowArtist(String),
+    /// Loads numbers about the playing song's artist.
+    ArtistFacts(String),
+    TopArtists,
+    /// Loads a page of Liked songs to count them by artist.
+    LikedPage {
+        offset: u32,
+        epoch: u32,
+    },
     Lyrics {
         uri: String,
         song: Song,
@@ -79,7 +87,7 @@ pub enum Request {
         epoch: u32,
     },
     CheckSaved(Vec<String>),
-    /// Adds a song to a playlist, or removes it. Doesn't add a song that is already there.
+    /// Adds a song to a playlist unless it is there, or removes it.
     Place {
         playlist: String,
         uri: String,
@@ -145,6 +153,15 @@ pub enum Event {
         id: String,
         detail: Result<Box<ArtistDetail>>,
     },
+    ArtistFacts {
+        id: String,
+        facts: Result<ArtistFacts>,
+    },
+    TopArtists(Result<Vec<Card>>),
+    LikedPage {
+        epoch: u32,
+        page: Result<Page<TrackRow>>,
+    },
     Lyrics {
         uri: String,
         found: Result<Lyrics>,
@@ -154,6 +171,7 @@ pub enum Event {
         page: Result<Page<Card>>,
     },
     Found {
+        text: String,
         epoch: u32,
         results: Result<Box<SearchResults>>,
     },
@@ -193,7 +211,7 @@ pub enum Event {
     },
 }
 
-/// Runs each request in its own task, so a slow one doesn't delay the others.
+/// Runs each request in its own task.
 pub async fn serve<B: Backend>(
     backend: Arc<B>,
     mut requests: UnboundedReceiver<Request>,
@@ -211,8 +229,7 @@ pub async fn serve<B: Backend>(
     }
 }
 
-/// Runs one request. Returns `None` if there is nothing to report, because the player sends its
-/// own updates.
+/// Runs one request. Returns `None` if there is nothing to report.
 pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> {
     Some(match request {
         Request::Do(Command::SignIn) => Event::SignInEnded(backend.run(Command::SignIn).await),
@@ -273,6 +290,15 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
             detail: backend.artist(&id).await.map(Box::new),
             id,
         },
+        Request::ArtistFacts(id) => Event::ArtistFacts {
+            facts: backend.artist_facts(&id).await,
+            id,
+        },
+        Request::TopArtists => Event::TopArtists(backend.top_artists().await),
+        Request::LikedPage { offset, epoch } => Event::LikedPage {
+            epoch,
+            page: backend.saved_tracks_in_background(offset).await,
+        },
         Request::Lyrics { uri, song } => Event::Lyrics {
             found: backend.lyrics(&song).await,
             uri,
@@ -284,6 +310,7 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
         Request::Search { text, epoch } => Event::Found {
             epoch,
             results: backend.search(&text).await.map(Box::new),
+            text,
         },
         Request::CheckSaved(uris) => Event::CheckedSaved {
             saved: backend.check_saved(&uris).await,

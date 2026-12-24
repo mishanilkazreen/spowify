@@ -1,5 +1,4 @@
-//! Downloads covers and keeps a limited number in memory. Never writes them to disk, because
-//! Spotify forbids it.
+//! Downloads covers and keeps them only in memory, as Spotify requires.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -18,16 +17,15 @@ use tokio::sync::Notify;
 use crate::tint::{self, CoverTint};
 
 const PARALLEL: usize = 8;
-/// How many covers that aren't visible yet can load at once. Fewer than `PARALLEL`, so that visible
-/// ones never have to wait for them.
+/// How many covers can load ahead, which leaves workers for visible ones.
 const PARALLEL_AHEAD: usize = 6;
-/// The most covers that can wait to load. Older requests are dropped.
+/// The most covers that can wait to load.
 const MAX_WAITING: usize = 64;
 const MAX_DOWNLOAD_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SOURCE_SIDE: u32 = 4096;
 const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Decoded image pixels. Used because `slint::Image` can't be sent between threads.
+/// Decoded pixels, because `slint::Image` can't be sent between threads.
 pub type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
 /// A cover and the background colour taken from it.
@@ -39,14 +37,13 @@ pub struct Picture {
 /// How to fit a picture into a square.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Shape {
-    /// Keeps the whole picture. Spotify forbids cropping album covers and artist pictures.
+    /// Keeps the whole picture, as Spotify requires for album covers.
     Whole,
     /// Cuts the edges off, for playlist and profile pictures.
     Square,
 }
 
-/// Identifies a loaded cover. `side` is its longest side in pixels. `url` is the picture's usual
-/// address, even if another size of it was downloaded.
+/// Identifies a loaded cover by its usual address and longest side in pixels.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CoverKey {
     pub url: String,
@@ -75,7 +72,7 @@ impl Job {
 }
 
 pub trait Fetch: Send + Sync + 'static {
-    /// Downloads a file, or returns why it couldn't. The reason must not contain the address.
+    /// Downloads a file. The error must not contain the address.
     fn fetch(&self, url: &str) -> impl Future<Output = Result<Vec<u8>, String>> + Send;
 }
 
@@ -116,8 +113,7 @@ impl Fetch for Https {
     }
 }
 
-/// Decodes a cover and resizes it to fit `side`. Slint's software renderer scales images badly, so
-/// covers must already be the right size.
+/// Decodes a cover at its final size, because Slint scales images badly.
 pub fn decode(bytes: &[u8], side: u32, shape: Shape) -> Option<Pixels> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -169,9 +165,9 @@ async fn load<F: Fetch>(fetcher: &F, job: &Job) -> Result<Picture, String> {
 /// Covers that are waiting or loading.
 #[derive(Default)]
 struct Pending {
-    /// Covers that are visible. The newest request loads first.
+    /// Visible covers, newest last.
     waiting: VecDeque<Job>,
-    /// Covers that will be visible soon, in the order to load them. They wait for the visible ones.
+    /// Covers that will be visible soon, nearest first.
     ahead: VecDeque<Job>,
     active: HashSet<CoverKey>,
     loading_ahead: usize,
@@ -190,7 +186,7 @@ impl Pending {
         }
     }
 
-    /// Replaces the covers to load ahead, which drops those that are now far away.
+    /// Replaces the covers to load ahead.
     fn look_ahead(&mut self, jobs: Vec<Job>) {
         self.ahead = jobs.into();
         let (waiting, active) = (&self.waiting, &self.active);
@@ -212,7 +208,7 @@ impl Pending {
     }
 }
 
-/// Loads covers with a few background workers. Clones share the same queue.
+/// Loads covers with a few background workers.
 #[derive(Clone)]
 pub struct Loader {
     pending: Arc<Mutex<Pending>>,
@@ -220,8 +216,7 @@ pub struct Loader {
 }
 
 impl Loader {
-    /// Starts the workers. `deliver` gets each cover, or `None` if it couldn't be loaded. Call
-    /// [`Loader::finished`] after storing it.
+    /// Starts the workers. Call [`Loader::finished`] after storing a delivered cover.
     pub fn start<F: Fetch>(
         runtime: &Handle,
         fetcher: Arc<F>,
@@ -263,8 +258,7 @@ impl Loader {
         self.added.notify_one();
     }
 
-    /// Loads covers that aren't visible yet, once no visible one is waiting. Replaces the ones from
-    /// the last call that haven't started.
+    /// Loads covers ahead, replacing those from the last call.
     pub fn look_ahead(&self, jobs: Vec<Job>) {
         let count = jobs.len().min(PARALLEL_AHEAD);
         self.lock().look_ahead(jobs);
@@ -298,7 +292,7 @@ impl Loader {
     }
 }
 
-/// A cache with a size limit and an entry limit. Removes the least recently used values first.
+/// A cache that drops the least recently used values.
 pub struct ByteCache<K, V> {
     entries: HashMap<K, Entry<V>>,
     used_bytes: usize,

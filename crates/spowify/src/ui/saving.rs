@@ -19,7 +19,7 @@ use crate::{AppWindow, DialogKind, PlaceRow, Saving};
 pub struct SavingState {
     /// The URI of the song the menu is open for.
     uri: RefCell<String>,
-    /// The playlists in the menu. Liked songs comes before them.
+    /// The playlists in the menu, below Liked songs.
     playlists: RefCell<Vec<Rc<Card>>>,
     /// Playlist ids and song URIs with a change in progress.
     busy: RefCell<HashSet<(String, String)>>,
@@ -62,7 +62,7 @@ impl Ui {
         }
     }
 
-    /// Checks which songs, albums and artists are saved. Each one is only checked once.
+    /// Checks what is saved, once for each item.
     pub(super) fn check_saved<'a>(&self, uris: impl Iterator<Item = &'a str>) {
         if !self.is_signed_in() {
             return;
@@ -93,7 +93,7 @@ impl Ui {
         }
     }
 
-    pub(super) fn saved_changed(&self, uri: String, saved: bool) {
+    pub(super) fn saved_changed(self: &Rc<Self>, uri: String, saved: bool) {
         if links::is_song(&uri) {
             return self.liked_changed(uri, saved);
         }
@@ -106,10 +106,11 @@ impl Ui {
     pub(super) fn show_saved_pages(&self) {
         self.show_album_saved();
         self.show_followed();
+        self.search.offers.refresh(|_| true);
         self.show_people_followed();
     }
 
-    fn liked_changed(&self, uri: String, liked: bool) {
+    fn liked_changed(self: &Rc<Self>, uri: String, liked: bool) {
         let before = self.shared.saved.borrow().is_liked(&uri);
         if before != Some(liked)
             && let Some(count) = self.shared.liked_count.get()
@@ -124,6 +125,7 @@ impl Ui {
         self.shared.saved.borrow_mut().set_liked(uri.clone(), liked);
         if before != Some(liked) {
             self.liked_songs_changed(&uri, liked);
+            self.recount_liked(&uri, liked);
         }
         self.refresh_songs(|other| other == uri);
         self.show_save_menu();
@@ -148,8 +150,7 @@ impl Ui {
             || (self.songs.playlist_id().as_deref() == Some(playlist) && self.songs.holds(uri))
     }
 
-    /// Updates the save menu. Spotify can't say which playlists contain a song, so only known ones
-    /// are ticked.
+    /// Updates the save menu, which only ticks playlists known to hold the song.
     pub(super) fn show_save_menu(&self) {
         let uri = self.saving.uri.borrow();
         if uri.is_empty() {

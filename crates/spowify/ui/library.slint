@@ -7,6 +7,7 @@ import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
 import { BurrowTray } from "burrow.slint";
 import { Field } from "field.slint";
 import { KeyList, ListRow } from "list.slint";
+import { PlayingMark } from "playing.slint";
 import { CardRow, DialogKind, Dialogs, Kind, Library, Setup, Sort } from "state.slint";
 
 component Chip inherits Press {
@@ -115,14 +116,14 @@ component LibraryRow inherits ListRow {
             Label { text: card.name; font-weight: Theme.strong; color: card.playing ? Theme.accent-text : Theme.text; }
             Detail { text: card.detail; }
         }
-        if card.playing: Icon { source: Icons.playing; size: Theme.icon-small; tone: Theme.accent-text; }
+        if card.playing: PlayingMark { }
         if card.is-liked-songs && !card.playing: Icon { source: Icons.pin; size: 15px; tone: Theme.muted; }
     }
 }
 
 export component LibraryColumn inherits Rectangle {
     property <bool> searching: Library.text != "";
-    property <length> tray-room: tray.height + 2 * Theme.gap;
+    property <length> tray-room: tray.settled-height + 2 * Theme.gap;
     background: Theme.surface;
 
     VerticalLayout {
@@ -181,29 +182,30 @@ export component LibraryColumn inherits Rectangle {
             view-height: view.visible-height - root.tray-room;
 
             view := ScrollView {
+                // Puts the scroll bar at the column's edge.
+                width: parent.width + Theme.gap;
                 bar-end: root.tray-room;
                 property <length> rows-height: Library.rows.length * Theme.row-height;
                 property <int> first: clamp(floor(-self.content-y / Theme.row-height), 0, Library.rows.length);
-                // Only creates the visible rows and reuses them while scrolling.
                 property <int> in-sight: min(ceil(self.visible-height / Theme.row-height) + 1, Library.rows.length - first);
                 content-width: self.visible-width;
-                // Leaves room at the end, so that the last rows can be scrolled out from under the tray.
+                // Lets the last rows scroll out from under the tray.
                 content-height: rows-height + (Library.loading || Library.failed ? 42px : 0px) + root.tray-room;
 
                 for slot in view.in-sight: LibraryRow {
                     property <int> at: view.first + slot;
                     x: 0px;
                     y: self.at * Theme.row-height;
-                    width: view.visible-width;
+                    width: view.visible-width - Theme.gap;
                     card: Library.rows[self.at];
                     index: self.at;
                     label: self.card.name + ", " + self.card.detail + (self.card.playing ? ", playing" : "");
                     selected: keys.selected == self.at;
                     lit: self.card.open;
-                    ring: keys.focused && keys.selected == self.at;
+                    ring: keys.ring && keys.selected == self.at;
                     chosen => {
                         keys.selected = self.at;
-                        keys.take-focus();
+                        keys.take-focus(false);
                         Library.activate(self.at);
                     }
                     activated => { }

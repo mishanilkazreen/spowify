@@ -1,4 +1,4 @@
-//! Runs the native app. Slint uses the main thread and everything else runs on tokio.
+//! Runs the app, with Slint on the main thread and the rest on tokio.
 
 // Hides the console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -15,6 +15,7 @@ mod home;
 mod library;
 mod links;
 mod lookahead;
+mod matching;
 #[cfg(any(debug_assertions, feature = "mock", test))]
 mod mock;
 mod models;
@@ -137,7 +138,7 @@ fn mock_options() -> Option<MockOptions> {
 
 #[cfg(any(debug_assertions, feature = "mock"))]
 fn run_mock(runtime: &Runtime, options: MockOptions) -> Result<(), Box<dyn Error>> {
-    // The mock has its own lock, so it can run at the same time as the real app.
+    // Lets the mock run beside the real app.
     let folder = std::env::temp_dir().join("spowify-mock");
     let Some(primary) = single::claim(&folder, "mock.lock")? else {
         return Ok(());
@@ -156,7 +157,7 @@ fn run_mock(runtime: &Runtime, options: MockOptions) -> Result<(), Box<dyn Error
     let backend = Arc::new(mock::Mock::new(options.scenario));
     let _ui = wire(runtime, &window, backend, Arc::new(mock::Covers))?;
     if options.about {
-        // Wait for the first setup status, because it can open a different page.
+        // The first setup status can open a different page.
         let window = window.as_weak();
         slint::Timer::single_shot(Duration::from_millis(200), move || {
             if let Some(window) = window.upgrade() {
@@ -192,7 +193,7 @@ fn wire<B: Backend, F: Fetch>(
         let backend = Arc::clone(&backend);
         let events = events.clone();
         async move {
-            // Setup updates only log errors, so ask once here to show the user any error.
+            // Setup updates only log errors, so ask once to show them.
             if let Err(error) = backend.setup_status().await {
                 let _ = events.send(Event::Failed(error.message));
             }
@@ -254,7 +255,7 @@ fn show_on_second_start(primary: &single::Primary, window: &AppWindow) -> std::i
     })
 }
 
-/// Closes the window on Ctrl+C and similar signals, so that the normal shutdown runs.
+/// Closes the window on Ctrl+C and similar signals.
 fn quit_on_signal(runtime: &Runtime) -> std::io::Result<()> {
     let _context = runtime.enter();
     #[cfg(unix)]
@@ -304,7 +305,7 @@ impl Drop for StopSoloist {
     }
 }
 
-/// Stops Soloist on a panic. Release builds abort, so `StopSoloist` is never dropped.
+/// Stops Soloist on a panic, because release builds abort.
 fn stop_soloist_on_panic(player: &Soloist) {
     if cfg!(panic = "abort") {
         let player = player.clone();

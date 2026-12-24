@@ -1,4 +1,4 @@
-// All colours and sizes. Change the look of the app here.
+// All colours and sizes of the app.
 import { Palette } from "std-widgets.slint";
 import "fonts/Figtree-Regular.ttf";
 import "fonts/Figtree-SemiBold.ttf";
@@ -22,12 +22,15 @@ export global Theme {
     out property <color> text: dark ? #f1f3f5 : #1a1d21;
     out property <color> muted: dark ? #a9b1bb : #565f6a;
     out property <color> border: dark ? #343a43 : #cfd5dc;
-    // Use `accent` for backgrounds and `accent-text` for text and icons, which need more contrast
-    // in the light theme.
     out property <color> accent: #28c760;
     out property <color> on-accent: #05200f;
+    // For text and icons, which need more contrast than backgrounds.
     out property <color> accent-text: dark ? #28c760 : #0f662e;
-    // Used for the profile badge and the focus ring.
+    // The ring around the control that has keyboard focus.
+    out property <color> ring: text;
+    // Lyrics that aren't being sung.
+    out property <color> resting: dark ? #8d949e : #6c727a;
+    // Used for the profile badge.
     out property <color> highlight: dark ? #9cc3ff : #2457a6;
     out property <color> danger: dark ? #ff9b8f : #a3180a;
     // The gradient behind the white heart of Liked songs.
@@ -43,6 +46,16 @@ export global Theme {
         let found = dark ? tint.dark : tint.light;
         found.alpha == 0 ? selected : found
     }
+
+    // Returns the background of the lyrics card.
+    public pure function lyrics-ground(tint: Tint) -> color {
+        tinted(tint).mix(background, 85%)
+    }
+
+    // For hover colours.
+    out property <duration> quick: 120ms;
+    // For parts that open, close or move.
+    out property <duration> motion: 200ms;
 
     out property <length> gap-tiny: 2px;
     out property <length> gap-small: 4px;
@@ -69,7 +82,7 @@ export global Theme {
     out property <length> icon-size: 18px;
     out property <length> icon-large: 22px;
 
-    // Text that Figtree can't show, such as Japanese or emoji, uses the system's fonts.
+    // Slint uses system fonts for letters that Figtree lacks.
     out property <string> font: "Figtree";
     out property <length> text-tiny: 11px;
     out property <length> text-small: 13px;
@@ -78,6 +91,8 @@ export global Theme {
     out property <length> text-heading: 18px;
     out property <length> text-title: 22px;
     out property <length> text-hero: 32px;
+    out property <length> text-lyrics: 40px;
+    out property <length> text-lyrics-narrow: 34px;
     out property <length> text-page: 72px;
     out property <length> text-page-narrow: 32px;
     out property <int> strong: 600;
@@ -116,6 +131,9 @@ export global Theme {
     out property <length> dialog-width: 380px;
     // The height of the gradient on playlist pages.
     out property <length> page-glow: 480px;
+    out property <length> tray-tab: 44px;
+    // While a song is dragged.
+    out property <length> tray-ready: 104px;
     // Trays narrower than this shorten their texts.
     out property <length> tray-narrow: 230px;
     // Pages narrower than this hide less important parts.

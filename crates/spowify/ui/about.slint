@@ -1,19 +1,26 @@
 import { AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Label } from "controls.slint";
+import { Setup } from "state.slint";
+
+component Notice inherits Text {
+    color: Theme.muted;
+    font-size: Theme.text-size;
+    wrap: word-wrap;
+}
 
 export component About inherits VerticalLayout {
-    alignment: center;
-    padding: Theme.gap-large;
     spacing: Theme.gap;
-
-    Label { text: "Spowify"; font-size: Theme.text-title; font-weight: Theme.bold; horizontal-alignment: center; }
-    Label { text: "An independent music client. Not made or endorsed by Spotify."; horizontal-alignment: center; }
-    Label { text: "Icons by Lucide (lucide.dev), ISC License."; color: Theme.muted; horizontal-alignment: center; }
-    Label { text: "Figtree typeface by Erik Kennedy, SIL Open Font License 1.1."; color: Theme.muted; horizontal-alignment: center; }
+    Label { text: "About"; font-size: Theme.text-title; font-weight: Theme.bold; }
+    Label { text: "Spowify " + Setup.version; font-weight: Theme.strong; }
+    Notice { text: "An independent music client. Not made or endorsed by Spotify."; }
+    Notice { text: "Lyrics from LRCLIB (lrclib.net)."; }
+    Notice { text: "Icons by Lucide (lucide.dev), ISC License."; }
+    Notice { text: "Figtree typeface by Erik Kennedy, SIL Open Font License 1.1."; }
     // Slint's royalty-free licence requires this widget.
     HorizontalLayout {
-        alignment: center;
+        padding-top: Theme.gap;
+        alignment: start;
         AboutSlint { width: 200px; height: 120px; }
     }
 }

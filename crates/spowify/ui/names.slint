@@ -1,30 +1,14 @@
 // The artists of the playing song, which move slowly if they don't fit.
 import { Theme } from "theme.slint";
 import { ArtistLinks } from "controls.slint";
+import { MotionCheck } from "motion.slint";
 import { Frame, Gliding, Playback } from "state.slint";
 
-// Tells whether the system asks for less motion. Slint only skips animations then, so this checks
-// whether one is skipped.
-component MotionCheck inherits Rectangle {
-    property <bool> flip;
-    property <float> value: flip ? 1 : 0;
-    animate value { duration: 1ms; }
-    width: 0px;
-    height: 0px;
-    public function is-reduced() -> bool {
-        // Reading the value first gives the animation something to start from.
-        let before = value;
-        flip = !flip;
-        value != before && value == (flip ? 1 : 0)
-    }
-}
-
-// Moves to the last names, back to the first, and rests at both ends. Whenever it stops, a name
-// starts exactly at the left edge.
+// Moves to the last names and back, resting at both ends.
 export component ScrollingArtists inherits Rectangle {
     in property <color> tone: Theme.muted;
     in property <length> font-size: Theme.text-small;
-    // True if another line of names is visible, so that they take turns.
+    // True if another visible line of names takes turns with this one.
     in property <bool> shared;
 
     property <bool> overflows: names.width > self.width;
@@ -37,7 +21,7 @@ export component ScrollingArtists inherits Rectangle {
     property <bool> away;
     // True while this line has the turn.
     property <bool> has-turn;
-    // Set when the system asks for less motion. Checked again when the window becomes active.
+    // True if the system asks for less motion.
     property <bool> still;
     property <bool> active: Frame.active;
     changed active => { still = false; }

@@ -6,15 +6,15 @@ import { Cover, Detail, ExplicitMark, IconButton, Label, Line, PageLink, PlayBut
 import { ScrollingArtists } from "names.slint";
 import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
 import { SaveButton } from "saving.slint";
-import { Devices, Nav, Playback, Repeat, Side } from "state.slint";
+import { Devices, Held, Lyrics, Nav, Playback, Repeat, Side } from "state.slint";
 
 component Song inherits HorizontalLayout {
     spacing: Theme.gap-medium;
     alignment: start;
     cross-axis-alignment: center;
     Press {
-        property <bool> open: Nav.side == Side.now-playing;
-        label: open ? "Close Now playing" : "Open Now playing";
+        property <bool> open: Nav.side == Side.now-playing && !Lyrics.open;
+        label: open ? "Hide Now playing" : "Open Now playing";
         tip: self.label;
         width: Theme.cover-bar;
         height: Theme.cover-bar;
@@ -104,6 +104,8 @@ component DeviceButton inherits IconButton {
         popup.show();
     }
 
+    property <bool> menu-open: popup.is-open;
+    changed menu-open => { Held.menu = menu-open; }
     popup := PopupWindow {
         x: (root.width - self.width) / 2;
         y: -self.height - Theme.gap-medium;
@@ -133,7 +135,7 @@ component Output inherits HorizontalLayout {
     cross-axis-alignment: center;
 
     IconButton {
-        icon: Icons.panel;
+        icon: self.checked ? Icons.panel-hide : Icons.panel-show;
         size: 17px;
         label: "Now playing panel";
         tip: "Now playing";
@@ -169,7 +171,7 @@ component Output inherits HorizontalLayout {
 }
 
 export component Player inherits Rectangle {
-    // Sets the column widths by hand. In a layout, they would limit how small the window can get.
+    // A layout would limit how small the window can get.
     property <length> middle: min(560px, root.width * 40%);
     property <length> side: (root.width - middle) / 2 - Theme.gap-section;
     background: Theme.background;

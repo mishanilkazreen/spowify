@@ -1,9 +1,9 @@
-//! Handles the tray for songs to keep for later. Its songs are only kept in memory.
+//! Handles the tray for songs, kept in memory.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use slint::{ComponentHandle, DataTransfer, ModelRc, SharedString};
+use slint::{ComponentHandle, ModelRc, SharedString};
 use spowify_core::error::Result;
 use spowify_core::model::Track;
 
@@ -59,14 +59,16 @@ impl Ui {
     pub(super) fn connect_burrow(self: &Rc<Self>, window: &AppWindow) {
         let burrow = window.global::<Burrow>();
         burrow.set_songs(ModelRc::from(Rc::clone(&self.burrow.songs)));
-        // Data without text or files can't be dropped in another app.
-        let mut parcel = DataTransfer::default();
-        parcel.set_user_data(Rc::new(()));
-        burrow.set_parcel(parcel);
-
         burrow.on_drag(self.on_value(|ui, uri: SharedString| ui.drag_song(&uri)));
         burrow.on_drop(self.on(|ui| {
-            if let Some(track) = ui.burrow.dragged.take() {
+            let dragged = ui.burrow.dragged.take();
+            let mut over = false;
+            ui.with_window(|window| {
+                let burrow = window.global::<Burrow>();
+                over = burrow.get_over();
+                burrow.set_dragging(false);
+            });
+            if let Some(track) = dragged.filter(|_| over) {
                 ui.put_in_burrow(track);
             }
         }));

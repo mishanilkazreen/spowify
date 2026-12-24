@@ -1,5 +1,4 @@
-//! Updates the window when the app changes, and turns user actions into requests. Runs on the
-//! interface thread.
+//! Updates the window and turns user actions into requests, on the interface thread.
 
 mod artist;
 mod burrow;
@@ -7,6 +6,7 @@ mod dialogs;
 mod gliding;
 mod home;
 mod library;
+mod liked;
 mod lyrics;
 mod now;
 mod player;
@@ -43,6 +43,7 @@ use burrow::BurrowState;
 use dialogs::DialogState;
 use home::HomeState;
 use library::LibraryState;
+use liked::LikedState;
 use lyrics::LyricsState;
 use now::NowState;
 use player::QueueState;
@@ -55,9 +56,9 @@ const DEFAULT_VOLUME: u8 = 50;
 const MESSAGE_LIMIT: usize = 20;
 /// How long to wait after a resize before loading covers in the new size.
 const RESIZE_PAUSE: Duration = Duration::from_millis(200);
-/// How long a page can load before it shows placeholders. Shorter waits would only flash.
+/// How long a page can load before it shows placeholders.
 const SLOW: Duration = Duration::from_millis(150);
-/// Endings for "What do you want to ...?" in the search field. One is picked at each start.
+/// Endings for "What do you want to ...?" in the search field.
 const PROMPTS: [&str; 5] = ["play", "listen to", "hear", "put on", "sing along to"];
 
 /// A page in the back and forward history.
@@ -89,6 +90,7 @@ pub struct Ui {
     search: SearchState,
     burrow: BurrowState,
     now: NowState,
+    liked: LikedState,
     home: HomeState,
     saving: SavingState,
     dialogs: DialogState,
@@ -123,6 +125,7 @@ impl Ui {
             search: SearchState::new(&shared),
             burrow: BurrowState::new(&shared),
             now: NowState::new(&shared),
+            liked: LikedState::default(),
             home: HomeState::new(&shared),
             saving: SavingState::default(),
             dialogs: DialogState::new(&shared),
@@ -146,8 +149,7 @@ impl Ui {
         ui
     }
 
-    /// Connects the callbacks. The window owns them, so `Ui` only holds a weak reference to the
-    /// window.
+    /// Connects the callbacks. The window owns them, so `Ui` holds it weakly.
     fn connect(self: &Rc<Self>, window: &AppWindow) {
         let nav = window.global::<Nav>();
         nav.on_back(self.on(|ui| ui.step(History::go_back)));
@@ -157,13 +159,14 @@ impl Ui {
             Page::Playlists => ui.open_page(Place::Playlists),
             Page::Settings => ui.open_page(Place::Settings),
             Page::About => ui.open_page(Place::About),
-            // These need to know what to show, so `open_item` or a search opens them.
+            // `open_item` or a search opens these.
             Page::Songs | Page::Artist | Page::Search => {}
         }));
         nav.on_open_item(self.on_value(|ui, uri: SharedString| ui.open_item(&uri)));
         nav.on_play_item(self.on_value(|ui, uri: SharedString| ui.play_item(&uri)));
 
         let setup = window.global::<Setup>();
+        setup.set_version(env!("CARGO_PKG_VERSION").into());
         setup.on_save_client_id(self.on_value(|ui, id: SharedString| {
             ui.run(Command::SaveClientId(id.into()));
         }));
@@ -316,7 +319,16 @@ impl Ui {
         });
     }
 
+    /// Closes what covers the page.
+    fn uncover_page(&self) {
+        self.with_window(|window| {
+            window.global::<Lyrics>().set_open(false);
+            window.global::<Search>().set_suggesting(false);
+        });
+    }
+
     fn open_page(&self, place: Place) {
+        self.uncover_page();
         if self.places.borrow_mut().visit(place) {
             self.show_place();
         }
@@ -341,6 +353,7 @@ impl Ui {
     }
 
     fn step(&self, step: fn(&mut History<Place>) -> bool) {
+        self.uncover_page();
         if step(&mut self.places.borrow_mut()) {
             self.show_place();
         }
@@ -394,7 +407,7 @@ impl Ui {
         }
     }
 
-    pub fn setup(&self, status: &SetupStatus) {
+    pub fn setup(self: &Rc<Self>, status: &SetupStatus) {
         let before = self.signed_in.replace(Some(status.signed_in));
         let (stage, detail) = stage(&status.soloist);
         self.with_window(|window| {
@@ -438,7 +451,7 @@ impl Ui {
     fn sign_in_ended(&self, result: Result<()>) {
         let waiting = self.sign_ins_waiting.get().saturating_sub(1);
         self.sign_ins_waiting.set(waiting);
-        // Starting a new sign-in cancels the old one, so don't show that as an error.
+        // A new sign-in cancels the old one, which isn't an error.
         if waiting > 0 {
             return;
         }
@@ -452,7 +465,7 @@ impl Ui {
         self.signed_in.get() == Some(true)
     }
 
-    fn load_account(&self) {
+    fn load_account(self: &Rc<Self>) {
         self.send(Request::Profile);
         self.send(Request::CountLiked);
         self.load_library();
@@ -460,6 +473,7 @@ impl Ui {
         self.load_songs();
         self.check_saved(self.shared.song.borrow().as_deref().into_iter());
         self.show_now();
+        self.count_liked_by_artist();
     }
 
     fn forget_account(&self) {
@@ -470,6 +484,7 @@ impl Ui {
         self.search.clear();
         self.empty_burrow();
         self.now.clear();
+        self.liked.clear();
         self.home.clear();
         self.saving.clear();
         self.dialogs.found.show(Vec::new());
@@ -524,7 +539,7 @@ impl Ui {
         profile.as_ref().map(|p| p.name.clone()).unwrap_or_default()
     }
 
-    pub fn event(&self, event: Event) {
+    pub fn event(self: &Rc<Self>, event: Event) {
         match event {
             Event::Failed(message) => self.show_error(&message),
             Event::SignInEnded(result) => self.sign_in_ended(result),
@@ -544,9 +559,16 @@ impl Ui {
             Event::Album { epoch, detail } => self.album_arrived(epoch, detail),
             Event::Artist { epoch, detail } => self.artist_arrived(epoch, detail),
             Event::NowArtist { id, detail } => self.now_artist_arrived(id, detail),
+            Event::ArtistFacts { id, facts } => self.artist_facts_arrived(&id, facts),
+            Event::TopArtists(artists) => self.top_artists_arrived(artists),
+            Event::LikedPage { epoch, page } => self.liked_page_arrived(epoch, page),
             Event::Lyrics { uri, found } => self.lyrics_arrived(uri, found),
             Event::ArtistAlbums { epoch, page } => self.artist_albums_arrived(epoch, page),
-            Event::Found { epoch, results } => self.search_arrived(epoch, results),
+            Event::Found {
+                text,
+                epoch,
+                results,
+            } => self.search_arrived(text, epoch, results),
             Event::Saved { uri, saved } => self.saved_changed(uri, saved),
             Event::CheckedSaved { uris, saved } => self.saved_checked(uris, saved),
             Event::Placed {
@@ -601,6 +623,7 @@ impl Ui {
         self.songs.rows.refresh(|row| matches(&row.track.uri));
         self.search.songs.refresh(|track| matches(&track.uri));
         self.burrow.songs.refresh(|track| matches(&track.uri));
+        self.search.offers.refresh(|offer| matches(offer.uri()));
         self.home.heard.refresh(|heard| matches(&heard.track.uri));
         self.home
             .activity
@@ -640,6 +663,9 @@ impl Ui {
         self.search.refresh_cards(of_card);
         self.artist.albums.refresh(of_card);
         self.now.more.refresh(of_card);
+        self.search
+            .offers
+            .refresh(|offer| matches(offer.image_url()));
         self.show_lead();
         self.show_best();
         self.show_artist_picture();

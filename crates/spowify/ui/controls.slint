@@ -1,7 +1,7 @@
-// Basic controls. All of them support the keyboard and screen readers.
+// Basic controls with keyboard and screen reader support.
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CardRow, Gliding, NameLink, Nav, Playback, Saved, Saving } from "state.slint";
+import { CardRow, Gliding, Held, NameLink, Nav, Playback, Saved, Saving } from "state.slint";
 
 export component Label inherits Text {
     color: Theme.text;
@@ -28,7 +28,7 @@ export component Icon inherits Image {
     accessible-role: none;
 }
 
-// The base of every button. Handles clicks, the keyboard, screen readers and the focus ring.
+// The base of every button.
 export component Press inherits Rectangle {
     in property <string> label;
     in property <string> tip;
@@ -43,7 +43,13 @@ export component Press inherits Rectangle {
     // Called for a right-click or the menu key.
     callback menu-asked();
 
-    property <bool> ring;
+    // True while the button has the focus because of the keyboard.
+    out property <bool> ring;
+    property <bool> had-ring;
+    function show-ring(shown: bool) {
+        ring = shown;
+        Held.ring = shown;
+    }
 
     public function take-focus() { scope.focus(); }
 
@@ -51,6 +57,7 @@ export component Press inherits Rectangle {
     horizontal-stretch: 0;
     vertical-stretch: 0;
     opacity: enabled ? 1 : 0.5;
+    animate background { duration: Theme.quick; }
 
     accessible-role: button;
     accessible-label: label;
@@ -59,7 +66,7 @@ export component Press inherits Rectangle {
     accessible-checked: checked;
     accessible-action-default => { if (enabled) { clicked(); } }
 
-    // Holds the content, so that it stays hovered while the pointer is on a button inside.
+    // Keeps the button hovered while the pointer is on a button inside.
     touch := TouchArea {
         enabled: root.enabled;
         clicked => { scope.focus(); root.clicked(); }
@@ -70,13 +77,18 @@ export component Press inherits Rectangle {
             enabled: root.enabled;
             focus-on-click: false;
             focus-gained(reason) => {
-                root.ring = reason != FocusReason.programmatic && reason != FocusReason.pointer-click;
+                // A closed menu or another window gives the focus back.
+                let returned = reason == FocusReason.popup-activation || reason == FocusReason.window-activation;
+                root.show-ring(reason == FocusReason.tab-navigation || (returned && root.had-ring));
                 if (reason == FocusReason.tab-navigation) { root.tabbed-to(); }
             }
-            focus-lost => { root.ring = false; }
+            focus-lost => {
+                root.had-ring = root.ring;
+                root.show-ring(false);
+            }
             key-pressed(event) => {
                 if (event.text == Key.Return || event.text == " ") {
-                    root.ring = true;
+                    root.show-ring(true);
                     root.clicked();
                     return accept;
                 }
@@ -91,7 +103,7 @@ export component Press inherits Rectangle {
     }
     if root.ring: Rectangle {
         border-width: 2px;
-        border-color: Theme.highlight;
+        border-color: Theme.ring;
         border-radius: root.border-radius;
     }
     if root.tip != "" && root.enabled: Tooltip {
@@ -156,7 +168,7 @@ export component TextButton inherits Press {
     }
 }
 
-// A name that opens its page, or plain text if it has none.
+// A name that opens its page if it has one.
 export component PageLink inherits Press {
     in property <NameLink> to;
     // Text after the name, such as a comma.
@@ -180,7 +192,7 @@ export component PageLink inherits Press {
     }
 }
 
-// The names of artists. If they don't fit, the last ones are cut off.
+// The names of artists.
 export component ArtistLinks inherits Rectangle {
     in property <[NameLink]> artists;
     in property <color> tone: Theme.muted;
@@ -261,6 +273,37 @@ export component IconButton inherits Press {
     }
 }
 
+// A switch with a text.
+export component Toggle inherits Press {
+    in property <string> text;
+    label: text;
+    checkable: true;
+    height: Theme.control-height;
+    border-radius: Theme.radius;
+    HorizontalLayout {
+        padding-left: Theme.gap-small;
+        padding-right: Theme.gap;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 36px;
+            height: 20px;
+            border-radius: 10px;
+            background: root.checked ? Theme.accent : Theme.border;
+            animate background { duration: Theme.quick; }
+            Rectangle {
+                x: root.checked ? 18px : 2px;
+                animate x { duration: Theme.quick; easing: ease-out; }
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                background: root.checked ? Theme.on-accent : Theme.text;
+            }
+        }
+        Label { text: root.text; }
+    }
+}
+
 export component PlayButton inherits Press {
     in property <bool> playing;
     in property <length> size: Theme.play-size;
@@ -280,11 +323,10 @@ export component PlayButton inherits Press {
     }
 }
 
-// Plays a playlist, album or artist from its card. Only create it while the pointer or the focus is
-// on the card or `held` is true.
+// Plays a playlist, album or artist from its card.
 export component CardPlay inherits PlayButton {
     in property <CardRow> card;
-    // True after the user moved to the button with the keyboard, so that it stays.
+    // True after the keyboard moved to the button.
     in-out property <bool> held;
     property <bool> focused: self.has-focus;
     changed focused => { if (!focused) { held = false; } }
@@ -295,11 +337,11 @@ export component CardPlay inherits PlayButton {
     clicked => { Nav.play-item(card.uri); }
 }
 
-// Replaces a song's number or length while the pointer is on its row. Only create it then.
+// Shows in place of a song's number or length on hover.
 export component SongPlay inherits Press {
     in property <string> title;
     in property <bool> current;
-    // Called to play the song. The playing song pauses and resumes by itself.
+    // Called unless the song is already playing.
     callback play();
     property <bool> playing: current && Playback.playing;
     label: (playing ? "Pause " : "Play ") + title;
@@ -323,16 +365,22 @@ export component Slider inherits Rectangle {
     in property <string> label;
     in property <string> value-text;
     in property <bool> enabled: true;
-    // Called when the user releases the slider or presses an arrow key, but not while dragging.
+    // Called when the user releases the slider or presses an arrow key.
     callback released(float);
 
     property <float> dragged;
-    // True if the focus came from the keyboard. A click shouldn't leave the handle showing.
+    // True if the focus came from the keyboard.
     property <bool> ring;
-    // Shows the dragged value while dragging, so that player updates don't move the handle.
+    // Ignores player updates while dragging.
     property <float> shown: touch.pressed ? dragged : value;
+    property <bool> held: touch.pressed;
+    changed held => { Held.slider = held; }
     property <float> fraction: maximum > 0 ? clamp(shown / maximum, 0, 1) : 0;
 
+    function show-ring(shown: bool) {
+        ring = shown;
+        Held.ring = shown;
+    }
     function at(x: length) -> float {
         clamp(x / self.width, 0, 1) * maximum
     }
@@ -374,7 +422,7 @@ export component Slider inherits Rectangle {
         border-radius: 6px;
         background: Theme.text;
         border-width: root.ring ? 2px : 0px;
-        border-color: Theme.highlight;
+        border-color: Theme.ring;
     }
     touch := TouchArea {
         enabled: root.enabled;
@@ -394,21 +442,19 @@ export component Slider inherits Rectangle {
     scope := FocusScope {
         width: 0px;
         enabled: root.enabled;
-        focus-gained(reason) => {
-            root.ring = reason != FocusReason.programmatic && reason != FocusReason.pointer-click;
-        }
-        focus-lost => { root.ring = false; }
+        focus-gained(reason) => { root.show-ring(reason == FocusReason.tab-navigation); }
+        focus-lost => { root.show-ring(false); }
         key-pressed(event) => {
             if (event.modifiers.alt) {
                 return reject;
             }
             if (event.text == Key.LeftArrow || event.text == Key.DownArrow) {
-                root.ring = true;
+                root.show-ring(true);
                 root.move-by(-root.step);
                 return accept;
             }
             if (event.text == Key.RightArrow || event.text == Key.UpArrow) {
-                root.ring = true;
+                root.show-ring(true);
                 root.move-by(root.step);
                 return accept;
             }
@@ -417,8 +463,7 @@ export component Slider inherits Rectangle {
     }
 }
 
-// Shows a cover inside a square without cropping it, because Spotify forbids that. Playlist
-// pictures are already square.
+// Shows a cover whole, because Spotify forbids cropping it.
 export component Cover inherits Rectangle {
     in property <image> source;
     in property <length> side;
@@ -431,7 +476,7 @@ export component Cover inherits Rectangle {
     horizontal-stretch: 0;
     vertical-stretch: 0;
 
-    // Covers aren't always square, so round the corners of the image itself.
+    // Rounds the image itself, because covers aren't always square.
     property <float> shape: source.height > 0 ? source.width / source.height : 1;
     Rectangle {
         width: min(root.side, root.side * root.shape);

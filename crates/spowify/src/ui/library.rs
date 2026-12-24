@@ -93,7 +93,7 @@ impl LibraryState {
         .filter_map(|(wanted, shelf)| wanted.then_some(shelf))
     }
 
-    /// Updates the rows. Returns true if their number changed.
+    /// Updates the rows and returns whether their number changed.
     fn show(&self) -> bool {
         let filter = self.filter.borrow();
         let mut shown = Vec::new();
@@ -113,6 +113,13 @@ impl LibraryState {
 
     pub fn playlists(&self) -> Vec<Rc<Card>> {
         self.playlists.cards.borrow().clone()
+    }
+
+    /// Returns the loaded playlists, albums and artists.
+    pub fn all_cards(&self) -> Vec<Rc<Card>> {
+        let parts = [&self.playlists, &self.albums, &self.artists];
+        let cards = parts.map(|part| part.cards.borrow().clone());
+        cards.concat()
     }
 
     pub fn playlist(&self, id: &str) -> Option<Rc<Card>> {
@@ -250,7 +257,7 @@ impl Ui {
                     .borrow_mut()
                     .extend(cards.into_iter().map(Rc::new));
                 let changed = self.library.show();
-                // The list only asks for more when its length changes, so ask here if it didn't.
+                // The list only asks for more when its length changes.
                 if !changed || self.library.filter.borrow().needs_everything() {
                     self.load_library();
                 }

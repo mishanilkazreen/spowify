@@ -14,7 +14,7 @@ const OUTLINE: usize = 24;
 
 type Point = (f32, f32);
 
-/// Returns an ear as an SVG path in a 256 by 256 box. A `bend` of 0 is up and 1 is folded.
+/// Returns an ear as an SVG path, where 0 is up and 1 is folded.
 pub fn ear_path(bend: f32, left: bool) -> String {
     let outline = outline(bend).map(|(x, y)| if left { (256.0 - x, y) } else { (x, y) });
     let at = |index: usize| outline[index % OUTLINE];
@@ -68,7 +68,7 @@ fn outline(bend: f32) -> [Point; OUTLINE] {
 /// Returns the line through the middle of the ear and its direction at each point.
 fn middle_line(bend: f32) -> ([Point; STEPS + 1], [f32; STEPS + 1]) {
     let turns: [f32; STEPS + 1] = std::array::from_fn(|index| {
-        // The lowest fifth never bends, so that the ear stays joined to the disc.
+        // The lowest fifth stays joined to the disc.
         let along = ((index as f32 / STEPS as f32 - 0.2) / 0.8).max(0.0);
         let share = if along < 0.3 {
             along * along / 0.51

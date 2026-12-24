@@ -55,7 +55,7 @@ impl QueueState {
         tracks.find(|track| track.uri == uri).cloned()
     }
 
-    /// Updates the queue. Returns true if start times are known.
+    /// Updates the queue and returns whether start times are known.
     fn show(&self, player: &PlayerState, now_ms: u64) -> bool {
         let entries = self.entries.borrow();
         let lengths: Vec<u64> = entries.iter().map(|e| e.track.duration_ms).collect();
@@ -166,8 +166,7 @@ impl Ui {
         }
     }
 
-    /// Returns what is playing from. Liked songs are sent as a list of tracks, so the player can't
-    /// report them.
+    /// Returns what is playing from, including Liked songs, which the player can't report.
     fn context_of(&self, state: &PlayerState) -> Option<String> {
         match state.context_uri.as_deref() {
             Some(uri) if links::is_liked_songs(uri) => Some(links::LIKED.into()),
@@ -345,7 +344,7 @@ impl Ui {
             return;
         };
         let context = self.player.borrow().context_uri.clone();
-        // Playing it in its context keeps the songs that follow.
+        // Keeps the songs that follow.
         if next.source == QueueSource::Context
             && let Some(uri) = context.filter(|uri| !links::is_liked_songs(uri))
         {

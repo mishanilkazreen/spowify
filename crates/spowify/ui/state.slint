@@ -1,10 +1,10 @@
 // Data and callbacks shared between Rust and the interface.
-import { Tint } from "theme.slint";
+import { Theme, Tint } from "theme.slint";
 
-// Whether a song is in Liked songs. `none` means it can't be saved, such as a local file.
+// Whether a song is in Liked songs, or `none` for local files.
 export enum Saved { unknown, no, yes, none }
 
-// A name that opens a page. The URI is empty if there is none.
+// A name that opens a page, or plain text without a URI.
 export struct NameLink {
     name: string,
     uri: string,
@@ -62,6 +62,7 @@ export enum SoloistStage {
     failed,
 }
 
+// `about` is the end of the settings.
 export enum Page { home, playlists, songs, artist, search, settings, about }
 
 export enum Repeat { off, all, one }
@@ -85,7 +86,8 @@ export global Nav {
 
     // Opens a panel, or closes it if it is already open.
     public function toggle-side(view: Side) {
-        side = side == view ? Side.closed : view;
+        side = side == view && !Lyrics.open ? Side.closed : view;
+        Lyrics.open = false;
     }
 }
 
@@ -103,6 +105,16 @@ export global ColumnWidths {
     in-out property <length> panel;
     // Called after a change, but not while dragging.
     callback save();
+
+    // The width of the side panel while it is open.
+    in-out property <length> open-panel;
+    // How far the side panel has slid in, from 0 to 1.
+    in-out property <float> slid;
+    pure function beside-page(part: float) -> length { max(Theme.edge-width, open-panel * part) }
+    // The room to the right of the page.
+    out property <length> right-room: beside-page(slid);
+    // How much wider the page is when the panel stops, so that covers change size once.
+    out property <length> slack: right-room - beside-page(Nav.side == Side.closed ? 0 : 1);
 }
 
 export global Setup {
@@ -111,6 +123,7 @@ export global Setup {
     in property <bool> signed-in;
     in property <bool> signing-in;
     in property <SoloistStage> soloist: checking;
+    in property <string> version;
     // The download progress, device name or error, depending on the stage.
     in property <string> detail;
 
@@ -120,6 +133,16 @@ export global Setup {
     callback install();
     callback save-key(string);
     callback restart();
+}
+
+// What keeps the bars over the lyrics.
+export global Held {
+    // True while a control has the keyboard focus ring.
+    in-out property <bool> ring;
+    // True while a menu of the bars is open.
+    in-out property <bool> menu;
+    // True while a slider is dragged.
+    in-out property <bool> slider;
 }
 
 // The window's own frame, which the top bar replaces.
@@ -135,6 +158,8 @@ export global Frame {
     callback close();
     // Opens the system's window menu at a position in the window.
     callback show-menu(length, length);
+    // Shows or hides the mouse pointer until it moves onto something else.
+    callback show-pointer(bool);
 }
 
 export global Profile {
@@ -192,7 +217,7 @@ export enum Order { playlist, title, artist, album, added, length }
 
 // The open playlist, album or Liked songs.
 export global Songs {
-    // The first row on screen and the number of rows there. Called when they or the songs change.
+    // Reports the first row on screen and the number of rows.
     callback scrolled(int, int);
     in property <string> uri;
     in property <string> title;
@@ -262,6 +287,22 @@ export global Artist {
     callback retry();
 }
 
+export enum SuggestionKind { recent, song, artist, album, playlist }
+
+// A row below the search field.
+export struct Suggestion {
+    kind: SuggestionKind,
+    uri: string,
+    name: string,
+    // The name, split around the typed text.
+    before: string,
+    matched: string,
+    after: string,
+    detail: string,
+    cover: image,
+    saved: Saved,
+}
+
 // The search field at the top and the results page.
 export global Search {
     in-out property <string> text;
@@ -280,6 +321,16 @@ export global Search {
     in property <[CardRow]> artists;
     in property <[CardRow]> albums;
     in property <[CardRow]> playlists;
+
+    in property <[Suggestion]> suggestions;
+    // True while the suggestions may show.
+    in-out property <bool> suggesting;
+    // Shown below the suggestions, such as "Searching Spotify...".
+    in property <string> suggestion-note;
+    // The suggestion picked with the arrow keys, or -1.
+    in-out property <int> chosen: -1;
+    out property <bool> showing-suggestions: suggesting && (suggestions.length > 0 || suggestion-note != "");
+    callback pick(int);
 
     callback edited(string);
     callback accepted(string);
@@ -355,7 +406,7 @@ export global Lyrics {
 
 // Helps the lines of artist names that move because they don't fit.
 export global Gliding {
-    // True while one of the lines moves. Only one does at a time.
+    // True while a line moves.
     in-out property <bool> busy;
     // Makes a list for the start of each name.
     pure callback places(int) -> [length];
@@ -378,13 +429,15 @@ export struct PersonRow {
     followed: Saved,
 }
 
-// The cards below the song in the Now playing panel.
-// A fact about an artist, such as "12" and "Releases".
+// A fact about an artist, such as "12" and "Albums".
 export struct Stat {
     value: string,
     label: string,
+    // The page it opens, if any.
+    uri: string,
 }
 
+// The cards below the song in the Now playing panel.
 export global NowCards {
     // The song's first artist.
     in property <NameLink> artist;
@@ -429,12 +482,9 @@ export global Saving {
     callback new-playlist();
 }
 
-// A tray for songs to keep for later. Its songs are only kept in memory.
+// A tray for songs, kept in memory.
 export global Burrow {
-    // The name in the interface. Change it here.
     out property <string> name: "Burrow";
-    // What is dragged. The app looks at `dragging` instead, so this only marks its own drags.
-    in property <data-transfer> parcel;
     in property <[SongRow]> songs;
     in property <string> count;
     in-out property <bool> open;
@@ -444,9 +494,19 @@ export global Burrow {
     in property <bool> duplicate;
     // The dragged song, for the card that follows the pointer.
     in property <SongRow> dragged;
+    // Where the pointer and the tray are in the window.
+    in-out property <Point> pointer;
+    in-out property <Point> tray-at;
+    in-out property <length> tray-width;
+    in-out property <length> tray-height;
+    property <length> away-x: max(tray-at.x - pointer.x, pointer.x - tray-at.x - tray-width, 0px);
+    property <length> away-y: max(tray-at.y - pointer.y, pointer.y - tray-at.y - tray-height, 0px);
+    out property <bool> over: dragging && away-x <= 0px && away-y <= 0px;
+    out property <bool> near: dragging && away-x < 90px && away-y < 90px;
 
     // Starts dragging a song, or stops if the URI is empty.
     callback drag(string);
+    // Puts the dragged song in if it is over the tray.
     callback drop();
     // Puts a song in, or takes it out if it is already there.
     callback toggle(string);

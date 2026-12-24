@@ -1,4 +1,4 @@
-//! Handles the cards below the song in the Now playing panel: its artists and more albums.
+//! Handles the cards below the song in the Now playing panel.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -6,13 +6,12 @@ use std::rc::Rc;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use spowify_core::error::Result;
 use spowify_core::model::NamedRef;
-use spowify_core::spotify::{ArtistDetail, Card};
+use spowify_core::spotify::{ArtistDetail, ArtistFacts, Card};
 
 use super::Ui;
 use super::shared::{Shared, kind_and_year, link};
 use crate::controller::Request;
 use crate::covers::Shape;
-use crate::format::last_played;
 use crate::models::Rows;
 use crate::recent::Recent;
 use crate::{AppWindow, CardRow, Nav, NowCards, PersonRow, Side, Stat};
@@ -24,9 +23,7 @@ const MORE: usize = 4;
 struct Lead {
     card: Rc<Card>,
     albums: Vec<Rc<Card>>,
-    album_count: u32,
-    /// `None` unless every release is known, because Spotify doesn't send the newest one first.
-    latest_year: Option<String>,
+    facts: Option<Rc<ArtistFacts>>,
 }
 
 pub struct NowState {
@@ -37,6 +34,8 @@ pub struct NowState {
     leads: RefCell<Recent<String, Lead>>,
     /// The id of the artist that is loading.
     asked: RefCell<Option<String>>,
+    /// The ids of the artists the user plays most, once they have been asked for.
+    top: RefCell<Option<Vec<String>>>,
 }
 
 impl NowState {
@@ -57,12 +56,14 @@ impl NowState {
             })),
             leads: RefCell::default(),
             asked: RefCell::default(),
+            top: RefCell::default(),
         }
     }
 
     pub fn clear(&self) {
         self.leads.borrow_mut().clear();
         self.asked.take();
+        self.top.take();
     }
 }
 
@@ -74,8 +75,7 @@ impl Ui {
         cards.on_refresh(self.on(|ui| ui.show_now()));
     }
 
-    /// Fills the cards for the playing song. Does nothing while the panel is closed, so that no
-    /// artists are loaded for it.
+    /// Fills the cards for the playing song while the panel is open.
     pub(super) fn show_now(&self) {
         let mut open = false;
         self.with_window(|window| open = window.global::<Nav>().get_side() == Side::NowPlaying);
@@ -117,26 +117,40 @@ impl Ui {
         self.send(Request::NowArtist(id.to_owned()));
     }
 
-    /// Without an answer, the cards show less. The next song or opening the panel tries again.
+    /// Shows less after an error, until the next song.
     pub(super) fn now_artist_arrived(&self, id: String, detail: Result<Box<ArtistDetail>>) {
         if self.now.asked.borrow().as_ref() == Some(&id) {
             self.now.asked.take();
         }
         let Ok(detail) = detail else { return };
-        let releases = &detail.albums;
-        let all_known = releases.next_offset.is_none();
-        let years = releases
-            .items
-            .iter()
-            .filter_map(|album| album.release_year.clone());
         let lead = Lead {
-            latest_year: years.max().filter(|_| all_known),
             card: Rc::new(detail.card),
             albums: detail.albums.items.into_iter().map(Rc::new).collect(),
-            album_count: detail.albums.total,
+            facts: None,
         };
-        self.now.leads.borrow_mut().put(id, lead);
+        self.now.leads.borrow_mut().put(id.clone(), lead);
+        self.send(Request::ArtistFacts(id));
+        if self.now.top.borrow().is_none() {
+            *self.now.top.borrow_mut() = Some(Vec::new());
+            self.send(Request::TopArtists);
+        }
         self.show_lead();
+    }
+
+    /// Adds the numbers about an artist.
+    pub(super) fn artist_facts_arrived(&self, id: &str, facts: Result<ArtistFacts>) {
+        let Ok(facts) = facts else { return };
+        if let Some(lead) = self.now.leads.borrow_mut().get_mut(&id.to_owned()) {
+            lead.facts = Some(Rc::new(facts));
+        }
+        self.show_stats();
+    }
+
+    pub(super) fn top_artists_arrived(&self, artists: Result<Vec<Card>>) {
+        let Ok(artists) = artists else { return };
+        let ids = artists.into_iter().map(|card| card.id).collect();
+        *self.now.top.borrow_mut() = Some(ids);
+        self.show_stats();
     }
 
     /// Shows the first artist of the playing song and their other albums.
@@ -179,26 +193,16 @@ impl Ui {
     /// Shows the facts about the artist that are known.
     pub(super) fn show_stats(&self) {
         let Some(id) = self.lead_id() else { return };
-        let mut stats = Vec::new();
-        let mut add = |value: String, label: &str| {
-            stats.push(Stat {
-                value: value.into(),
-                label: label.into(),
-            });
+        let facts = {
+            let mut leads = self.now.leads.borrow_mut();
+            leads.get_mut(&id).and_then(|lead| lead.facts.clone())
         };
-        if let Some(lead) = self.now.leads.borrow_mut().get_mut(&id) {
-            add(lead.album_count.to_string(), "Releases");
-            if let Some(year) = &lead.latest_year {
-                add(year.clone(), "Latest release");
-            }
-        }
-        if let Some(count) = self.liked_songs_by(&id) {
-            add(count.to_string(), "In your Liked songs");
-        }
-        let heard = self.home.last_heard(&id);
-        if let Some(time) = heard.and_then(|at| last_played(&at, &chrono::Local::now())) {
-            add(time, "Last played");
-        }
+        let place = {
+            let top = self.now.top.borrow();
+            let mut ids = top.iter().flatten();
+            ids.position(|other| *other == id)
+        };
+        let stats = stats(facts.as_deref(), self.liked.count_by(&id), place);
         self.with_window(|window| {
             let cards = window.global::<NowCards>();
             cards.set_stats(ModelRc::new(VecModel::from(stats)));
@@ -219,5 +223,58 @@ impl Ui {
             let artist = cards.get_artist();
             cards.set_followed(self.shared.saved_state(&artist.uri));
         });
+    }
+}
+
+/// Lists the known facts about an artist. `place` counts from 0.
+fn stats(facts: Option<&ArtistFacts>, liked: Option<usize>, place: Option<usize>) -> Vec<Stat> {
+    let fact = |value: String, label: &str| Stat {
+        value: value.into(),
+        label: label.into(),
+        ..Stat::default()
+    };
+    let count = |count: u32, label| (count > 0).then(|| fact(count.to_string(), label));
+    let latest = facts.and_then(|facts| facts.latest.as_ref());
+    let first_year = facts.and_then(|facts| facts.first_year.clone());
+    [
+        facts.and_then(|facts| count(facts.albums, "Albums")),
+        facts.and_then(|facts| count(facts.singles_and_eps, "Singles and EPs")),
+        liked.map(|count| fact(count.to_string(), "Liked Songs")),
+        first_year.map(|year| fact(year, "Active since")),
+        latest.map(|release| Stat {
+            uri: (&release.album.uri).into(),
+            ..fact(release.album.name.clone(), "Latest release")
+        }),
+        place.map(|place| fact(format!("#{}", place + 1), "Your top artists")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::artist_facts;
+
+    #[test]
+    fn unknown_facts_leave_no_gap() {
+        let labels = |stats: Vec<Stat>| -> Vec<String> {
+            stats.into_iter().map(|stat| stat.label.into()).collect()
+        };
+        assert!(stats(None, None, None).is_empty());
+        assert_eq!(
+            labels(stats(None, Some(0), Some(2))),
+            ["Liked Songs", "Your top artists"]
+        );
+        let unclear = ArtistFacts {
+            albums: 0,
+            latest: None,
+            ..artist_facts(1)
+        };
+        assert_eq!(
+            labels(stats(Some(&unclear), None, None)),
+            ["Singles and EPs", "Active since"]
+        );
     }
 }

@@ -6,6 +6,7 @@ import { ArtistLinks, Badge, Button, Cover, Detail, Icon, IconButton, Label, Lik
 import { MenuFrame, MenuItem } from "menu.slint";
 import { Field } from "field.slint";
 import { KeyList, ListRow } from "list.slint";
+import { PlayingMark } from "playing.slint";
 import { SongNames } from "song_row.slint";
 import { SaveButton } from "saving.slint";
 import { CoverSizes, DialogKind, Dialogs, Order, Playback, Saved, Saving, SongRow, Songs } from "state.slint";
@@ -169,7 +170,6 @@ component Tools inherits HorizontalLayout {
         placeholder: "Search these songs";
         text <=> Songs.text;
         edited(text) => { Songs.search(text); if (text == "") { Songs.searching = false; } }
-        // A page that opens with a search leaves the focus where it was.
         init => { if (Songs.text == "") { self.take-focus(); } }
     }
     if !Songs.searching: IconButton { icon: Icons.search; label: "Search these songs"; tone: Theme.text; clicked => { Songs.searching = true; } }
@@ -207,7 +207,7 @@ component TableRow inherits ListRow {
                 current: song.current;
                 play => { root.activated(); }
             }
-            if song.current && !self.can-play: Icon { source: Icons.playing; size: Theme.icon-small; tone: Theme.accent-text; }
+            if song.current && !self.can-play: PlayingMark { }
             if !song.current && !self.can-play: Label { width: 100%; text: root.index + 1; color: Theme.muted; horizontal-alignment: center; }
         }
         HorizontalLayout {
@@ -260,7 +260,6 @@ export component SongsPage inherits Rectangle {
 
         view := ScrollView {
             property <int> first: clamp(floor((-self.content-y - top.preferred-height) / Theme.song-height), 0, Songs.rows.length);
-            // Only creates the visible rows and reuses them while scrolling.
             property <int> in-sight: min(ceil(self.visible-height / Theme.song-height) + 1, Songs.rows.length - first);
             property <int> loaded: Songs.rows.length;
             property <string> uri: Songs.uri;
@@ -323,8 +322,8 @@ export component SongsPage inherits Rectangle {
                 album-width: root.album-width;
                 selected: keys.selected == self.at;
                 lit: self.song.current;
-                ring: keys.focused && keys.selected == self.at;
-                chosen => { keys.selected = self.at; keys.take-focus(); }
+                ring: keys.ring && keys.selected == self.at;
+                chosen => { keys.selected = self.at; keys.take-focus(false); }
                 activated => { keys.selected = self.at; Songs.activate(self.at); }
             }
             HorizontalLayout {

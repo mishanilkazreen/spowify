@@ -66,13 +66,6 @@ pub fn ago<Tz: TimeZone>(played_at: &str, now: &DateTime<Tz>) -> Option<String> 
     })
 }
 
-/// Formats how long ago a song was played, as part of a sentence.
-pub fn last_played<Tz: TimeZone>(played_at: &str, now: &DateTime<Tz>) -> Option<String> {
-    let time = ago(played_at, now)?;
-    let is_number = time.starts_with(|first: char| first.is_ascii_digit());
-    Some(if is_number { time + " ago" } else { time })
-}
-
 /// Calculates when each upcoming song starts, in unix ms. Returns `None` if nothing is playing or
 /// one song is on repeat.
 pub fn start_times(state: &PlayerState, upcoming_ms: &[u64], now_ms: u64) -> Option<Vec<u64>> {

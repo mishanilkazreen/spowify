@@ -1,5 +1,4 @@
-//! Sets up the window's frame. The top bar takes the place of the system's title bar, except that
-//! macOS keeps its own buttons on top of it.
+//! Sets up the window's frame, where the top bar replaces the title bar.
 
 use slint::platform::WindowEvent;
 use slint::winit_030::winit::event::WindowEvent as WinitEvent;
@@ -12,7 +11,7 @@ use crate::{AppWindow, Frame};
 /// The space for the buttons that macOS draws in the top left corner.
 const MACOS_BUTTONS: f32 = 72.0;
 
-/// Prepares the window's attributes. Call this before creating the window.
+/// Prepares the window's attributes before it is created.
 pub fn prepare() -> Result<(), PlatformError> {
     BackendSelector::new()
         .with_winit_window_attributes_hook(attributes)
@@ -63,6 +62,14 @@ pub fn connect(window: &AppWindow) {
             window
                 .window()
                 .with_winit_window(|window| window.show_window_menu(position));
+        }
+    });
+    let weak = window.as_weak();
+    frame.on_show_pointer(move |shown| {
+        if let Some(window) = weak.upgrade() {
+            window
+                .window()
+                .with_winit_window(|window| window.set_cursor_visible(shown));
         }
     });
     let weak = window.as_weak();

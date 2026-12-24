@@ -1,11 +1,11 @@
-// The bar at the top. It is also the window's title bar.
+// The bar at the top, which is also the title bar.
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Badge, Detail, Icon, IconButton, Label, Line, Press } from "controls.slint";
 import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
 import { Field } from "field.slint";
 import { Logo } from "logo.slint";
-import { Frame, Nav, Notice, Page, Playback, Profile, Search, Setup, Side } from "state.slint";
+import { Frame, Held, Nav, Notice, Page, Playback, Profile, Search, Setup, Side } from "state.slint";
 
 component HomeButton inherits Press {
     label: "Home";
@@ -39,6 +39,8 @@ component Bell inherits IconButton {
         border-radius: self.width / 2;
         background: Theme.accent;
     }
+    property <bool> menu-open: popup.is-open;
+    changed menu-open => { Held.menu = menu-open; }
     popup := PopupWindow {
         x: root.width - self.width;
         y: root.height + Theme.gap;
@@ -71,6 +73,8 @@ component ProfileButton inherits Press {
     if Profile.initial != "": Badge { size: Theme.control-height; initial: Profile.initial; picture: Profile.picture; }
     if Profile.initial == "": Icon { source: Icons.user; tone: Theme.muted; }
 
+    property <bool> menu-open: popup.is-open;
+    changed menu-open => { Held.menu = menu-open; }
     popup := PopupWindow {
         x: root.width - self.width;
         y: root.height + Theme.gap;
@@ -88,9 +92,14 @@ component ProfileButton inherits Press {
                 clicked => { popup.close(); Profile.open-in-spotify(); }
             }
             MenuItem {
-                text: "Account and player";
+                text: "Settings";
                 icon: Icons.settings;
                 clicked => { popup.close(); Nav.open(Page.settings); }
+            }
+            MenuItem {
+                text: "About Spowify";
+                icon: Icons.alert;
+                clicked => { popup.close(); Nav.open(Page.about); }
             }
             if Setup.signed-in: MenuItem {
                 text: "Sign out";
@@ -106,7 +115,7 @@ component WindowButton inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> closes;
-    // The strip along the window's edge that resizes it. The button doesn't react there.
+    // The strip that resizes the window.
     property <length> edge: Frame.maximized ? 0px : Theme.resize-width;
     callback clicked();
     width: 44px;
@@ -151,6 +160,8 @@ export component DragBar inherits WindowMoveArea {
 export component TopBar inherits Rectangle {
     // Called when the user leaves the search field with the down arrow.
     callback into-page();
+    out property <length> field-x: middle.x + field.x;
+    out property <length> field-width: field.width;
     property <length> left-room: Frame.left-room + 2 * Theme.gap-medium + Theme.play-small;
     property <length> right-room: tools.preferred-width + 2 * Theme.gap-medium;
     background: Theme.background;
@@ -162,14 +173,14 @@ export component TopBar inherits Rectangle {
         width: self.preferred-width;
         cross-axis-alignment: center;
         alignment: start;
-        about := Press {
-            label: "About Spowify";
-            tip: "About Spowify";
+        Press {
+            label: "Go to Home";
+            tip: "Home";
             width: Theme.play-small;
             height: Theme.play-small;
             border-radius: Theme.radius;
             background: self.hovered ? Theme.selected : transparent;
-            clicked => { Nav.open(Page.about); }
+            clicked => { Nav.open(Page.home); }
             Logo {
                 width: 32px;
                 height: 32px;
@@ -177,14 +188,14 @@ export component TopBar inherits Rectangle {
             }
         }
     }
-    HorizontalLayout {
+    middle := HorizontalLayout {
         width: min(Theme.search-width, root.width - root.left-room - root.right-room);
         x: clamp((root.width - self.width) / 2, root.left-room, root.width - root.right-room - self.width);
         cross-axis-alignment: center;
         spacing: Theme.gap-tiny;
         HomeButton { }
         Rectangle { width: 6px; }
-        Field {
+        field := Field {
             horizontal-stretch: 1;
             round: true;
             icon: Icons.search;
@@ -193,8 +204,23 @@ export component TopBar inherits Rectangle {
             text <=> Search.text;
             edited(text) => { Search.edited(text); }
             accepted(text) => { Search.accepted(text); }
-            left-down => { root.into-page(); }
-            changed has-focus => { Search.typing = self.has-focus; }
+            down-pressed => {
+                if (Search.showing-suggestions) {
+                    Search.chosen = min(Search.chosen + 1, Search.suggestions.length - 1);
+                } else {
+                    root.into-page();
+                }
+            }
+            up-pressed => { Search.chosen = max(Search.chosen - 1, -1); }
+            escaped => {
+                let showed = Search.showing-suggestions;
+                Search.suggesting = false;
+                showed
+            }
+            changed has-focus => {
+                Search.typing = self.has-focus;
+                if (self.has-focus && self.text == "") { Search.edited(""); }
+            }
         }
         Rectangle { width: 6px; }
         Rectangle {
@@ -227,7 +253,7 @@ export component TopBar inherits Rectangle {
             icon: Icons.settings;
             label: "Settings";
             checkable: true;
-            checked: Nav.page == Page.settings;
+            checked: Nav.page == Page.settings || Nav.page == Page.about;
             clicked => { Nav.open(Page.settings); }
         }
         Rectangle { width: Theme.gap-tiny; }

@@ -7,7 +7,7 @@ const SCREENS: usize = 2;
 /// How many rows to prepare on the other side.
 const BEHIND: usize = 4;
 
-/// Follows a list as it scrolls. Call [`LookAhead::step`] at a steady pace while it moves.
+/// Follows a list as it scrolls.
 #[derive(Default)]
 pub struct LookAhead {
     first: usize,
@@ -15,8 +15,7 @@ pub struct LookAhead {
 }
 
 impl LookAhead {
-    /// Returns the rows to prepare, starting with the nearest. Returns `None` if the list moved by
-    /// more than half a screen since the last step, because those rows would soon be far away.
+    /// Returns the rows to prepare, nearest first, or `None` while scrolling fast.
     pub fn step(&mut self, visible: &Range<usize>, count: usize) -> Option<Vec<usize>> {
         let moved = visible.start.abs_diff(self.first);
         if moved > 0 {

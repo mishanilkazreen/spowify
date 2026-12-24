@@ -1,10 +1,39 @@
 import { Burrow } from "state.slint";
 
-// Lets the song inside be dragged to the tray in the library column.
-export component SongDrag inherits DragArea {
+// Lets the song inside be dragged. `DragArea` can't hide the pointer.
+export component SongDrag inherits TouchArea {
     in property <string> uri;
+    mouse-cursor: Burrow.dragging ? none : default;
     enabled: uri != "";
-    allow-copy: true;
-    data: Burrow.parcel;
-    changed dragging => { Burrow.drag(self.dragging ? uri : ""); }
+
+    function follow() {
+        Burrow.pointer = {
+            x: swipe.absolute-position.x + swipe.current-position.x,
+            y: swipe.absolute-position.y + swipe.current-position.y,
+        };
+    }
+
+    swipe := SwipeGestureHandler {
+        // True while the song is dragged.
+        property <bool> taken;
+        enabled: root.uri != "";
+        handle-swipe-left: true;
+        handle-swipe-right: true;
+        handle-swipe-up: true;
+        handle-swipe-down: true;
+        moved => {
+            root.follow();
+            if (self.swiping && !self.taken) {
+                self.taken = true;
+                Burrow.drag(root.uri);
+            }
+        }
+        swiped => {
+            self.taken = false;
+            root.follow();
+            Burrow.drop();
+        }
+        cancelled => { self.taken = false; }
+        @children
+    }
 }

@@ -1,6 +1,7 @@
 // Keyboard control and scrolling for long lists.
 import { Theme } from "theme.slint";
 import { SongDrag } from "drag.slint";
+import { Held } from "state.slint";
 
 export component KeyList inherits Rectangle {
     in property <int> count;
@@ -12,8 +13,11 @@ export component KeyList inherits Rectangle {
     // Bind this to the scroll position of the list view inside.
     in-out property <length> scroll;
     in property <length> view-height;
-    // True while the list has keyboard focus.
-    out property <bool> focused: scope.has-focus;
+    // True while the focus ring should show on the selected row.
+    out property <bool> ring: scope.has-focus && keyed;
+    // True if the keyboard was used last.
+    property <bool> keyed;
+    changed ring => { Held.ring = ring; }
     callback activate(int);
     callback near-end();
 
@@ -30,8 +34,9 @@ export component KeyList inherits Rectangle {
             scroll = view-height - top - row-height;
         }
     }
-    public function take-focus() {
+    public function take-focus(by-keyboard: bool) {
         scope.focus();
+        keyed = by-keyboard;
     }
     function check-end() {
         if (count > 0 && -scroll + view-height > head + (count - 30) * row-height) {
@@ -48,10 +53,14 @@ export component KeyList inherits Rectangle {
 
     scope := FocusScope {
         focus-on-click: false;
+        focus-gained(reason) => {
+            if (reason == FocusReason.tab-navigation) { root.keyed = true; }
+        }
         key-pressed(event) => {
             if (root.count == 0 || event.modifiers.alt) {
                 return reject;
             }
+            root.keyed = true;
             if (event.text == Key.Return || event.text == " ") {
                 root.activate(root.selected);
                 return accept;
@@ -94,9 +103,9 @@ export component ListRow inherits Rectangle {
 
     height: Theme.row-height;
     border-radius: Theme.radius;
-    background: lit ? Theme.selected : touch.has-hover ? Theme.raised : transparent;
+    background: lit ? Theme.selected : transparent;
     border-width: ring ? 2px : 0px;
-    border-color: Theme.highlight;
+    border-color: Theme.ring;
 
     accessible-role: list-item;
     accessible-label: label;
@@ -105,6 +114,12 @@ export component ListRow inherits Rectangle {
     accessible-item-selected: selected;
     accessible-action-default => { activated(); }
 
+    // Fades by itself, because scrolling moves `lit` between rows.
+    Rectangle {
+        border-radius: root.border-radius;
+        background: root.hovered && !root.lit ? Theme.raised : transparent;
+        animate background { duration: Theme.quick; }
+    }
     SongDrag {
         uri: root.drag-uri;
         touch := TouchArea {

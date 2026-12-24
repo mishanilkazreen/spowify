@@ -1,4 +1,4 @@
-//! Defines what the interface needs from the rest of the app. Tests use a fake version.
+//! Defines what the interface needs from the rest of the app.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -8,8 +8,8 @@ use spowify_core::lyrics::{Lyrics, LyricsSource, Song};
 use spowify_core::model::{PlayerState, Queue, RepeatMode, Track};
 use spowify_core::player::Player;
 use spowify_core::spotify::{
-    AlbumDetail, ArtistDetail, Card, Device, HeardTrack, Page, PlayRequest, PlaylistDetail,
-    Profile, SearchResults, TrackRow,
+    AlbumDetail, ArtistDetail, ArtistFacts, Card, Device, HeardTrack, Page, PlayRequest,
+    PlaylistDetail, Profile, SearchResults, TimeRange, TrackRow,
 };
 use spowify_core::{App, Preferences, SetupStatus};
 use tokio::sync::watch;
@@ -68,6 +68,11 @@ pub trait Backend: Send + Sync + 'static {
     fn saved_albums(&self, offset: u32) -> impl Future<Output = Result<Page<Card>>> + Send;
     fn followed_artists(&self) -> impl Future<Output = Result<Vec<Card>>> + Send;
     fn saved_tracks(&self, offset: u32) -> impl Future<Output = Result<Page<TrackRow>>> + Send;
+    /// Loads a page of saved songs while nothing else is loading.
+    fn saved_tracks_in_background(
+        &self,
+        offset: u32,
+    ) -> impl Future<Output = Result<Page<TrackRow>>> + Send;
     /// Loads a playlist and its first page of songs.
     fn playlist(&self, id: &str) -> impl Future<Output = Result<PlaylistDetail>> + Send;
     fn playlist_tracks(
@@ -97,7 +102,11 @@ pub trait Backend: Send + Sync + 'static {
         id: &str,
         offset: u32,
     ) -> impl Future<Output = Result<Page<Card>>> + Send;
-    /// Checks whether each song or album is saved, or each artist followed. The answers are in the same order.
+    /// Counts an artist's releases and finds the latest and the oldest.
+    fn artist_facts(&self, id: &str) -> impl Future<Output = Result<ArtistFacts>> + Send;
+    /// Loads up to 50 artists the user plays most.
+    fn top_artists(&self) -> impl Future<Output = Result<Vec<Card>>> + Send;
+    /// Checks whether each item is saved or followed, in the same order.
     fn check_saved(&self, uris: &[String]) -> impl Future<Output = Result<Vec<bool>>> + Send;
     fn lyrics(&self, song: &Song) -> impl Future<Output = Result<Lyrics>> + Send;
     fn devices(&self) -> impl Future<Output = Result<Vec<Device>>> + Send;
@@ -157,6 +166,10 @@ impl Backend for Live {
         self.0.spotify.saved_tracks(offset).await
     }
 
+    async fn saved_tracks_in_background(&self, offset: u32) -> Result<Page<TrackRow>> {
+        self.0.spotify.in_background().saved_tracks(offset).await
+    }
+
     async fn playlist(&self, id: &str) -> Result<PlaylistDetail> {
         self.0.spotify.playlist(id).await
     }
@@ -191,6 +204,15 @@ impl Backend for Live {
 
     async fn artist_albums(&self, id: &str, offset: u32) -> Result<Page<Card>> {
         self.0.spotify.artist_albums(id, offset).await
+    }
+
+    async fn artist_facts(&self, id: &str) -> Result<ArtistFacts> {
+        self.0.spotify.in_background().artist_facts(id).await
+    }
+
+    async fn top_artists(&self) -> Result<Vec<Card>> {
+        let spotify = self.0.spotify.in_background();
+        spotify.top_artists(TimeRange::HalfYear).await
     }
 
     async fn check_saved(&self, uris: &[String]) -> Result<Vec<bool>> {

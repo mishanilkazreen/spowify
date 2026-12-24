@@ -33,8 +33,7 @@ fn nearest(starts: &[f32], position: f32) -> f32 {
     nearest.unwrap_or(0.0)
 }
 
-/// Returns the start of the first name from which the rest fits in `width`. Returns the last name
-/// if that one alone is too wide.
+/// Returns the start of the first name from which the rest fits, or the last name.
 fn last_stop(starts: &[f32], total: f32, width: f32) -> f32 {
     let fits = |start: &&f32| total - **start <= width + SLACK;
     let stop = starts.iter().find(fits).or(starts.last());

@@ -6,22 +6,33 @@ import { SongsPage } from "songs.slint";
 import { ArtistPage } from "artist.slint";
 import { SearchPage } from "search.slint";
 import { SetupPage } from "setup.slint";
-import { About } from "about.slint";
 
 export component Content inherits FocusScope {
     property <Page> page: Nav.page;
     focus-on-click: false;
     focus-on-tab-navigation: false;
-    // Moves keyboard focus to the new page, because the focused control may no longer exist.
-    // Results appear while the user is still typing, so leave the focus in the search field then.
-    changed page => { if (page != Page.search || !Search.typing) { self.focus(); } }
+    // Moves the keyboard focus to the new page, unless the user is searching.
+    changed page => {
+        if (!Search.typing || (page != Page.search && page != Page.home)) { self.focus(); }
+        jumps = true;
+        rise = 10px;
+        jumps = false;
+        rise = 0px;
+    }
+    property <length> rise;
+    property <bool> jumps;
+    animate rise { duration: root.jumps ? 0ms : Theme.motion; easing: ease-out; }
 
     Rectangle { background: Theme.background; }
-    if Nav.page == Page.home: HomePage { }
-    if Nav.page == Page.playlists: PlaylistsPage { }
-    if Nav.page == Page.songs: SongsPage { }
-    if Nav.page == Page.artist: ArtistPage { }
-    if Nav.page == Page.search: SearchPage { }
-    if Nav.page == Page.settings: SetupPage { }
-    if Nav.page == Page.about: About { }
+    // New pages can't fade, because covers must not.
+    Rectangle {
+        y: root.rise;
+        height: root.height;
+        if Nav.page == Page.home: HomePage { }
+        if Nav.page == Page.playlists: PlaylistsPage { }
+        if Nav.page == Page.songs: SongsPage { }
+        if Nav.page == Page.artist: ArtistPage { }
+        if Nav.page == Page.search: SearchPage { }
+        if Nav.page == Page.settings || Nav.page == Page.about: SetupPage { }
+    }
 }

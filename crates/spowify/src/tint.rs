@@ -7,7 +7,7 @@ const DARK_LUMINANCE: f32 = 0.09;
 const LIGHT_LUMINANCE: f32 = 0.55;
 /// Limits how strong the colour can be.
 const MAX_SATURATION: f32 = 0.55;
-/// Only checks every seventh pixel, which is enough to find the main colour.
+/// Every seventh pixel is enough to find the main colour.
 const STEP: usize = 7;
 
 /// A background colour for each theme.
@@ -17,14 +17,14 @@ pub struct CoverTint {
     pub light: Color,
 }
 
-/// Finds the main colour of a cover. Returns `None` for an empty image.
+/// Finds the main colour of a cover.
 pub fn from_pixels(pixels: &[Rgba8Pixel]) -> Option<CoverTint> {
     let (mut sums, mut total) = ([0.0_f32; 3], 0.0_f32);
     for pixel in pixels.iter().step_by(STEP) {
         let channels = [pixel.r, pixel.g, pixel.b].map(f32::from);
         let most = channels.iter().copied().fold(0.0, f32::max);
         let least = channels.iter().copied().fold(255.0, f32::min);
-        // Colourful pixels count more, so that black borders don't decide the colour.
+        // Keeps black borders from deciding the colour.
         let weight = 1.0 + most - least;
         for (sum, channel) in sums.iter_mut().zip(channels) {
             *sum += channel * weight;
@@ -59,7 +59,7 @@ fn hue_and_saturation([r, g, b]: [f32; 3]) -> (f32, f32) {
     (sixth, saturation)
 }
 
-/// Converts a colour to RGB. `hue` goes from 0 to 6.
+/// Converts a colour to RGB, with `hue` from 0 to 6.
 fn rgb(hue: f32, saturation: f32, lightness: f32) -> [f32; 3] {
     let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
     let channel = |offset: f32| {

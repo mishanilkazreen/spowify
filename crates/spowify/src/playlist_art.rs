@@ -1,4 +1,4 @@
-//! Draws pictures for playlists that have none. A playlist always gets the same one.
+//! Draws pictures for playlists that have none.
 
 use crate::covers::Pixels;
 
@@ -20,7 +20,7 @@ const PALETTES: [[Colour; 3]; 12] = [
     [[66, 120, 160], [20, 40, 66], [250, 214, 110]],
 ];
 
-/// Each design takes a point in a unit square and returns the colour's place in the palette.
+/// Returns the colour's place in the palette for a point in a unit square.
 type Design = fn(f32, f32) -> usize;
 const DESIGNS: [Design; 12] = [
     sun, stairs, rings, window, dunes, quarters, rain, moon, fan, checks, bars, blocks,
@@ -64,7 +64,7 @@ pub fn draw(uri: &str, side: u32) -> Pixels {
     pixels
 }
 
-/// Hashes with FNV-1a, which gives the same result on every start and version, then mixes the bits.
+/// Hashes with FNV-1a, which gives the same result on every start.
 fn hash(text: &str) -> u64 {
     let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)

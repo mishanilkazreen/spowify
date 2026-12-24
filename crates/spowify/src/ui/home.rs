@@ -64,16 +64,6 @@ impl HomeState {
         Some(heard.track.clone())
     }
 
-    /// Returns when a song by this artist was last played.
-    pub fn last_heard(&self, artist_id: &str) -> Option<String> {
-        let history = self.history.borrow();
-        let heard = history.iter().find(|heard| {
-            let mut artists = heard.track.artists.iter();
-            artists.any(|artist| artist.id.as_deref() == Some(artist_id))
-        })?;
-        heard.played_at.clone()
-    }
-
     pub fn clear(&self) {
         self.history.take();
         self.carry_on.take();
@@ -148,7 +138,6 @@ impl Ui {
                 self.home.activity.show(history.clone());
                 *self.home.history.borrow_mut() = history;
                 self.home.loaded_at.set(Some(Instant::now()));
-                self.show_stats();
             }
             Err(error) => {
                 self.home.failed.set(true);

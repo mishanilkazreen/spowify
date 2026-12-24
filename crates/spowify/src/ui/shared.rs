@@ -13,15 +13,15 @@ use crate::playlist_art;
 use crate::saved::SavedSongs;
 use crate::{CardRow, NameLink, Saved, SongRow, Tint};
 
-const COVER_BYTES: usize = 16 * 1024 * 1024;
-const COVER_ENTRIES: usize = 600;
+const COVER_BYTES: usize = 24 * 1024 * 1024;
+const COVER_ENTRIES: usize = 2500;
 
 /// A cover image and its background colour.
 #[derive(Clone, Default)]
 pub struct Art {
     pub image: Image,
     pub tint: Tint,
-    /// True if the picture couldn't be loaded. It is blank then.
+    /// True if the picture couldn't be loaded.
     failed: bool,
 }
 
@@ -52,8 +52,7 @@ struct CoverShelf {
 }
 
 impl CoverShelf {
-    /// Returns a cover, or requests it if it isn't loaded. Until then it returns another size or a
-    /// blank image.
+    /// Returns a cover, or requests it and returns a stand-in.
     fn get(&self, key: CoverKey, offered: &[ImageSize]) -> Art {
         if let Some(art) = self.loaded.borrow_mut().get(&key) {
             return art.clone();
@@ -139,7 +138,7 @@ impl Shared {
         }
     }
 
-    /// Returns a cover in the size chosen by `side`. `offered` lists the sizes that Spotify has.
+    /// Returns a cover in the size chosen by `side`.
     pub fn art(
         &self,
         url: Option<&str>,
@@ -152,7 +151,7 @@ impl Shared {
         })
     }
 
-    /// Returns a playlist's picture, or one of our own if it has none or it can't be loaded.
+    /// Returns a playlist's picture, or one of our own.
     pub fn playlist_art(
         &self,
         uri: &str,
@@ -194,8 +193,7 @@ impl Shared {
         }
     }
 
-    /// Loads the covers of songs that will be visible soon, starting with the first. Replaces the
-    /// songs from the last call. The cache then keeps the covers of the `visible` songs.
+    /// Loads the covers of `soon` and keeps those of `visible` in the cache.
     pub fn look_ahead<'a>(
         &self,
         visible: impl Iterator<Item = &'a Track>,

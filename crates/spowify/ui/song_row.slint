@@ -39,7 +39,7 @@ export component CompactSong inherits Rectangle {
         uri: song.saved == Saved.none ? "" : song.uri;
         area := TouchArea {
             property <bool> shows-play: can-play && song.playable && self.has-hover;
-            // Lies below the rest, so that the save button and the links get their own clicks.
+            // Lies below the buttons and links, so that they get their own clicks.
             if can-play && song.playable: Press {
                 border-radius: Theme.radius;
                 label: "Play " + song.title;

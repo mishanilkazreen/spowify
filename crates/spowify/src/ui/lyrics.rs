@@ -1,5 +1,4 @@
-//! Shows the lyrics of the playing song. Nothing is looked up while the setting is off or no
-//! lyrics are on screen.
+//! Shows the lyrics of the playing song.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -71,7 +70,7 @@ impl Ui {
             return self.show_found(uri, Ok(Found::Missing));
         }
         self.show_stage(Stage::Loading, "Looking for lyrics...", Vec::new());
-        // Only one song is looked up at a time. The answer to the last one starts the next.
+        // The answer for the last song starts the next lookup.
         if self.lyrics.asked.borrow().is_none() {
             *self.lyrics.asked.borrow_mut() = Some(uri.clone());
             self.send(Request::Lyrics { uri, song });

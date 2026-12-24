@@ -1,0 +1,14 @@
+// Checks for reduced motion by testing whether Slint skips an animation.
+export component MotionCheck inherits Rectangle {
+    property <bool> flip;
+    property <float> value: flip ? 1 : 0;
+    animate value { duration: 1ms; }
+    width: 0px;
+    height: 0px;
+    public function is-reduced() -> bool {
+        // The animation only starts from a value that was read.
+        let before = value;
+        flip = !flip;
+        value != before && value == (flip ? 1 : 0)
+    }
+}

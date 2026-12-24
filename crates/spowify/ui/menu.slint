@@ -1,18 +1,31 @@
-// Parts for pop-up menus. Place them in a `PopupWindow`, which closes on Escape or an outside
-// click and returns the focus.
+// Parts for menus inside a `PopupWindow`.
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Detail, Icon, Label, Press } from "controls.slint";
 
 export component MenuFrame inherits Rectangle {
-    background: Theme.raised;
-    border-width: 1px;
-    border-color: Theme.border;
-    border-radius: Theme.radius-menu;
+    property <float> shown: 0;
+    animate shown { duration: Theme.motion * 0.75; easing: ease-out; }
+    init => { shown = 1; }
+    property <length> drop: (1 - shown) * Theme.gap;
+    opacity: fades ? shown : 1;
+    // Set this to false for menus with covers, which must not fade.
+    in property <bool> fades: true;
+    Rectangle {
+        y: root.drop;
+        height: root.height;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: Theme.radius-menu;
+    }
     // Stops clicks between the items from reaching the page below.
     TouchArea { }
     VerticalLayout {
         padding: Theme.gap;
+        // A `y` would hide the preferred height from the popup.
+        padding-top: Theme.gap + root.drop;
+        padding-bottom: Theme.gap - root.drop;
         alignment: start;
         @children
     }

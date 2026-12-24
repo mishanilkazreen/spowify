@@ -14,8 +14,8 @@ use spowify_core::model::{
     NamedRef, PlaybackStatus, PlayerState, Queue, QueueEntry, QueueSource, SoloistStatus, Track,
 };
 use spowify_core::spotify::{
-    AlbumDetail, AlbumKind, ArtistDetail, Card, CardKind, Device, HeardTrack, Page, PlayRequest,
-    PlaylistAbout, PlaylistDetail, Profile, SearchResults, TrackRow,
+    AlbumDetail, AlbumKind, ArtistDetail, ArtistFacts, Card, CardKind, Device, HeardTrack, Page,
+    PlayRequest, PlaylistAbout, PlaylistDetail, Profile, Release, SearchResults, TrackRow,
 };
 use spowify_core::{Preferences, SetupStatus};
 use tokio::sync::watch;
@@ -221,6 +221,28 @@ pub fn artist_detail(n: usize) -> ArtistDetail {
     }
 }
 
+pub fn artist_facts(n: usize) -> ArtistFacts {
+    let theirs: Vec<Card> = (0..ALBUMS_MADE)
+        .filter(|album| artist_of(*album) == n)
+        .map(album)
+        .collect();
+    let singles = theirs
+        .iter()
+        .filter(|card| card.album_kind == Some(AlbumKind::Single))
+        .count();
+    let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+    let newest = theirs.iter().max_by_key(|card| card.release_year.clone());
+    ArtistFacts {
+        albums: count(theirs.len() - singles),
+        singles_and_eps: count(singles),
+        latest: newest.map(|album| Release {
+            album: album.clone(),
+            date: album.release_year.clone(),
+        }),
+        first_year: theirs.iter().filter_map(|c| c.release_year.clone()).min(),
+    }
+}
+
 fn albums_by(artist: usize, offset: u32) -> Page<Card> {
     let theirs: Vec<u32> = (0..ALBUMS_MADE)
         .filter(|n| artist_of(*n) == artist)
@@ -236,7 +258,7 @@ fn made_up(id: &str, kind: char) -> Result<u32> {
         .ok_or_else(|| AppError::new(ErrorKind::NotFound, "Spotify couldn't find that."))
 }
 
-/// Makes up lyrics. Some songs have untimed ones, some are instrumental and some have none.
+/// Makes up lyrics of every kind.
 pub fn lyrics(n: u32) -> Lyrics {
     const WORDS: [&str; 6] = [
         "The kettle hums before the street",
@@ -281,7 +303,7 @@ fn encode(picture: &RgbImage) -> Vec<u8> {
     bytes.into_inner()
 }
 
-/// Draws a made-up cover for any address. Some are wide or tall.
+/// Draws a made-up cover, sometimes wide or tall.
 pub struct Covers;
 
 impl Fetch for Covers {
@@ -545,6 +567,10 @@ impl Backend for Mock {
         Ok(page(offset, SONGS, track_row))
     }
 
+    async fn saved_tracks_in_background(&self, offset: u32) -> Result<Page<TrackRow>> {
+        self.saved_tracks(offset).await
+    }
+
     async fn playlist(&self, id: &str) -> Result<PlaylistDetail> {
         let card = self.find_playlist(id)?;
         let about = card.playlist.clone().unwrap_or_default();
@@ -641,6 +667,15 @@ impl Backend for Mock {
     async fn artist_albums(&self, id: &str, offset: u32) -> Result<Page<Card>> {
         let n = made_up(id, 'r')?;
         Ok(albums_by(n as usize, offset))
+    }
+
+    async fn artist_facts(&self, id: &str) -> Result<ArtistFacts> {
+        let n = made_up(id, 'r')?;
+        Ok(artist_facts(n as usize))
+    }
+
+    async fn top_artists(&self) -> Result<Vec<Card>> {
+        Ok((0..ARTISTS.len()).rev().map(artist).collect())
     }
 
     async fn check_saved(&self, uris: &[String]) -> Result<Vec<bool>> {

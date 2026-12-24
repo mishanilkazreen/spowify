@@ -1,24 +1,35 @@
-//! Handles the search field at the top and the results page.
+//! Handles the search field at the top, its suggestions and the results page.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Image, ModelRc, SharedString, TimerMode};
-use spowify_core::error::Result;
+use spowify_core::error::{ErrorKind, Result};
 use spowify_core::model::Track;
-use spowify_core::spotify::{Card, SearchResults};
+use spowify_core::spotify::{Card, CardKind, SearchResults};
 
 use super::shared::{Shared, Sizes, artists};
 use super::{Place, Ui};
 use crate::controller::Request;
 use crate::covers::Shape;
 use crate::format::clock;
+use crate::matching;
 use crate::models::Rows;
-use crate::{AppWindow, CardRow, Search, SongRow};
+use crate::recent::Recent;
+use crate::{AppWindow, CardRow, Saved, Search, SongRow, Suggestion, SuggestionKind};
 
-/// How long to wait after the last key before searching.
-const TYPING_PAUSE: Duration = Duration::from_millis(300);
+/// How long to wait after the last key before asking Spotify.
+const TYPING_PAUSE: Duration = Duration::from_millis(180);
+/// How long to stop asking after a rate limit if Spotify doesn't say.
+const LIMIT_PAUSE: Duration = Duration::from_secs(5);
+const SUGGESTIONS: usize = 8;
+const RECENT_SEARCHES: usize = 20;
+/// The most earlier searches, library items and known songs to suggest for a text.
+const MATCHING_SEARCHES: usize = 2;
+const MATCHING_CARDS: usize = 3;
+const MATCHING_SONGS: usize = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Best {
@@ -26,21 +37,137 @@ enum Best {
     Card(Rc<Card>),
 }
 
+/// What Spotify found for a text.
+#[derive(Default)]
+struct Answer {
+    songs: Vec<Rc<Track>>,
+    artists: Vec<Rc<Card>>,
+    albums: Vec<Rc<Card>>,
+    playlists: Vec<Rc<Card>>,
+}
+
+impl From<SearchResults> for Answer {
+    fn from(results: SearchResults) -> Self {
+        fn shared<T>(items: Vec<T>) -> Vec<Rc<T>> {
+            items.into_iter().map(Rc::new).collect()
+        }
+        Self {
+            songs: shared(results.tracks),
+            artists: shared(results.artists),
+            albums: shared(results.albums),
+            playlists: shared(results.playlists),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Found {
+    Search(String),
+    Song(Rc<Track>),
+    Card(Rc<Card>),
+}
+
+/// A suggestion and the text it was found for.
+pub struct Offer {
+    found: Found,
+    typed: Rc<str>,
+}
+
+impl Offer {
+    pub fn uri(&self) -> &str {
+        match &self.found {
+            Found::Search(_) => "",
+            Found::Song(track) => &track.uri,
+            Found::Card(card) => &card.uri,
+        }
+    }
+
+    pub fn image_url(&self) -> Option<&str> {
+        match &self.found {
+            Found::Search(_) => None,
+            Found::Song(track) => track.image_url.as_deref(),
+            Found::Card(card) => card.image_url.as_deref(),
+        }
+    }
+
+    fn row(&self, shared: &Shared) -> Suggestion {
+        let name = match &self.found {
+            Found::Search(text) => text,
+            Found::Song(track) => &track.name,
+            Found::Card(card) => &card.name,
+        };
+        let (before, matched, after) = matching::split(name, &self.typed);
+        let side = |sizes: &Sizes| sizes.row;
+        let (kind, detail, cover) = match &self.found {
+            Found::Search(_) => (SuggestionKind::Recent, String::new(), Image::default()),
+            Found::Song(track) => {
+                let (url, sizes) = (track.image_url.as_deref(), &track.image_sizes);
+                (
+                    SuggestionKind::Song,
+                    format!("Song \u{b7} {}", artists(track)),
+                    shared.art(url, sizes, side, Shape::Whole).image,
+                )
+            }
+            Found::Card(card) => match card.kind {
+                CardKind::Artist => {
+                    let (url, sizes) = (card.image_url.as_deref(), &card.image_sizes);
+                    // Makes the picture square for the round frame.
+                    let art = shared.art(url, sizes, side, Shape::Square);
+                    (SuggestionKind::Artist, "Artist".into(), art.image)
+                }
+                CardKind::Album => (
+                    SuggestionKind::Album,
+                    shared.card_detail(card),
+                    shared.card_art(card, side).image,
+                ),
+                CardKind::Playlist => (
+                    SuggestionKind::Playlist,
+                    format!("Playlist \u{b7} {}", card.subtitle),
+                    shared.card_art(card, side).image,
+                ),
+            },
+        };
+        Suggestion {
+            kind,
+            uri: self.uri().into(),
+            name: name.into(),
+            before: before.into(),
+            matched: matched.into(),
+            after: after.into(),
+            detail: detail.into(),
+            cover,
+            saved: match kind {
+                SuggestionKind::Song | SuggestionKind::Artist => shared.saved_state(self.uri()),
+                _ => Saved::None,
+            },
+        }
+    }
+}
+
 pub struct SearchState {
-    /// The text that was last searched for.
+    /// The text of the results page.
     text: RefCell<String>,
-    /// Increases with every change to the text, so that older results are ignored.
+    /// The text in the field.
+    typed: RefCell<String>,
+    /// Changes when the user signs out, so that older answers are ignored.
     epoch: Cell<u32>,
     typing: slint::Timer,
-    loading: Cell<bool>,
-    failed: Cell<bool>,
-    /// True if the results on show are for `text`.
-    loaded: Cell<bool>,
+    /// The latest answers, by [`key`].
+    answers: RefCell<Recent<String, Rc<Answer>>>,
+    /// The keys of the searches that Spotify hasn't answered yet.
+    pending: RefCell<HashSet<String>>,
+    /// The error of the last search and its key.
+    failed: RefCell<Option<(String, String)>>,
+    /// The end of a rate limit.
+    paused_until: Cell<Option<Instant>>,
+    /// The user's searches since the start, newest first.
+    recent: RefCell<Vec<String>>,
     best: RefCell<Option<Best>>,
     pub songs: Rc<Rows<Track, SongRow>>,
     artists: Rc<Rows<Card, CardRow>>,
     albums: Rc<Rows<Card, CardRow>>,
     playlists: Rc<Rows<Card, CardRow>>,
+    pub offers: Rc<Rows<Offer, Suggestion>>,
 }
 
 impl SearchState {
@@ -51,14 +178,17 @@ impl SearchState {
                 shared.card_row(card, |sizes| sizes.card)
             }))
         };
-        let songs = Rc::clone(shared);
+        let (songs, offers) = (Rc::clone(shared), Rc::clone(shared));
         Self {
             text: RefCell::default(),
+            typed: RefCell::default(),
             epoch: Cell::new(0),
             typing: slint::Timer::default(),
-            loading: Cell::new(false),
-            failed: Cell::new(false),
-            loaded: Cell::new(false),
+            answers: RefCell::default(),
+            pending: RefCell::default(),
+            failed: RefCell::default(),
+            paused_until: Cell::new(None),
+            recent: RefCell::default(),
             best: RefCell::default(),
             songs: Rc::new(Rows::new(move |track: &Track| {
                 songs.song_row(track, clock(track.duration_ms))
@@ -66,6 +196,7 @@ impl SearchState {
             artists: cards(),
             albums: cards(),
             playlists: cards(),
+            offers: Rc::new(Rows::new(move |offer: &Offer| offer.row(&offers))),
         }
     }
 
@@ -75,14 +206,26 @@ impl SearchState {
 
     pub fn track(&self, uri: &str) -> Option<Track> {
         let songs = self.songs.items();
-        let track = songs.iter().find(|track| track.uri == uri)?;
+        let offers = self.offers.items();
+        let offered = offers.iter().filter_map(|offer| match &offer.found {
+            Found::Song(track) => Some(track),
+            _ => None,
+        });
+        let track = songs.iter().chain(offered).find(|track| track.uri == uri)?;
         Some(Track::clone(track))
     }
 
     pub fn card(&self, uri: &str) -> Option<Rc<Card>> {
-        self.cards().into_iter().find_map(|rows| {
+        let on_page = self.cards().into_iter().find_map(|rows| {
             let cards = rows.items();
             cards.iter().find(|card| card.uri == uri).cloned()
+        });
+        on_page.or_else(|| {
+            let offers = self.offers.items();
+            offers.iter().find_map(|offer| match &offer.found {
+                Found::Card(card) if card.uri == uri => Some(Rc::clone(card)),
+                _ => None,
+            })
         })
     }
 
@@ -97,20 +240,50 @@ impl SearchState {
         self.typing.stop();
     }
 
-    /// Ignores the results that are still on their way.
-    fn drop_pending(&self) {
-        self.epoch.set(self.epoch.get() + 1);
-        self.loading.set(false);
+    fn answer(&self, text: &str) -> Option<Rc<Answer>> {
+        self.answers.borrow_mut().get_mut(&key(text)).cloned()
     }
 
-    fn show(&self, results: SearchResults) {
-        fn shared<T>(items: Vec<T>) -> Vec<Rc<T>> {
-            items.into_iter().map(Rc::new).collect()
-        }
-        self.songs.show(shared(results.tracks));
-        self.artists.show(shared(results.artists));
-        self.albums.show(shared(results.albums));
-        self.playlists.show(shared(results.playlists));
+    /// Returns the answer for the text, or else for the longest or shortest related one.
+    fn nearest_answer(&self, text: &str) -> Option<Rc<Answer>> {
+        self.answer(text).or_else(|| {
+            let answers = self.answers.borrow();
+            let wanted = key(text);
+            answers
+                .iter()
+                .filter(|(other, _)| other.starts_with(&wanted) || wanted.starts_with(*other))
+                .min_by_key(|(other, _)| other.len().abs_diff(wanted.len()))
+                .map(|(_, answer)| Rc::clone(answer))
+        })
+    }
+
+    fn is_pending(&self, text: &str) -> bool {
+        self.pending.borrow().contains(&key(text))
+    }
+
+    fn error(&self, text: &str) -> Option<String> {
+        let failed = self.failed.borrow();
+        let (failed_key, message) = failed.as_ref()?;
+        (*failed_key == key(text)).then(|| message.clone())
+    }
+
+    fn is_paused(&self) -> bool {
+        let until = self.paused_until.get();
+        until.is_some_and(|until| Instant::now() < until)
+    }
+
+    fn remember(&self, text: &str) {
+        let mut recent = self.recent.borrow_mut();
+        recent.retain(|other| key(other) != key(text));
+        recent.insert(0, text.to_owned());
+        recent.truncate(RECENT_SEARCHES);
+    }
+
+    fn show(&self, answer: &Answer) {
+        self.songs.show(answer.songs.clone());
+        self.artists.show(answer.artists.clone());
+        self.albums.show(answer.albums.clone());
+        self.playlists.show(answer.playlists.clone());
         *self.best.borrow_mut() = best_match(
             &self.text.borrow(),
             &self.songs.items(),
@@ -120,16 +293,63 @@ impl SearchState {
 
     pub fn clear(&self) {
         self.typing.stop();
-        self.drop_pending();
+        self.epoch.set(self.epoch.get() + 1);
         self.text.take();
-        self.loaded.set(false);
-        self.failed.set(false);
-        self.show(SearchResults::default());
+        self.typed.take();
+        self.answers.borrow_mut().clear();
+        self.pending.take();
+        self.failed.take();
+        self.paused_until.set(None);
+        self.recent.take();
+        self.offers.show(Vec::new());
+        self.show(&Answer::default());
     }
 }
 
-/// Picks the result with exactly the searched name, or else the first one. Songs come first in
-/// that case.
+/// Returns the same key for texts that Spotify answers in the same way.
+fn key(text: &str) -> String {
+    let words: Vec<_> = text.split_whitespace().collect();
+    words.join(" ").to_lowercase()
+}
+
+/// Lists what Spotify found, with every kind near the top.
+fn mixed(answer: &Answer) -> impl Iterator<Item = Found> {
+    let card = |cards: &[Rc<Card>], at: usize| cards.get(at).cloned().map(Found::Card);
+    let song = |at: usize| answer.songs.get(at).cloned().map(Found::Song);
+    (0..SUGGESTIONS).flat_map(move |at| {
+        [
+            card(&answer.artists, at),
+            song(2 * at),
+            song(2 * at + 1),
+            card(&answer.albums, at),
+            card(&answer.playlists, at),
+        ]
+        .into_iter()
+        .flatten()
+    })
+}
+
+/// Returns the best matches by name, up to a limit.
+fn matching_names<T>(
+    items: impl Iterator<Item = T>,
+    name: impl Fn(&T) -> &str,
+    text: &str,
+    limit: usize,
+) -> Vec<T> {
+    // A single letter is in almost every name, so it must start a word.
+    let is_short = text.chars().nth(1).is_none();
+    let mut found: Vec<_> = items
+        .filter_map(|item| {
+            let (place, _) = matching::find(name(&item), text)?;
+            (!is_short || place != matching::Place::Inside).then_some((place, item))
+        })
+        .collect();
+    found.sort_by_key(|(place, _)| *place);
+    found.truncate(limit);
+    found.into_iter().map(|(_, item)| item).collect()
+}
+
+/// Picks the result with exactly the searched name, or else the first one.
 fn best_match(text: &str, songs: &[Rc<Track>], cards: &[Vec<Rc<Card>>]) -> Option<Best> {
     let wanted = text.to_lowercase();
     let cards = || cards.iter().flatten();
@@ -153,50 +373,83 @@ impl Ui {
         search.set_artists(ModelRc::from(Rc::clone(&self.search.artists)));
         search.set_albums(ModelRc::from(Rc::clone(&self.search.albums)));
         search.set_playlists(ModelRc::from(Rc::clone(&self.search.playlists)));
+        search.set_suggestions(ModelRc::from(Rc::clone(&self.search.offers)));
         let ui = Rc::downgrade(self);
         search.on_edited(move |text| {
             let Some(strong) = ui.upgrade() else { return };
-            strong.search_edited(&text);
-            if text.trim().is_empty() {
-                return;
-            }
+            strong.search_edited(text.trim());
             let ui = ui.clone();
             strong
                 .search
                 .typing
                 .start(TimerMode::SingleShot, TYPING_PAUSE, move || {
                     if let Some(ui) = ui.upgrade() {
-                        ui.open_search(text.trim());
+                        ui.look_up_typed();
                     }
                 });
         });
         search.on_accepted(self.on_value(|ui, text: SharedString| ui.search_accepted(text.trim())));
+        search.on_pick(self.on_index(|ui, index| ui.pick_suggestion(index)));
         search.on_open_best(self.on(|ui| ui.open_best()));
         search.on_play(self.on_index(|ui, index| {
             if let Some(track) = ui.search.songs.get(index) {
                 ui.play_in_album(&track, None);
             }
         }));
-        search.on_retry(self.on(|ui| ui.find()));
+        search.on_retry(self.on(|ui| {
+            let text = ui.search.text.borrow().clone();
+            ui.look_up(&text);
+            ui.show_search_page();
+        }));
     }
 
     fn search_edited(&self, text: &str) {
-        self.search.typing.stop();
-        self.search.drop_pending();
-        if text.trim().is_empty() && self.is_searching() {
-            self.open_search("");
+        text.clone_into(&mut self.search.typed.borrow_mut());
+        if text.is_empty() && self.is_searching() {
+            self.open_page(Place::Home);
         }
-        self.show_search_page();
+        self.with_window(|window| {
+            let search = window.global::<Search>();
+            search.set_chosen(-1);
+            search.set_suggesting(true);
+        });
+        self.show_suggestions();
     }
 
     fn is_searching(&self) -> bool {
         matches!(self.places.borrow().current(), Place::Search(_))
     }
 
-    /// Opens the results for a text. While typing, only the last text goes into the history.
+    /// Searches for the text in the field, unless it is a single letter.
+    fn look_up_typed(&self) {
+        let text = self.search.typed.borrow().clone();
+        if text.chars().nth(1).is_some() && !self.search.is_paused() {
+            self.look_up(&text);
+        }
+        self.show_suggestions();
+        self.check_offers();
+    }
+
+    /// Sends a search, unless its answer is known or on its way.
+    fn look_up(&self, text: &str) {
+        let known = self.search.answer(text).is_some() || self.search.is_pending(text);
+        if known || text.is_empty() || !self.is_signed_in() {
+            return;
+        }
+        self.search.failed.take();
+        self.search.pending.borrow_mut().insert(key(text));
+        self.send(Request::Search {
+            text: text.to_owned(),
+            epoch: self.search.epoch.get(),
+        });
+    }
+
+    /// Opens the results for a text.
     fn open_search(&self, text: &str) {
+        self.search.remember(text);
         let place = Place::Search(text.to_owned());
         if self.is_searching() {
+            self.uncover_page();
             self.places.borrow_mut().replace(place);
             self.show_place();
         } else {
@@ -204,17 +457,44 @@ impl Ui {
         }
     }
 
-    /// Opens the best result if it is on show. Otherwise shows the results first.
+    /// Opens the chosen suggestion, the results or the best one of them.
     fn search_accepted(&self, text: &str) {
+        let mut chosen = -1;
+        self.with_window(|window| {
+            let search = window.global::<Search>();
+            if search.get_showing_suggestions() {
+                chosen = search.get_chosen();
+            }
+        });
+        if chosen >= 0 {
+            return self.pick_suggestion(chosen);
+        }
         if text.is_empty() {
             return;
         }
-        self.search.typing.stop();
         let on_show = *self.places.borrow().current() == Place::Search(text.to_owned());
-        if on_show && self.search.loaded.get() {
+        if on_show && self.search.answer(text).is_some() {
             self.open_best();
         } else {
             self.open_search(text);
+        }
+    }
+
+    fn pick_suggestion(&self, index: i32) {
+        let Some(offer) = self.search.offers.get(index) else {
+            return;
+        };
+        let typed = self.search.typed.borrow().clone();
+        if typed.chars().nth(1).is_some() {
+            self.search.remember(&typed);
+        }
+        match &offer.found {
+            Found::Search(text) => self.open_search(text),
+            Found::Song(track) => {
+                self.uncover_page();
+                self.play_in_album(track, None);
+            }
+            Found::Card(card) => self.open_item(&card.uri),
         }
     }
 
@@ -227,71 +507,165 @@ impl Ui {
         }
     }
 
-    /// Shows the results for a text, and loads them if they aren't on show already.
+    /// Shows the results for a text, or a related one while it loads.
     pub(super) fn show_search(&self, text: String) {
         self.with_window(|window| {
             let search = window.global::<Search>();
-            // Setting the text while the user types would remove a space at the end.
+            // Setting the text would remove a space at the end.
             if search.get_text().trim() != text {
                 search.set_text((&text).into());
             }
         });
-        let same = *self.search.text.borrow() == text;
-        if text.is_empty() {
-            self.search.clear();
-        } else if !same || !(self.search.loaded.get() || self.search.loading.get()) {
-            *self.search.text.borrow_mut() = text;
-            self.find();
-        }
-        self.show_search_page();
+        self.look_up(&text);
+        self.search.typed.borrow_mut().clone_from(&text);
+        *self.search.text.borrow_mut() = text;
+        self.show_answer();
     }
 
-    fn find(&self) {
-        self.search.drop_pending();
-        self.search.loaded.set(false);
-        self.search.failed.set(false);
+    fn show_answer(&self) {
         let text = self.search.text.borrow().clone();
-        if self.is_signed_in() && !text.is_empty() {
-            self.search.loading.set(true);
-            self.send(Request::Search {
-                text,
-                epoch: self.search.epoch.get(),
-            });
-        }
+        let answer = self.search.nearest_answer(&text).unwrap_or_default();
+        self.check_saved(answer.songs.iter().map(|track| track.uri.as_str()));
+        self.search.show(&answer);
         self.show_search_page();
     }
 
-    pub(super) fn search_arrived(&self, epoch: u32, results: Result<Box<SearchResults>>) {
+    pub(super) fn search_arrived(
+        &self,
+        text: String,
+        epoch: u32,
+        results: Result<Box<SearchResults>>,
+    ) {
         if epoch != self.search.epoch.get() {
             return;
         }
-        self.search.loading.set(false);
+        let key = key(&text);
+        self.search.pending.borrow_mut().remove(&key);
         match results {
             Ok(results) => {
-                self.check_saved(results.tracks.iter().map(|track| track.uri.as_str()));
-                self.search.loaded.set(true);
-                self.search.show(*results);
+                let answer = Rc::new(Answer::from(*results));
+                self.search.answers.borrow_mut().put(key, answer);
             }
             Err(error) => {
-                self.search.failed.set(true);
-                self.search.show(SearchResults::default());
-                self.show_error(&error.message);
+                if error.kind == ErrorKind::RateLimited {
+                    let wait = error
+                        .retry_after_secs
+                        .map_or(LIMIT_PAUSE, Duration::from_secs);
+                    self.search.paused_until.set(Some(Instant::now() + wait));
+                }
+                *self.search.failed.borrow_mut() = Some((key, error.message));
             }
         }
-        self.show_search_page();
+        if self.is_searching() && *self.search.text.borrow() == text {
+            self.show_answer();
+        }
+        self.show_suggestions();
+        self.check_offers();
+    }
+
+    /// Lists the suggestions, known names first so that rows stay in place.
+    fn show_suggestions(&self) {
+        let mut open = false;
+        self.with_window(|window| open = window.global::<Search>().get_suggesting());
+        if !open {
+            return;
+        }
+        let typed = self.search.typed.borrow().clone();
+        let mut found = self.known_matches(&typed);
+        if let Some(answer) = self
+            .search
+            .nearest_answer(&typed)
+            .filter(|_| !typed.is_empty())
+        {
+            found.extend(mixed(&answer));
+        }
+        let mut seen = HashSet::new();
+        let query: Rc<str> = typed.as_str().into();
+        let offers = found
+            .into_iter()
+            .map(|found| Offer {
+                found,
+                typed: Rc::clone(&query),
+            })
+            .filter(|offer| offer.uri().is_empty() || seen.insert(offer.uri().to_owned()))
+            .take(SUGGESTIONS)
+            .map(Rc::new)
+            .collect();
+        self.search.offers.show(offers);
+        self.show_suggestion_note(&typed);
+    }
+
+    /// Returns earlier searches, library items and loaded songs that match.
+    fn known_matches(&self, typed: &str) -> Vec<Found> {
+        let recent = self.search.recent.borrow();
+        if typed.is_empty() {
+            return recent.iter().cloned().map(Found::Search).collect();
+        }
+        let same = key(typed);
+        let searches = recent.iter().filter(|text| key(text) != same);
+        let searches = matching_names(searches, |text| text.as_str(), typed, MATCHING_SEARCHES);
+        let cards = self.library.all_cards();
+        let cards = matching_names(cards.iter(), |card| &card.name, typed, MATCHING_CARDS);
+        let songs = self.songs.rows.items();
+        let heard = self.home.activity.items();
+        let songs = songs
+            .iter()
+            .map(|row| &row.track)
+            .chain(heard.iter().map(|heard| &heard.track));
+        // Several lists can hold the same song.
+        let mut seen = HashSet::new();
+        let songs = songs.filter(|track| seen.insert(track.uri.as_str()));
+        let songs = matching_names(songs, |track| &track.name, typed, MATCHING_SONGS);
+
+        let searches = searches.into_iter().cloned().map(Found::Search);
+        let cards = cards.into_iter().cloned().map(Found::Card);
+        let songs = songs.into_iter().cloned().map(Rc::new).map(Found::Song);
+        searches.chain(cards).chain(songs).collect()
+    }
+
+    fn show_suggestion_note(&self, typed: &str) {
+        let state = &self.search;
+        let empty = state.offers.items().is_empty();
+        let note = if typed.chars().nth(1).is_none() {
+            String::new()
+        } else if !self.is_signed_in() {
+            "Sign in to search.".into()
+        } else if let Some(error) = state.error(typed) {
+            error
+        } else if state.answer(typed).is_none() && !state.is_paused() {
+            "Searching Spotify...".into()
+        } else if empty {
+            format!("Nothing matches \"{typed}\".")
+        } else {
+            String::new()
+        };
+        self.with_window(|window| window.global::<Search>().set_suggestion_note(note.into()));
+    }
+
+    /// Checks which of the suggested songs are saved and artists followed.
+    fn check_offers(&self) {
+        let offers = self.search.offers.items().clone();
+        let can_change = |offer: &&Rc<Offer>| match &offer.found {
+            Found::Search(_) => false,
+            Found::Song(_) => true,
+            Found::Card(card) => card.kind == CardKind::Artist,
+        };
+        self.check_saved(offers.iter().filter(can_change).map(|offer| offer.uri()));
     }
 
     fn show_search_page(&self) {
         let state = &self.search;
         let text = state.text.borrow();
         let empty = state.best.borrow().is_none();
+        let error = state.error(&text);
+        let failed = error.is_some();
         let note = if !self.is_signed_in() {
             "Sign in to search.".into()
-        } else if text.is_empty() {
-            "Search for songs, artists, albums and playlists.".into()
-        } else if state.loading.get() && empty {
+        } else if let Some(error) = error {
+            error
+        } else if state.is_pending(&text) && empty {
             "Searching...".into()
-        } else if state.loaded.get() && empty {
+        } else if empty {
             format!("Nothing on Spotify matches \"{text}\".")
         } else {
             String::new()
@@ -299,7 +673,7 @@ impl Ui {
         self.with_window(|window| {
             let search = window.global::<Search>();
             search.set_note(note.into());
-            search.set_failed(state.failed.get());
+            search.set_failed(failed);
         });
         self.show_best();
     }

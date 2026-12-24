@@ -3,7 +3,7 @@ import { ListView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CardPlay, Cover, Detail, IconButton, Label, Press, TextButton } from "controls.slint";
-import { CardRow, CoverSizes, Nav, Page, Playlists } from "state.slint";
+import { CardRow, ColumnWidths, CoverSizes, Nav, Page, Playlists } from "state.slint";
 
 export component ItemCard inherits Press {
     in property <CardRow> card;
@@ -43,8 +43,9 @@ export component ItemCard inherits Press {
 // Calculates how many cards fit in a row and how wide they are.
 export component Fitting {
     in property <length> space;
-    out property <int> columns: max(1, floor((space + Theme.gap-medium) / (Theme.card-min + Theme.gap-medium)));
-    out property <length> side: floor((space - (columns - 1) * Theme.gap-medium) / columns / 1px) * 1px;
+    property <length> room: space + ColumnWidths.slack;
+    out property <int> columns: max(1, floor((room + Theme.gap-medium) / (Theme.card-min + Theme.gap-medium)));
+    out property <length> side: floor((room - (columns - 1) * Theme.gap-medium) / columns / 1px) * 1px;
     changed side => {
         CoverSizes.card = side;
         CoverSizes.changed-size();

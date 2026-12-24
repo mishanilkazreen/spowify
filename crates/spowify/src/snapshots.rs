@@ -14,8 +14,10 @@ use std::time::{Duration, Instant};
 
 use i_slint_backend_testing::{ElementHandle, ElementQuery};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, LogicalSize, Model, PlatformError, Rgb8Pixel};
+use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{
+    ComponentHandle, LogicalPosition, LogicalSize, Model, PlatformError, Rgb8Pixel, SharedString,
+};
 use spowify_core::Preferences;
 use spowify_core::model::{PlaybackStatus, PlayerState};
 use spowify_core::spotify::{Card, Profile};
@@ -29,7 +31,7 @@ use crate::mock::{self, Mock, Scenario, album, artist, playlist, track_row};
 use crate::ui::Ui;
 use crate::{AppWindow, Burrow, Dialogs, Library, Lyrics, Nav, Page, Search, Side, Songs};
 
-/// Together these are longer than the pauses before covers reload and searches start.
+/// Longer than the pauses before covers reload and searches start.
 const QUIET_ROUNDS: u32 = 8;
 const ROUND: Duration = Duration::from_millis(50);
 
@@ -41,6 +43,8 @@ struct Headless {
 /// The time that animations and timers see.
 enum Clock {
     Real(Instant),
+    /// Runs until the test stops it at a time.
+    Stoppable(Instant, Rc<Cell<Option<Duration>>>),
     /// Only moves when the test changes it.
     Set(Rc<Cell<Duration>>),
 }
@@ -53,6 +57,7 @@ impl Platform for Headless {
     fn duration_since_start(&self) -> Duration {
         match &self.clock {
             Clock::Real(start) => start.elapsed(),
+            Clock::Stoppable(start, stopped) => stopped.get().unwrap_or_else(|| start.elapsed()),
             Clock::Set(time) => time.get(),
         }
     }
@@ -69,7 +74,7 @@ struct Scene {
     answers: bool,
 }
 
-/// Makes up covers, but as slowly as a real download.
+/// Makes up covers as slowly as a real download.
 struct SlowCovers;
 
 /// A guess at how long Spotify's servers take to send a cover.
@@ -100,6 +105,7 @@ impl Scene {
         let window = AppWindow::new().expect("window");
         let (sender, requests) = mpsc::unbounded_channel();
         let ui = Ui::new(&window, sender, loader);
+        ui.apply_preferences(Preferences::default());
         let mock = Mock::new(scenario);
         Self {
             window,
@@ -145,7 +151,7 @@ impl Scene {
         }
     }
 
-    /// Answers what is waiting, without waiting for more.
+    /// Answers what is waiting.
     fn answer(&mut self) {
         while let Ok(request) = self.requests.try_recv() {
             let event = self
@@ -261,7 +267,7 @@ impl Scene {
     }
 
     fn scroll_panel(&self, delta_y: f32) {
-        let close = self.find(|label| label == "Close Kitchen Sunday");
+        let close = self.find(|label| label == "Hide Now playing");
         self.wheel(LogicalPosition::new(close.x, close.y + 100.0), delta_y);
     }
 
@@ -269,13 +275,12 @@ impl Scene {
         self.ui.apply_preferences(Preferences {
             library_width: Some(library),
             panel_width: Some(panel),
-            show_lyrics: false,
+            show_lyrics: true,
         });
     }
 
-    /// Turns lyrics on and stops at 42 seconds of a song.
+    /// Stops at 42 seconds of a song.
     fn show_lyrics(&mut self, song: u32) {
-        self.window.global::<Lyrics>().invoke_enable(true);
         let state = self.mock.player_state().borrow().clone();
         self.ui.player(PlayerState {
             track: Some(track_row(song).track),
@@ -284,6 +289,28 @@ impl Scene {
             ..state
         });
         self.settle();
+    }
+
+    /// Types into the search field.
+    fn type_search(&self, text: &str) {
+        self.click(self.find(|label| label == "Search Spotify"));
+        for letter in text.chars() {
+            self.key(letter);
+        }
+    }
+
+    fn click(&self, position: LogicalPosition) {
+        let button = PointerEventButton::Left;
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    fn key(&self, key: impl Into<SharedString>) {
+        let text = key.into();
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
     }
 
     fn search(&mut self, text: &str) {
@@ -301,7 +328,7 @@ impl Scene {
 
 type Arrange = fn(&mut Scene);
 
-/// A picture to draw. `arrange` prepares the screen after everything has loaded.
+/// A picture to draw after `arrange`.
 struct Shot {
     name: String,
     scenario: Scenario,
@@ -314,7 +341,7 @@ const FULL: LogicalSize = LogicalSize::new(1440.0, 900.0);
 const SMALL: LogicalSize = LogicalSize::new(860.0, 560.0);
 
 /// Screens that are drawn in both themes and both sizes.
-const EVERYWHERE: [(&str, Arrange); 25] = [
+const EVERYWHERE: [(&str, Arrange); 30] = [
     ("home", |_| {}),
     ("playlist", |scene| scene.open_item(&playlist(0))),
     ("album", |scene| scene.open_item(&album(5))),
@@ -348,7 +375,7 @@ const EVERYWHERE: [(&str, Arrange); 25] = [
     }),
     ("now-playing", |scene| {
         // Turns the wheel over the panel, to show the cards below the song.
-        let close = scene.find(|label| label == "Close Kitchen Sunday");
+        let close = scene.find(|label| label == "Hide Now playing");
         scene
             .window
             .window()
@@ -385,18 +412,118 @@ const EVERYWHERE: [(&str, Arrange); 25] = [
         scene.wheel(LogicalPosition::new(450.0, 400.0), -300.0);
     }),
     ("wide-columns", |scene| scene.set_columns(420.0, 460.0)),
-    ("artist-card", |scene| scene.scroll_panel(-330.0)),
-    ("lyrics-card", |scene| scene.show_lyrics(0)),
+    ("artist-card", |scene| scene.scroll_panel(-600.0)),
+    ("lyrics-card", |scene| {
+        scene.show_lyrics(0);
+        scene.scroll_panel(-2_000.0);
+    }),
     ("lyrics", |scene| {
         scene.show_lyrics(0);
         scene.window.global::<Lyrics>().set_open(true);
     }),
+    ("lyrics-resting", |scene| {
+        scene.show_lyrics(0);
+        scene.window.global::<Lyrics>().set_open(true);
+        scene.settle();
+        thread::sleep(Duration::from_millis(3_200));
+    }),
+    ("suggestions", |scene| {
+        scene.type_search("ki");
+        scene.settle();
+        scene.key(Key::DownArrow);
+    }),
+    ("playing-mark", |scene| {
+        scene.window.global::<crate::Frame>().set_active(true);
+        scene.open_item(&playlist(0));
+    }),
+    ("keyboard-ring", |scene| {
+        scene.open_item(&playlist(0));
+        let song = format!("{} by ", track_row(0).track.name);
+        scene.click(scene.find(move |label| label.starts_with(&song)));
+        scene.key(Key::DownArrow);
+    }),
+    ("liked-count", |scene| {
+        scene.ui.load_liked_after(Duration::ZERO);
+        for _ in 0..12 {
+            scene.settle();
+            thread::sleep(Duration::from_millis(600));
+        }
+        scene.scroll_panel(-600.0);
+    }),
+];
+
+/// A picture drawn some milliseconds after `act`, while something still moves.
+struct Halfway {
+    name: &'static str,
+    after_ms: u64,
+    prepare: Arrange,
+    act: Arrange,
+}
+
+const HALFWAY: [Halfway; 8] = [
+    Halfway {
+        name: "panel-closing",
+        after_ms: 60,
+        prepare: |_| {},
+        act: |scene| scene.window.global::<Nav>().set_side(Side::Closed),
+    },
+    Halfway {
+        name: "panel-opening",
+        after_ms: 60,
+        prepare: |scene| scene.window.global::<Nav>().set_side(Side::Closed),
+        act: |scene| scene.window.global::<Nav>().set_side(Side::NowPlaying),
+    },
+    Halfway {
+        name: "burrow-opening",
+        after_ms: 50,
+        prepare: |scene| {
+            scene.fill_burrow(1..5);
+            scene.window.global::<Burrow>().set_open(false);
+        },
+        act: |scene| scene.window.global::<Burrow>().set_open(true),
+    },
+    Halfway {
+        name: "burrow-closing",
+        after_ms: 50,
+        prepare: |scene| scene.fill_burrow(1..5),
+        act: |scene| scene.window.global::<Burrow>().set_open(false),
+    },
+    Halfway {
+        name: "burrow-growing",
+        after_ms: 50,
+        prepare: |scene| scene.fill_burrow(1..3),
+        act: |scene| scene.fill_burrow(3..4),
+    },
+    Halfway {
+        name: "menu-opening",
+        after_ms: 40,
+        prepare: |_| {},
+        act: |scene| scene.press("Sort and filter"),
+    },
+    Halfway {
+        name: "dialog-opening",
+        after_ms: 40,
+        prepare: |_| {},
+        act: |scene| scene.press("New playlist"),
+    },
+    Halfway {
+        name: "bars-leaving",
+        after_ms: 3_060,
+        prepare: |scene| scene.show_lyrics(0),
+        act: |scene| scene.window.global::<Lyrics>().set_open(true),
+    },
 ];
 
 /// Screens that are drawn once: the name, scenario, theme and size.
 type Screen = (&'static str, Scenario, bool, LogicalSize, Arrange);
 
-const ONCE: [Screen; 31] = [
+const ONCE: [Screen; 32] = [
+    ("lyrics-end", Scenario::Ready, false, SMALL, |scene| {
+        scene.show_lyrics(0);
+        scene.window.global::<Lyrics>().set_open(true);
+        scene.settle();
+        scene.wheel(LogicalPosition::new(400.0, 300.0), -9_000.0);
+    }),
     ("no-pictures", Scenario::NoPictures, true, FULL, |_| {}),
     (
         "no-pictures-light",
@@ -574,7 +701,46 @@ fn shoot(shot: &Shot, screen: &MinimalSoftwareWindow, folder: &Path) {
     scene.window.hide().expect("hides");
 }
 
-/// Draws on several threads at once. Slint keeps one platform per thread.
+#[test]
+#[ignore = "writes screenshots into SPOWIFY_SNAPSHOTS"]
+fn save_movements() {
+    let folder = PathBuf::from(std::env::var_os("SPOWIFY_SNAPSHOTS").expect("a folder"));
+    std::fs::create_dir_all(&folder).expect("creates the folder");
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let start = Instant::now();
+    let stopped = Rc::new(Cell::new(None));
+    slint::platform::set_platform(Box::new(Headless {
+        screen: Rc::clone(&screen),
+        clock: Clock::Stoppable(start, Rc::clone(&stopped)),
+    }))
+    .expect("first platform on this thread");
+    for (theme, dark, size) in [("dark", true, FULL), ("light-small", false, SMALL)] {
+        for shot in &HALFWAY {
+            let mut scene = Scene::new(Scenario::Ready);
+            screen.set_size(size);
+            scene.window.invoke_force_scheme(dark);
+            scene.window.show().expect("shows");
+            scene.start();
+            scene.settle();
+            (shot.prepare)(&mut scene);
+            scene.settle();
+            let began = start.elapsed();
+            stopped.set(Some(began));
+            scene.draw();
+            (shot.act)(&mut scene);
+            for ms in (0..=shot.after_ms).step_by(10) {
+                stopped.set(Some(began + Duration::from_millis(ms)));
+                scene.draw();
+            }
+            let path = folder.join(format!("native-moving-{}-{theme}.png", shot.name));
+            scene.draw().save(path).expect("saves");
+            scene.window.hide().expect("hides");
+            stopped.set(None);
+        }
+    }
+}
+
+/// Draws on several threads, because Slint keeps one platform per thread.
 #[test]
 #[ignore = "writes screenshots into SPOWIFY_SNAPSHOTS"]
 fn save_snapshots() {
@@ -759,7 +925,7 @@ fn time_covers() {
     }
 }
 
-/// Draws like the real window does, which only repaints what changed.
+/// Only repaints what changed, like the real window.
 struct Painter {
     screen: Rc<MinimalSoftwareWindow>,
     pixels: Vec<Rgb8Pixel>,
@@ -877,4 +1043,55 @@ fn time_scrolling() {
     scene.search("e");
     painter.paint();
     report("Search", scene.scroll(&mut painter, page, 60, -10.0));
+}
+
+#[test]
+#[ignore = "measures how smoothly things move"]
+fn time_movements() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    let platform = Headless {
+        screen: Rc::clone(&screen),
+        clock: Clock::Real(Instant::now()),
+    };
+    slint::platform::set_platform(Box::new(platform)).expect("platform");
+    let mut scene = Scene::new(Scenario::Ready);
+    screen.set_size(FULL);
+    let mut painter = Painter::new(&screen, FULL);
+    scene.window.show().expect("shown");
+    scene.start();
+    scene.settle();
+    for page in [Page::Home, Page::Songs] {
+        if page == Page::Songs {
+            scene.open_item(&playlist(0));
+        }
+        for side in [Side::Closed, Side::NowPlaying] {
+            painter.paint();
+            scene.window.global::<Nav>().set_side(side);
+            let mut times = Vec::new();
+            let began = Instant::now();
+            while began.elapsed() < Duration::from_millis(220) {
+                let started = Instant::now();
+                painter.paint();
+                times.push(started.elapsed());
+                thread::sleep(Duration::from_millis(16).saturating_sub(started.elapsed()));
+            }
+            report(&format!("{page:?}, panel to {side:?}"), times);
+            scene.settle();
+        }
+    }
+
+    for active in [false, true] {
+        scene.window.global::<crate::Frame>().set_active(active);
+        scene.settle();
+        let mut busy = Duration::ZERO;
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(5) {
+            let started = Instant::now();
+            painter.paint();
+            busy += started.elapsed();
+            thread::sleep(Duration::from_millis(5));
+        }
+        let share = busy.as_secs_f64() / began.elapsed().as_secs_f64() * 100.0;
+        println!("Playing, window active {active}: {share:.2} % of one core");
+    }
 }

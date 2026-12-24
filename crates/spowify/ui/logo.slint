@@ -1,8 +1,8 @@
-// The rabbit from the app icon. Its ears are up while music plays and folded over otherwise.
+// The rabbit from the app icon, whose ears fold when the music stops.
 import { Theme } from "theme.slint";
 
 export global Ears {
-    // Returns an ear's shape. A bend of 0 is up and 1 is folded.
+    // Returns an ear's shape, where 0 is up and 1 is folded.
     pure callback shape(bend: float, left: bool) -> string;
 }
 

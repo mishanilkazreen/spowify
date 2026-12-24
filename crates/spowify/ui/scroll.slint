@@ -1,4 +1,4 @@
-// Scrolling areas for pages and lists. The bar only shows while the area scrolls.
+// Scrolling areas whose bar only shows while they scroll.
 import { Theme } from "theme.slint";
 
 component Thumb inherits Rectangle {
@@ -75,8 +75,10 @@ component Thumb inherits Rectangle {
 }
 
 export component ScrollView {
-    // True while the page scrolls by itself, which doesn't show the bar.
+    // True while the page scrolls by itself.
     in property <bool> quiet;
+    // Room above the bar, for something that covers the start of the area.
+    in property <length> bar-start;
     // Room below the bar, for something that covers the end of the area.
     in property <length> bar-end;
     out property <length> visible-width <=> area.width;
@@ -85,7 +87,7 @@ export component ScrollView {
     in-out property <length> content-height <=> area.content-height;
     in-out property <length> content-x <=> area.content-x;
     in-out property <length> content-y <=> area.content-y;
-    // Called when the user scrolls, but not when `content-y` is set.
+    // Called when the user scrolls.
     callback user-scrolled();
 
     min-width: 50px;
@@ -98,15 +100,15 @@ export component ScrollView {
     area := Flickable {
         width: 100%;
         height: 100%;
-        // Dragging with the mouse is for songs. Touch screens can still pan.
+        // Leaves mouse dragging to songs.
         mouse-drag-pan-enabled: false;
         flicked => { root.user-scrolled(); }
         @children
     }
     bar := Thumb {
         x: parent.width - self.width;
-        y: 0px;
-        height: parent.height - root.bar-end;
+        y: root.bar-start;
+        height: parent.height - root.bar-start - root.bar-end;
         content: area.content-height;
         view: area.height;
         value <=> area.content-y;
@@ -118,7 +120,7 @@ export component ScrollView {
     }
 }
 
-// The compiler only creates the visible rows of a `for` inside a component with this name.
+// Slint only creates the visible rows in a component with this name.
 export component ListView inherits ScrollView {
     accessible-role: list;
     accessible-orientation: Orientation.vertical;

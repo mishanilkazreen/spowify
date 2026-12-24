@@ -1,4 +1,4 @@
-//! Allows only one running copy. Starting a second one shows the first one's window.
+//! Allows only one running copy.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -13,7 +13,7 @@ pub struct Primary {
     listener: TcpListener,
 }
 
-/// Claims the lock. If another copy is running, asks it to show its window and returns `None`.
+/// Claims the lock, or shows the window of the copy that has it.
 pub fn claim(folder: &Path, name: &str) -> io::Result<Option<Primary>> {
     let port_file = port_file(folder, name);
     let Some(lock) = InstanceLock::acquire(folder, name)? else {
@@ -29,8 +29,7 @@ pub fn claim(folder: &Path, name: &str) -> io::Result<Option<Primary>> {
 }
 
 impl Primary {
-    /// Calls `show` from a background thread each time another copy starts. Connections carry no
-    /// data, so another program could only bring the window forward.
+    /// Calls `show` from a background thread each time another copy starts.
     pub fn on_second_start(&self, show: impl Fn() + Send + 'static) -> io::Result<()> {
         let listener = self.listener.try_clone()?;
         std::thread::Builder::new()
@@ -84,8 +83,7 @@ mod tests {
 
         shown.recv_timeout(Duration::from_secs(5)).expect("shown");
         drop(first);
-        // This can fail because the listener thread is still running. That doesn't affect the
-        // test.
+        // The listener thread may still hold the file.
         let _ = std::fs::remove_dir_all(folder);
     }
 }

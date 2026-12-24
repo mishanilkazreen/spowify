@@ -1,5 +1,4 @@
-//! Remembers which songs, albums and artists are saved, and which songs are in playlists. Spotify
-//! can't list the playlists a song is in, so the app only remembers the ones it has seen.
+//! Remembers what is saved and which playlists hold a song.
 
 use std::collections::{HashMap, HashSet};
 
@@ -7,7 +6,7 @@ use crate::links;
 
 #[derive(Default)]
 pub struct SavedSongs {
-    /// URIs of songs, albums and artists. `None` means the request hasn't been answered yet.
+    /// URIs, with `None` until the request is answered.
     liked: HashMap<String, Option<bool>>,
     /// Pairs of a playlist id and a song URI.
     placed: HashSet<(String, String)>,

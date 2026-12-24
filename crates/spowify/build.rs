@@ -1,5 +1,5 @@
 fn main() {
-    // The UI tests look elements up by this debug info. Release builds don't need it.
+    // UI tests find elements by this debug info.
     let debug = std::env::var("PROFILE").is_ok_and(|profile| profile == "debug");
     let config = slint_build::CompilerConfiguration::new()
         .with_style("fluent".into())
