@@ -2,7 +2,6 @@
 
 ## How it was tested
 
-- [ ] Rust checks pass
-- [ ] Frontend checks pass
-- [ ] Tried in the running app
+- [ ] Formatting, clippy and tests pass
+- [ ] Tried in the running app, or with `--mock`
 - [ ] No keys, tokens or Soloist files included

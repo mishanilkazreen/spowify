@@ -1,24 +1,65 @@
 # Spowify
 
-A lightweight desktop music client built with Rust and Tauri 2. It plays through [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's headless player, and reads your library through the Spotify Web API.
+A lightweight desktop music client for Spotify Premium, written in Rust. The interface is drawn with [Slint](https://slint.dev), and playback goes through [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own headless player.
 
-Spowify is an independent project. It is not made or endorsed by Spotify. You need Spotify Premium, your own Client ID and your own Soloist API key.
+Spowify is an unofficial, independent project. It is not made by, endorsed by or affiliated with Spotify.
 
-## Run it locally
+## What works
 
-1. Install [Rust](https://rustup.rs), Node 24 and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system.
-2. Copy `.env.example` to `.env` and fill it in.
-3. Run:
+- Playing, pausing, skipping, seeking, shuffle, repeat and volume, and seeing what comes up next
+- Your playlists, saved songs and albums, and creating and editing playlists
+- Search, album pages and artist pages
+- A tray for collecting songs before playing them or saving them as a playlist
+- Seeing what is playing on your other devices, and moving it to this one
+- Lyrics, turned off by default (see [below](#lyrics))
+
+Spowify is developed and used on Windows. It is also meant to run on Linux and on Macs with Apple silicon, but nobody has tried it there yet.
+
+## What you need
+
+- Spotify Premium
+- Your own Client ID from the [Spotify developer dashboard](https://developer.spotify.com/dashboard). Add `http://127.0.0.1:8989/login` to that app as a redirect URI.
+- Your own [Soloist](https://developer.spotify.com/documentation/soloist) API key
+
+## First start
+
+Install a release, or [run Spowify from source](#run-from-source). Then open "Account and player" from the profile menu at the top right:
+
+1. Save your Client ID and sign in with your browser.
+2. Download Soloist. Spowify fetches it from Spotify and keeps it up to date.
+3. Paste your Soloist API key. It goes straight to Soloist, and Spowify keeps no copy.
+4. Open Spotify on your phone or computer and pick Spowify from the device list. You only do this once.
+
+The installers aren't signed. Windows may show "Windows protected your PC": choose "More info", then "Run anyway". macOS may refuse to open the app at first, because it only trusts signed downloads.
+
+On Windows, Spowify installs for your user only and needs no admin rights. Uninstalling it keeps your settings, pairing and sign-in. To remove those too, sign out first, then delete the `app.spowify.desktop` folders in `%APPDATA%` and `%LOCALAPPDATA%`.
+
+## Lyrics
+
+Lyrics are off until you turn them on under "Account and player". They come from [LRCLIB](https://lrclib.net), a separate service that receives the title, artist, album and length of each song. Spotify's rules don't allow apps to show lyrics from other services, so turning this on could put your developer access at risk.
+
+## Run from source
+
+Install [Rust](https://rustup.rs). On Debian or Ubuntu, also run `sudo apt install build-essential libfontconfig-dev libxkbcommon-dev`. Then:
 
 ```
-npm install
-npm run app
+cargo run -p spowify-native
 ```
 
-The first launch compiles everything and takes longer. After that, interface changes appear straight away and Rust changes restart the app.
+The first build takes several minutes.
 
-To build an installer, run `npm run tauri build`.
+Development builds can read your keys from a file, which saves typing them in. Copy `.env.example` to `.env` and fill in what you need:
 
-A native interface that uses much less memory is being built alongside. Run it with `cargo run -p spowify-native`.
+```
+SPOTIFY_CLIENT_ID=your-client-id
+SOLOIST_API_KEY=your-soloist-key
+SOLOIST_PATH=
+```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout, checks and pull requests.
+`SOLOIST_PATH` is optional and points to a copy of Soloist that you manage yourself. Git ignores `.env`: never commit it.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for tests, the project layout and releases.
+
+## Credits
+
+Icons by [Lucide](https://lucide.dev) (ISC License). Figtree typeface by Erik Kennedy (SIL Open Font License 1.1).

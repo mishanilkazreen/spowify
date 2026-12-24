@@ -12,7 +12,8 @@ body:
     validations: { required: true }
   - type: input
     attributes:
-      label: App version and operating system
+      label: Spowify version and operating system
+      placeholder: 0.1.0, Windows 11
     validations: { required: true }
   - type: markdown
     attributes:
