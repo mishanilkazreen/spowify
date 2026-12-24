@@ -1,5 +1,4 @@
-//! Handles playback. The rest of the app only uses the [`Player`] trait and the model types, not
-//! Soloist directly.
+//! Handles playback.
 
 mod client;
 #[cfg(test)]
@@ -20,10 +19,7 @@ pub use client::Soloist;
 pub use install::{Build, parse_build};
 pub use process::Config;
 
-/// A player that can be controlled.
-///
-/// A successful command only means the player accepted it. The watch channels show what actually
-/// happened.
+/// Controls a player. Commands return before they take effect.
 pub trait Player: Send + Sync {
     /// Returns the Spotify Connect name, used to find this device in the Web API.
     fn device_name(&self) -> &str;
@@ -43,7 +39,7 @@ pub trait Player: Send + Sync {
     fn set_volume(&self, volume: u8) -> impl Future<Output = Result<()>> + Send;
     fn set_shuffle(&self, enabled: bool) -> impl Future<Output = Result<()>> + Send;
     fn set_repeat(&self, mode: RepeatMode) -> impl Future<Output = Result<()>> + Send;
-    /// Adds a track to the queue. Other URIs aren't supported.
+    /// Adds a track to the queue.
     fn add_to_queue(&self, uri: &str) -> impl Future<Output = Result<()>> + Send;
     /// Asks the player for its current queue.
     fn queue(&self) -> impl Future<Output = Result<Queue>> + Send;

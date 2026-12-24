@@ -30,8 +30,7 @@ impl Build {
         self.built_at.saturating_add(LIFETIME_SECS)
     }
 
-    /// Returns true if the build expires within 14 days or already has. `now` is unix time in
-    /// seconds.
+    /// Checks whether the build expires within 14 days of `now`, a unix time in seconds.
     pub fn expires_soon(self, now: u64) -> bool {
         now.saturating_add(UPDATE_WINDOW_SECS) >= self.expires_at()
     }
@@ -120,8 +119,7 @@ pub(super) async fn ready(executable: &Path, tag: &str) -> Option<Staged> {
     Some(Staged { folder, build })
 }
 
-/// Installs a build and keeps the old one with the suffix `.previous`. Soloist must not be
-/// running.
+/// Installs a build and renames the old one to `.previous`. Soloist must not be running.
 pub(super) async fn commit(executable: &Path, staged: &Staged) -> Result<()> {
     let (folder, _) = split(executable)?;
     swap(&staged.folder, folder).await
@@ -318,7 +316,7 @@ async fn swap(new: &Path, folder: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Adds a suffix to a folder name. The result stays on the same drive, so that renaming works.
+/// Adds a suffix to a folder name.
 fn sibling(folder: &Path, suffix: &str) -> PathBuf {
     let mut path = folder.as_os_str().to_owned();
     path.push(".");

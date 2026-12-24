@@ -1,16 +1,19 @@
-//! Keeps data that rarely changes in memory for a short time. Never writes it to disk, because
-//! Spotify forbids it.
+//! Keeps data in memory for a short time. Spotify forbids writing it to disk.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::error::Result;
+use crate::model::Track;
 
-use super::views::{AlbumDetail, ArtistDetail, Profile};
+use super::discover::Release;
+use super::views::{AlbumDetail, ArtistDetail, Card, Page, Profile};
 use super::{SpotifyClient, lock};
 
 const LIFETIME: Duration = Duration::from_secs(5 * 60);
-const CAPACITY: usize = 32;
+/// For lists that change about once a day.
+pub(super) const LONG_LIFETIME: Duration = Duration::from_secs(6 * 60 * 60);
+const CAPACITY: usize = 64;
 
 #[derive(Default)]
 pub(super) struct Cache {
@@ -19,7 +22,12 @@ pub(super) struct Cache {
     pub(super) profile: Shelf<Profile>,
     pub(super) albums: Shelf<AlbumDetail>,
     pub(super) artists: Shelf<ArtistDetail>,
-    /// The playlist versions the interface has loaded. Edits are applied to these versions.
+    pub(super) top_artists: Shelf<Vec<Card>>,
+    pub(super) top_tracks: Shelf<Vec<Track>>,
+    pub(super) releases: Shelf<Page<Release>>,
+    pub(super) new_albums: Shelf<Page<Card>>,
+    pub(super) artist_playlists: Shelf<Vec<Card>>,
+    /// The playlist versions that edits are applied to.
     pub(super) snapshots: HashMap<String, String>,
 }
 
@@ -32,16 +40,19 @@ impl<T> Default for Shelf<T> {
 }
 
 impl<T: Clone> Shelf<T> {
-    fn get(&self, key: &str) -> Option<T> {
+    fn get(&self, key: &str, lifetime: Duration) -> Option<T> {
         self.0
             .get(key)
-            .filter(|(stored, _)| stored.elapsed() < LIFETIME)
+            .filter(|(stored, _)| stored.elapsed() < lifetime)
             .map(|(_, value)| value.clone())
     }
 
     fn put(&mut self, key: &str, value: T) {
-        if self.0.len() >= CAPACITY {
-            self.0.clear();
+        if self.0.len() >= CAPACITY && !self.0.contains_key(key) {
+            let oldest = self.0.iter().min_by_key(|(_, (stored, _))| *stored);
+            if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
+                self.0.remove(&oldest);
+            }
         }
         self.0.insert(key.to_owned(), (Instant::now(), value));
     }
@@ -56,16 +67,27 @@ impl SpotifyClient {
         };
     }
 
-    /// Returns a cached value, or loads and caches it.
+    /// Returns a value cached in the last few minutes, or loads and caches it.
     pub(super) async fn cached<T: Clone>(
         &self,
         shelf: fn(&mut Cache) -> &mut Shelf<T>,
         key: &str,
         load: impl Future<Output = Result<T>>,
     ) -> Result<T> {
+        self.cached_for(LIFETIME, shelf, key, load).await
+    }
+
+    /// Returns a value cached less than `lifetime` ago, or loads and caches it.
+    pub(super) async fn cached_for<T: Clone>(
+        &self,
+        lifetime: Duration,
+        shelf: fn(&mut Cache) -> &mut Shelf<T>,
+        key: &str,
+        load: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
         let generation = {
             let mut cache = lock(&self.inner.cache);
-            if let Some(value) = shelf(&mut cache).get(key) {
+            if let Some(value) = shelf(&mut cache).get(key, lifetime) {
                 return Ok(value);
             }
             cache.generation

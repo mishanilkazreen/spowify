@@ -11,21 +11,11 @@ const ACCOUNT: &str = "spotify-web-api";
 
 /// Stores one secret. Calls can block.
 pub trait SecretStore: Send + Sync + 'static {
-    /// # Errors
-    ///
-    /// Fails if the store can't be read.
     fn load(&self) -> Result<Option<String>>;
 
-    /// # Errors
-    ///
-    /// Fails if the store can't be written.
     fn save(&self, secret: &str) -> Result<()>;
 
     /// Deletes the secret. Succeeds if there is none.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the store can't be written.
     fn delete(&self) -> Result<()>;
 }
 
@@ -39,7 +29,7 @@ impl KeyringStore {
     }
 }
 
-// Windows limits a secret to 2560 bytes. Raw bytes need half the space of a UTF-16 password.
+// Windows limits a secret to 2560 bytes, and raw bytes need half the space of UTF-16.
 impl SecretStore for KeyringStore {
     fn load(&self) -> Result<Option<String>> {
         match Self::entry()?.get_secret() {

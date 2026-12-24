@@ -72,8 +72,7 @@ impl Command {
         })
     }
 
-    /// Returns the commands for a repeat mode. Soloist has two switches, and this order avoids a
-    /// wrong mode in between.
+    /// Returns the commands for a repeat mode, in an order that avoids a wrong mode in between.
     pub(super) fn repeat(mode: RepeatMode) -> Vec<Self> {
         let context = |enabled| Self::SetRepeatContext { enabled };
         let track = |enabled| Self::SetRepeatTrack { enabled };
@@ -93,6 +92,7 @@ pub(super) enum Event {
         logged_in: bool,
         #[serde(default)]
         is_active: bool,
+        device_name: Option<String>,
     },
     PlaybackState(Box<Snapshot>),
     PositionSync {

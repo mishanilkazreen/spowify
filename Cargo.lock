@@ -4931,10 +4931,13 @@ name = "spowify-core"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "chrono",
  "dirs",
  "dotenvy",
  "flate2",
  "futures-util",
+ "gethostname",
+ "image",
  "keyring",
  "rand",
  "reqwest",

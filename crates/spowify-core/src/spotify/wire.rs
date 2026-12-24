@@ -1,4 +1,4 @@
-//! The Web API's responses. Most fields are optional, because Spotify can leave them out.
+//! The Web API's responses. Spotify can leave most fields out.
 
 use serde::Deserialize;
 
@@ -80,7 +80,7 @@ pub(super) struct Playlist {
     pub snapshot_id: Option<String>,
     pub images: Option<Vec<Image>>,
     pub owner: Option<Owner>,
-    /// Lists only include the number of items. Missing if the tracks can't be read.
+    /// Missing if the tracks can't be read.
     pub items: Option<Paging<PlaylistEntry>>,
 }
 
@@ -165,6 +165,20 @@ pub(super) struct Device {
     pub kind: Option<String>,
     pub is_active: Option<bool>,
     pub is_restricted: Option<bool>,
+    pub is_private_session: Option<bool>,
+    pub volume_percent: Option<u8>,
+    pub supports_volume: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Playback {
+    pub device: Option<Device>,
+    pub is_playing: Option<bool>,
+    pub progress_ms: Option<u64>,
+    pub item: Option<Track>,
+    pub context: Option<PlayContext>,
+    pub shuffle_state: Option<bool>,
+    pub repeat_state: Option<String>,
 }
 
 #[derive(Deserialize)]

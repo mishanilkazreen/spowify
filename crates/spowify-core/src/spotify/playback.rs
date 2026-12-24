@@ -1,50 +1,78 @@
-//! Controls Spotify Connect devices, for things the local player can't do.
+//! Controls Spotify Connect devices.
 
-use reqwest::Method;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::error::Result;
 
-use super::views::{self, Device, PlayRequest};
-use super::{SpotifyClient, ids, invalid, wire};
+use super::views::{self, ConnectDevice, Device, PlayRequest, Playback};
+use super::{SpotifyClient, http, ids, invalid, wire};
 
 /// The most tracks to send in one play request.
 const MAX_PLAY_URIS: usize = 100;
 
 impl SpotifyClient {
-    /// Loads the devices. `this_device_name` is used to mark the one that is this app.
-    ///
-    /// # Errors
-    ///
-    /// Fails if signed out or the request fails.
+    /// Loads the devices and marks those called `this_device_name`.
     pub async fn devices(&self, this_device_name: Option<&str>) -> Result<Vec<Device>> {
-        let response: wire::Devices = self.get("/me/player/devices", &[]).await?;
-        Ok(views::present(response.devices, |device| {
-            let name = device.name?;
-            Some(Device {
-                is_this_app: this_device_name == Some(name.as_str()),
+        let devices = self.connect_devices().await?;
+        Ok(devices
+            .into_iter()
+            .map(|device| Device {
+                is_this_app: this_device_name == Some(device.name.as_str()),
                 id: device.id,
-                name,
-                kind: device.kind.unwrap_or_default(),
-                active: device.is_active.unwrap_or(false),
-                restricted: device.is_restricted.unwrap_or(false),
+                name: device.name,
+                kind: device.kind,
+                active: device.active,
+                restricted: device.restricted,
             })
-        }))
+            .collect())
     }
 
-    /// # Errors
-    ///
-    /// Fails if signed out or the request fails.
+    /// Loads the devices with all their details.
+    pub async fn connect_devices(&self) -> Result<Vec<ConnectDevice>> {
+        let response: wire::Devices = self.get("/me/player/devices", &[]).await?;
+        Ok(views::present(response.devices, views::connect_device))
+    }
+
+    /// Loads what plays on any device. Returns `None` if nothing does.
+    pub async fn playback(&self) -> Result<Option<Playback>> {
+        let query = [("additional_types", "track,episode")];
+        let response = self.send(Method::GET, "/me/player", &query, None).await?;
+        if response.status() == StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis());
+        let now = u64::try_from(now).unwrap_or(u64::MAX);
+        Ok(views::playback(http::read_json(response).await?, now))
+    }
+
+    /// Sets a device's volume from 0 to 100. Fails for devices without `supports_volume`.
+    pub async fn set_device_volume(&self, device_id: &str, volume: u8) -> Result<()> {
+        if volume > 100 {
+            return Err(invalid("The volume goes from 0 to 100."));
+        }
+        let query = [
+            ("volume_percent", &*volume.to_string()),
+            ("device_id", device(device_id)?),
+        ];
+        self.send(Method::PUT, "/me/player/volume", &query, None)
+            .await?;
+        Ok(())
+    }
+
+    /// Finds the device with this name. Returns `None` if several devices have it.
     pub async fn find_device_by_name(&self, name: &str) -> Result<Option<Device>> {
         let devices = self.devices(Some(name)).await?;
-        Ok(devices.into_iter().find(|device| device.is_this_app))
+        let mut matching = devices.into_iter().filter(|device| device.is_this_app);
+        let first = matching.next();
+        Ok(first.filter(|_| matching.next().is_none()))
     }
 
-    /// Moves playback to a device. Success means Spotify accepted the command.
-    ///
-    /// # Errors
-    ///
-    /// Fails for an empty device id, or if the request fails.
+    /// Moves playback to a device.
     pub async fn transfer(&self, device_id: &str) -> Result<()> {
         let body = json!({"device_ids": [device(device_id)?]});
         self.send(Method::PUT, "/me/player", &[], Some(&body))
@@ -52,11 +80,7 @@ impl SpotifyClient {
         Ok(())
     }
 
-    /// Starts playback on a device. Success means Spotify accepted the command.
-    ///
-    /// # Errors
-    ///
-    /// Fails for an empty device id or unplayable request, or if the request fails.
+    /// Starts playback on a device.
     pub async fn play_on(&self, device_id: &str, request: &PlayRequest) -> Result<()> {
         let body = play_body(request)?;
         self.send(
@@ -108,6 +132,8 @@ fn play_body(request: &PlayRequest) -> Result<Value> {
 mod tests {
     use serde_json::json;
 
+    use crate::model::{PlaybackStatus, RepeatMode};
+
     use super::super::testing::{Reply, Server, signed_in};
     use super::*;
 
@@ -146,5 +172,75 @@ mod tests {
 
         assert_eq!(found.id.as_deref(), Some("2"));
         assert!(found.is_this_app);
+    }
+
+    #[tokio::test]
+    async fn two_devices_with_the_same_name_are_not_mixed_up() {
+        let server = Server::api(|_| {
+            Reply::json(r#"{"devices":[{"id":"1","name":"Same"},{"id":"2","name":"Same"}]}"#)
+        })
+        .await;
+
+        let found = signed_in(&server).find_device_by_name("Same").await;
+
+        assert_eq!(found.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn devices_say_what_can_be_controlled() {
+        let server = Server::api(|_| {
+            let speaker = json!({
+                "id": null, "name": "Speaker", "type": "Speaker", "is_active": true,
+                "is_restricted": true, "is_private_session": true,
+                "volume_percent": null, "supports_volume": false
+            });
+            let phone = json!({
+                "id": "p", "name": "Phone", "volume_percent": 40, "supports_volume": true
+            });
+            Reply::json(&json!({"devices": [speaker, phone]}).to_string())
+        })
+        .await;
+        let client = signed_in(&server);
+
+        let devices = client.connect_devices().await.unwrap();
+        client.set_device_volume("p", 55).await.unwrap();
+        client.set_device_volume("p", 101).await.unwrap_err();
+
+        assert_eq!(devices[0].id, None);
+        assert!(devices[0].restricted && devices[0].private_session);
+        assert_eq!((devices[0].volume, devices[1].volume), (None, Some(40)));
+        assert!(devices[1].supports_volume);
+        let requests = server.api_requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].query("volume_percent"), "55");
+        assert_eq!(requests[1].query("device_id"), "p");
+    }
+
+    #[tokio::test]
+    async fn reads_what_plays_on_another_device() {
+        let server = Server::api(|_| {
+            let playing = json!({
+                "device": {"id": "p", "name": "Phone", "volume_percent": 40},
+                "is_playing": true,
+                "progress_ms": 1500,
+                "item": {"uri": "spotify:track:t", "name": "Song"},
+                "context": {"uri": "spotify:album:a"},
+                "repeat_state": "context",
+                "shuffle_state": true
+            });
+            Reply::json(&playing.to_string())
+        })
+        .await;
+
+        let playback = signed_in(&server).playback().await.unwrap().unwrap();
+
+        assert_eq!(playback.device.name, "Phone");
+        assert_eq!(playback.state.status, PlaybackStatus::Playing);
+        assert_eq!(playback.state.track.unwrap().name, "Song");
+        assert_eq!(playback.state.position_ms, 1500);
+        assert_eq!(playback.state.repeat, RepeatMode::Context);
+
+        let silent = Server::api(|_| Reply::new(204, "")).await;
+        assert_eq!(signed_in(&silent).playback().await.unwrap(), None);
     }
 }

@@ -22,7 +22,7 @@ pub struct Track {
     pub artists: Vec<NamedRef>,
     pub album: Option<NamedRef>,
     pub image_url: Option<String>,
-    /// Every size of the cover, if known. Only the native interface uses this.
+    /// Every size of the cover, if known.
     #[serde(skip)]
     pub image_sizes: Vec<ImageSize>,
 }

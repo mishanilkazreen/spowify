@@ -12,7 +12,7 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// Returns the app's folders. Returns `None` if there is no home folder.
+    /// Returns the app's folders, or `None` if there is no home folder.
     #[must_use]
     pub fn standard() -> Option<Self> {
         Some(Self {

@@ -33,22 +33,20 @@ const KEY_MARKER: &str = "spowify-key-saved";
 /// How to run Soloist.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// The Soloist program. Updates replace its whole folder.
+    /// The Soloist program.
     pub executable: PathBuf,
-    /// Holds the key and session. It must be outside the program's folder, because updates replace
-    /// that.
+    /// Holds the key and session. Updates replace the program's folder, so keep this outside it.
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub device_name: String,
-    /// The cache limit. `None` means no limit, and Soloist's minimum is 100.
+    /// The cache limit, at least 100. `None` means no limit.
     pub cache_size_mb: Option<u32>,
 }
 
 pub(super) enum Control {
     Restart,
     SaveKey(String, oneshot::Sender<Result<()>>),
-    /// Installs a downloaded build. Replies `false` if it should wait for silence and something is
-    /// playing.
+    /// Installs a downloaded build. Replies `false` if it has to wait for silence.
     Swap {
         staged: Staged,
         only_if_quiet: bool,
@@ -58,10 +56,7 @@ pub(super) enum Control {
 }
 
 impl Soloist {
-    /// Starts Soloist and keeps it running. [`super::Player::status`] shows what the user needs to
-    /// do next.
-    ///
-    /// Call [`Soloist::shutdown`] before the app exits.
+    /// Starts Soloist and keeps it running. Call [`Soloist::shutdown`] before the app exits.
     pub async fn start(config: Config) -> Self {
         let shared = Arc::new(Shared::new(config.device_name.clone()));
         let (control, messages) = mpsc::channel(8);
@@ -109,9 +104,8 @@ impl Soloist {
         }
     }
 
-    /// Stops Soloist, and kills it if that takes longer than `limit`.
-    ///
-    /// This blocks the thread, so only call it when the app exits and never from async code.
+    /// Stops Soloist, and kills it if that takes longer than `limit`. Blocks the thread, so never
+    /// call it from async code.
     pub fn shutdown_blocking(&self, limit: Duration) {
         let (done, stopped) = std::sync::mpsc::channel();
         let player = self.clone();
@@ -155,7 +149,7 @@ impl Supervisor {
         loop {
             let message = self.next_message(&mut messages).await;
             self.stop().await;
-            // Sending a reply fails if the caller stopped waiting. That is fine.
+            // Sending a reply fails if the caller stopped waiting.
             match message {
                 Some(Control::Restart) => {}
                 Some(Control::SaveKey(key, reply)) => {
@@ -202,7 +196,7 @@ impl Supervisor {
         }
     }
 
-    /// Runs Soloist and restarts it. Returns only when the user has to do something first.
+    /// Runs and restarts Soloist until the user has to do something.
     async fn keep_running(&mut self) {
         if !exists(&self.config.executable).await {
             return self.shared.set_status(SoloistStatus::NotInstalled);
@@ -231,8 +225,7 @@ impl Supervisor {
             failures += 1;
             tracing::warn!(?code, failures, "Soloist stopped unexpectedly");
 
-            // After a crash, an old Soloist can still be using the data folder. Only one can use
-            // it at a time.
+            // After a crash, an old Soloist can still be using the data folder.
             if code == Some(EXIT_FAILURE) && failures == 1 && self.stop_orphan().await {
                 continue;
             }
@@ -349,8 +342,7 @@ impl Supervisor {
     }
 }
 
-/// Connects to Soloist and reconnects if the connection drops. Returns when Soloist can't be
-/// reached.
+/// Stays connected to Soloist until it can't be reached.
 async fn serve(data_dir: &Path, shared: &Shared) {
     let Ok(address) = timeout(PORT_TIMEOUT, wait_for_address(data_dir)).await else {
         tracing::warn!("Soloist never opened its WebSocket");
@@ -393,8 +385,7 @@ async fn read_address(data_dir: &Path) -> Option<SocketAddr> {
     (host.trim() == "127.0.0.1" && port != 0).then(|| (Ipv4Addr::LOCALHOST, port).into())
 }
 
-/// Creates a command without a console window. Its output is discarded because it could contain
-/// secrets.
+/// Creates a command without a console window. Discards its output, which could contain secrets.
 fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     command

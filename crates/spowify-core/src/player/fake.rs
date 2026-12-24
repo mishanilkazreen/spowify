@@ -14,7 +14,7 @@ use tokio_tungstenite::{WebSocketStream, accept_async};
 use super::client::{Shared, Soloist};
 use super::process::{Config, Control};
 
-/// Creates a handle without a supervisor. Its requests go to the receiver.
+/// Creates a handle that sends its requests to the receiver.
 pub(super) fn detached(shared: Arc<Shared>) -> (Soloist, mpsc::Receiver<Control>) {
     let (control, messages) = mpsc::channel(8);
     let config = Config {

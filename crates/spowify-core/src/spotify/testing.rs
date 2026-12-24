@@ -97,7 +97,7 @@ impl Server {
     }
 
     /// Starts a server that also answers token requests.
-    pub(super) async fn api(handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
+    pub(crate) async fn api(handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
         Self::start(move |request| {
             if request.path == "/api/token" {
                 Reply::json(r#"{"access_token":"access","expires_in":3600}"#)
@@ -206,6 +206,15 @@ fn sign_in_from(authorized_at: u64) -> Arc<MemoryStore> {
     Arc::new(store)
 }
 
+pub(super) fn sign_in_with_scopes(scopes: &str) -> Arc<MemoryStore> {
+    let store = stored_sign_in();
+    let saved = store.load().unwrap().unwrap();
+    let mut saved: Value = serde_json::from_str(&saved).unwrap();
+    saved["scopes"] = scopes.into();
+    store.save(&saved.to_string()).unwrap();
+    store
+}
+
 pub(super) fn stored_sign_in() -> Arc<MemoryStore> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     sign_in_from(now.as_secs() - 1000)
@@ -215,7 +224,7 @@ pub(super) fn expired_sign_in() -> Arc<MemoryStore> {
     sign_in_from(0)
 }
 
-pub(super) fn signed_in(server: &Server) -> SpotifyClient {
+pub(crate) fn signed_in(server: &Server) -> SpotifyClient {
     server.client(Some(stored_sign_in()))
 }
 

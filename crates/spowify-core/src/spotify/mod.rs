@@ -4,6 +4,8 @@ mod auth;
 mod cache;
 mod callback;
 mod catalog;
+mod cover;
+mod discover;
 mod http;
 mod ids;
 mod library;
@@ -25,10 +27,16 @@ use tokio::sync::watch;
 use crate::error::{AppError, ErrorKind, Result};
 
 pub use auth::SignIn;
+pub use cover::PlaylistCover;
+pub use discover::{ArtistFacts, Release, TimeRange};
+pub(crate) use ids::is_id;
+pub use library::{SavedSong, SavedSongs, SavedSongsPage};
+pub use playlists::{PlaylistEdit, PlaylistMove, PlaylistSettings};
 pub use secrets::{KeyringStore, MemoryStore, SecretStore};
 pub use views::{
-    AlbumDetail, AlbumKind, ArtistDetail, Card, CardKind, Device, HeardTrack, HomeFeed, Page,
-    PlayRequest, PlaylistAbout, PlaylistDetail, Profile, SearchResults, TrackRow,
+    AlbumDetail, AlbumKind, ArtistDetail, Card, CardKind, ConnectDevice, Device, HeardTrack,
+    HomeFeed, Page, PlayRequest, Playback, PlaylistAbout, PlaylistDetail, Profile, SearchResults,
+    TrackRow,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -37,6 +45,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 #[derive(Clone)]
 pub struct SpotifyClient {
     inner: Arc<Inner>,
+    background: bool,
 }
 
 struct Inner {
@@ -48,9 +57,15 @@ struct Inner {
     session: tokio::sync::Mutex<auth::Session>,
     sign_in_attempt: watch::Sender<u64>,
     sign_in_port: tokio::sync::Mutex<()>,
-    /// The sign-in state from the credential store, kept here to avoid reading it each time.
+    /// The sign-in state from the credential store.
     signed_in: watch::Sender<SignIn>,
-    blocked_until: Mutex<Option<Instant>>,
+    limits: Mutex<http::Limits>,
+    /// The number of requests running for the user.
+    user_requests: watch::Sender<usize>,
+    /// Locked during a background request. Holds the time when it started.
+    background_turn: tokio::sync::Mutex<Option<Instant>>,
+    /// Locked during a playlist edit, because each edit needs the version the last one made.
+    playlist_edit: tokio::sync::Mutex<()>,
     cache: Mutex<cache::Cache>,
 }
 
@@ -62,19 +77,11 @@ struct Endpoints {
 
 impl SpotifyClient {
     /// Creates a client that saves the sign-in in the system credential store.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the HTTP client can't be set up.
     pub fn new() -> Result<Self> {
         Self::with_store(Arc::new(KeyringStore))
     }
 
     /// Creates a client that saves the sign-in in `secrets`.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the HTTP client can't be set up.
     pub fn with_store(secrets: Arc<dyn SecretStore>) -> Result<Self> {
         let endpoints = Endpoints {
             accounts: "https://accounts.spotify.com".into(),
@@ -95,6 +102,7 @@ impl SpotifyClient {
             .build()
             .map_err(|_| internal("Couldn't set up the connection to Spotify."))?;
         Ok(Self {
+            background: false,
             inner: Arc::new(Inner {
                 http,
                 endpoints,
@@ -104,31 +112,38 @@ impl SpotifyClient {
                 sign_in_attempt: watch::Sender::new(0),
                 sign_in_port: tokio::sync::Mutex::default(),
                 signed_in: watch::Sender::new(SignIn::Unknown),
-                blocked_until: Mutex::default(),
+                limits: Mutex::default(),
+                user_requests: watch::Sender::new(0),
+                background_turn: tokio::sync::Mutex::default(),
+                playlist_edit: tokio::sync::Mutex::default(),
                 cache: Mutex::default(),
             }),
         })
     }
 
-    /// Sets the Client ID from Spotify's developer dashboard. Doesn't save it.
-    ///
-    /// # Errors
-    ///
-    /// Returns `InvalidInput` unless the ID is 32 hex characters.
+    /// Returns a client whose requests run one at a time, after the user's requests, and stop at
+    /// any limit.
+    #[must_use]
+    pub fn in_background(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            background: true,
+        }
+    }
+
+    /// Sets the Client ID from Spotify's developer dashboard, without saving it.
     pub fn set_client_id(&self, client_id: &str) -> Result<()> {
         let client_id = client_id.trim();
         Self::check_client_id(client_id)?;
         let previous = lock(&self.inner.client_id).replace(client_id.to_owned());
         // Each Client ID has its own rate limit, so reset it when the ID changes.
         if previous.as_deref() != Some(client_id) {
-            *lock(&self.inner.blocked_until) = None;
+            *lock(&self.inner.limits) = http::Limits::default();
         }
         Ok(())
     }
 
-    /// # Errors
-    ///
-    /// Returns `InvalidInput` unless the ID is 32 hex characters.
+    /// Checks that the ID is 32 hex characters.
     pub fn check_client_id(client_id: &str) -> Result<()> {
         let client_id = client_id.trim();
         if client_id.len() != 32 || !client_id.bytes().all(|b| b.is_ascii_hexdigit()) {

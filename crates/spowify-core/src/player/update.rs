@@ -15,7 +15,7 @@ use crate::model::PlayerState;
 const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 /// A file that records when Spotify was last asked for a newer build.
 const CHECK_FILE: &str = "spowify-update-check";
-/// How long playback must be stopped before updating. Longer than the gap between two songs.
+/// How long playback must be stopped before updating.
 const QUIET_TIME: Duration = Duration::from_secs(30);
 const REQUESTED: &str = "staging";
 const BACKGROUND: &str = "update";
@@ -43,10 +43,8 @@ impl Soloist {
         Ok(())
     }
 
-    /// Updates Soloist if it expires within 14 days and Spotify has a newer build.
-    ///
-    /// Checks at most once a day. Soloist keeps running during the download, and the update waits
-    /// until nothing is playing.
+    /// Updates Soloist if it expires within 14 days. Checks at most once a day and waits until
+    /// nothing is playing.
     pub async fn update_if_due(&self) -> Result<()> {
         let executable = &self.config.executable;
         let Some(current) = read_build(executable).await else {

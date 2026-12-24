@@ -40,14 +40,16 @@ pub struct Soloist {
 /// State shared by the handle, the supervisor and the session.
 pub(super) struct Shared {
     pub(super) device_name: String,
+    /// The name Soloist says it uses, which can differ after a rename.
+    reported_name: Mutex<Option<String>>,
     pub(super) state: watch::Sender<PlayerState>,
     pub(super) queue: watch::Sender<Queue>,
     pub(super) status: watch::Sender<SoloistStatus>,
-    /// Soloist's status and the download progress, which is shown instead while installing.
+    /// Soloist's status, and the download progress while installing.
     status_parts: Mutex<(SoloistStatus, Option<InstallProgress>)>,
     /// Locked during an install, so that only one runs at a time.
     pub(super) installing: tokio::sync::Mutex<()>,
-    /// The id of the Soloist process, or 0. Used when the supervisor doesn't respond.
+    /// The id of the Soloist process, or 0.
     pub(super) child_id: AtomicU32,
     /// Set while connected to Soloist.
     link: watch::Sender<Option<mpsc::Sender<Request>>>,
@@ -58,7 +60,7 @@ pub(super) struct Shared {
 /// Bytes received, and the total size if known.
 type InstallProgress = (u64, Option<u64>);
 
-/// Commands to run in order. Stops at the first one that fails.
+/// Commands to run in order until one fails.
 pub(super) struct Request {
     commands: Vec<Command>,
     reply: oneshot::Sender<Result<()>>,
@@ -83,6 +85,7 @@ impl Shared {
     ) -> Self {
         Self {
             device_name,
+            reported_name: Mutex::default(),
             state: watch::Sender::default(),
             queue: watch::Sender::default(),
             status: watch::Sender::new(SoloistStatus::Starting),
@@ -99,7 +102,7 @@ impl Shared {
         self.update_status(|current, _| *current = status);
     }
 
-    /// Shows the download progress as the status. Pass `None` to show the real status again.
+    /// Shows the download progress as the status, or the real status for `None`.
     pub(super) fn set_install_progress(&self, progress: Option<InstallProgress>) {
         self.update_status(|_, current| *current = progress);
     }
@@ -275,7 +278,15 @@ impl Session<'_> {
             Event::AuthState {
                 logged_in,
                 is_active,
-            } => return self.receive_auth(logged_in, is_active).await,
+                device_name,
+            } => {
+                *self
+                    .shared
+                    .reported_name
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = device_name;
+                return self.receive_auth(logged_in, is_active).await;
+            }
             Event::PlaybackState(snapshot) => state.send_modify(|state| snapshot.apply(state)),
             Event::PositionSync { position } => state.send_modify(|state| position.apply(state)),
             Event::TrackChanged { item } => {
@@ -355,6 +366,19 @@ fn invalid(message: &str) -> AppError {
 }
 
 impl Soloist {
+    /// Returns the name that other devices see.
+    pub fn visible_name(&self) -> String {
+        let reported = self
+            .shared
+            .reported_name
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        reported
+            .clone()
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| self.shared.device_name.clone())
+    }
+
     async fn request(&self, commands: Vec<Command>) -> Result<()> {
         let not_connected = || unavailable("The player is not running");
         let link = self.shared.link.borrow().clone();
@@ -606,6 +630,19 @@ mod tests {
             *player.status().borrow(),
             SoloistStatus::Ready { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn the_name_soloist_reports_is_the_visible_one() {
+        let (player, mut socket, _session) = connected(LONG).await;
+        assert_eq!(player.visible_name(), player.device_name());
+
+        socket
+            .send(json!({"type": "auth_state", "logged_in": true, "device_name": "Old name"}))
+            .await;
+        socket.command().await;
+
+        assert_eq!(player.visible_name(), "Old name");
     }
 
     #[tokio::test]

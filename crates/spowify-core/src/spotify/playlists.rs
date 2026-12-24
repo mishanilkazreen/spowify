@@ -3,22 +3,48 @@
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use crate::error::Result;
+use crate::error::{AppError, ErrorKind, Result};
 
 use super::views::{self, Card, Page, PlaylistDetail, TrackRow};
-use super::{SpotifyClient, http, ids, internal, invalid, lock, wire};
+use super::{PlaylistCover, SpotifyClient, http, ids, internal, invalid, lock, wire};
 
 const TRACKS_LIMIT: &str = "100";
 const EDIT_BATCH: usize = 100;
+const OWNER_ONLY: &str = "Only the playlist's owner can change this.";
 const ITEM_KINDS: &[&str] = &["track", "episode"];
 const ITEM_TYPES: &str = "track,episode";
 
+/// Changes to a playlist's details. `None` leaves a detail as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlaylistEdit {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub public: Option<bool>,
+    /// Turning this on also makes the playlist private, as Spotify requires.
+    pub collaborative: Option<bool>,
+}
+
+/// A playlist's details, as Spotify has them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistSettings {
+    pub name: String,
+    /// Spotify escapes this like HTML.
+    pub description: String,
+    pub public: bool,
+    pub collaborative: bool,
+}
+
+/// Moves neighbouring songs. Positions are [`TrackRow`] positions before the move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaylistMove {
+    pub first: u32,
+    pub count: u32,
+    /// The songs go in front of this position. The playlist's length moves them to the end.
+    pub insert_before: u32,
+}
+
 impl SpotifyClient {
     /// Loads a playlist and its first page of tracks.
-    ///
-    /// # Errors
-    ///
-    /// Fails for a bad or unknown id, or if a request fails.
     pub async fn playlist(&self, id: &str) -> Result<PlaylistDetail> {
         let path = format!("/playlists/{}", ids::id(id)?);
         let query = [("additional_types", ITEM_TYPES)];
@@ -47,9 +73,6 @@ impl SpotifyClient {
         })
     }
 
-    /// # Errors
-    ///
-    /// Fails for a bad id, if Spotify hides the tracks, or if the request fails.
     pub async fn playlist_tracks(&self, id: &str, offset: u32) -> Result<Page<TrackRow>> {
         let paging: wire::Paging<wire::PlaylistEntry> = self
             .get(
@@ -64,11 +87,7 @@ impl SpotifyClient {
         Ok(views::positioned_page(paging, offset, views::playlist_row))
     }
 
-    /// Checks whether a playlist contains a song. Loads 100 songs at a time until it is found.
-    ///
-    /// # Errors
-    ///
-    /// Fails for a bad id or URI, if Spotify hides the tracks, or if a request fails.
+    /// Checks whether a playlist contains a song.
     pub async fn playlist_contains(&self, id: &str, uri: &str) -> Result<bool> {
         ids::uri(uri, ITEM_KINDS)?;
         let mut offset = 0;
@@ -85,10 +104,6 @@ impl SpotifyClient {
     }
 
     /// Creates a private playlist.
-    ///
-    /// # Errors
-    ///
-    /// Fails for an empty name, or if the request fails.
     pub async fn create_playlist(&self, name: &str, description: &str) -> Result<Card> {
         let body = json!({
             "name": playlist_name(name)?,
@@ -108,24 +123,67 @@ impl SpotifyClient {
         })
     }
 
-    /// # Errors
-    ///
-    /// Fails for a bad id or empty name, if the user doesn't own the playlist, or
-    /// if the request fails.
     pub async fn update_playlist(&self, id: &str, name: &str, description: &str) -> Result<()> {
         let path = format!("/playlists/{}", ids::id(id)?);
         let body = json!({"name": playlist_name(name)?, "description": description});
-        self.send(Method::PUT, &path, &[], Some(&body)).await?;
+        self.send(Method::PUT, &path, &[], Some(&body))
+            .await
+            .map_err(|error| explain_forbidden(error, OWNER_ONLY))?;
         Ok(())
     }
 
-    /// # Errors
-    ///
-    /// Fails for a bad id or URI, or if a request fails. Earlier batches of 100
-    /// stay added.
+    pub async fn playlist_settings(&self, id: &str) -> Result<PlaylistSettings> {
+        let path = format!("/playlists/{}", ids::id(id)?);
+        let query = [("fields", "name,description,public,collaborative")];
+        let playlist: wire::Playlist = self.get(&path, &query).await?;
+        Ok(PlaylistSettings {
+            name: playlist.name.unwrap_or_default(),
+            description: playlist.description.unwrap_or_default(),
+            public: playlist.public.unwrap_or(false),
+            collaborative: playlist.collaborative.unwrap_or(false),
+        })
+    }
+
+    /// Changes a playlist's details and returns what Spotify saved, or `None` if that can't be
+    /// read. Spotify sometimes ignores a change to `public`.
+    pub async fn edit_playlist(
+        &self,
+        id: &str,
+        edit: &PlaylistEdit,
+    ) -> Result<Option<PlaylistSettings>> {
+        let path = format!("/playlists/{}", ids::id(id)?);
+        self.send(Method::PUT, &path, &[], Some(&edit_body(edit)?))
+            .await
+            .map_err(|error| explain_forbidden(error, OWNER_ONLY))?;
+        Ok(self.playlist_settings(id).await.ok())
+    }
+
+    /// Replaces a playlist's cover. Fails if [`Self::can_upload_covers`] is false.
+    pub async fn upload_playlist_cover(&self, id: &str, cover: &PlaylistCover) -> Result<()> {
+        let path = format!("/playlists/{}/images", ids::id(id)?);
+        if !self.can_upload_covers().await? {
+            return Err(AppError::new(
+                ErrorKind::Forbidden,
+                "Sign in again to let Spowify change playlist covers.",
+            ));
+        }
+        self.send_body(Method::PUT, &path, &[], http::Body::Jpeg(&cover.base64()))
+            .await
+            .map_err(|error| explain_forbidden(error, OWNER_ONLY))?;
+        Ok(())
+    }
+
+    /// Removes a playlist from the user's library. Spotify has no way to delete one.
+    pub async fn remove_playlist(&self, id: &str) -> Result<()> {
+        let uri = format!("spotify:playlist:{}", ids::id(id)?);
+        self.set_saved(&[uri], false).await
+    }
+
+    /// Adds songs to the end of a playlist. If a batch of 100 fails, earlier ones stay added.
     pub async fn add_to_playlist(&self, id: &str, uris: &[String]) -> Result<()> {
         ids::uris(uris, ITEM_KINDS)?;
         let path = items_path(id)?;
+        let _edit = self.inner.playlist_edit.lock().await;
         for batch in uris.chunks(EDIT_BATCH) {
             let body = json!({"uris": batch});
             self.edit_items(id, Method::POST, &path, body).await?;
@@ -133,15 +191,11 @@ impl SpotifyClient {
         Ok(())
     }
 
-    /// Removes every copy of each URI.
-    ///
-    /// # Errors
-    ///
-    /// Fails for a bad id or URI, or if a request fails. Earlier batches of 100
-    /// stay removed.
+    /// Removes every copy of each URI. If a batch of 100 fails, earlier ones stay removed.
     pub async fn remove_from_playlist(&self, id: &str, uris: &[String]) -> Result<()> {
         ids::uris(uris, ITEM_KINDS)?;
         let path = items_path(id)?;
+        let _edit = self.inner.playlist_edit.lock().await;
         for batch in uris.chunks(EDIT_BATCH) {
             let items: Vec<Value> = batch.iter().map(|uri| json!({"uri": uri})).collect();
             let body = self.with_snapshot(id, json!({"items": items}));
@@ -150,28 +204,45 @@ impl SpotifyClient {
         Ok(())
     }
 
-    /// Moves the track at `from` in front of `insert_before`. Both are [`TrackRow`] positions
-    /// before the move.
-    ///
-    /// # Errors
-    ///
-    /// Fails for a bad id, or if the request fails.
+    /// Moves the track at `from` in front of `insert_before`.
     pub async fn move_playlist_track(&self, id: &str, from: u32, insert_before: u32) -> Result<()> {
-        let body = json!({
-            "range_start": from,
-            "insert_before": insert_before,
-            "range_length": 1,
-        });
-        let body = self.with_snapshot(id, body);
-        self.edit_items(id, Method::PUT, &items_path(id)?, body)
-            .await
+        let change = PlaylistMove {
+            first: from,
+            count: 1,
+            insert_before,
+        };
+        self.move_playlist_tracks(id, change).await
+    }
+
+    /// Moves songs within a playlist. Load it with [`Self::playlist`] first, and again after a
+    /// failed edit.
+    pub async fn move_playlist_tracks(&self, id: &str, change: PlaylistMove) -> Result<()> {
+        let path = items_path(id)?;
+        if change.count == 0 {
+            return Err(invalid("Choose a song to move."));
+        }
+        let _edit = self.inner.playlist_edit.lock().await;
+        let body = self.with_snapshot(
+            id,
+            json!({
+                "range_start": change.first,
+                "insert_before": change.insert_before,
+                "range_length": change.count,
+            }),
+        );
+        if body.get("snapshot_id").is_none() {
+            return Err(invalid("Reload the playlist before moving songs."));
+        }
+        self.edit_items(id, Method::PUT, &path, body).await
     }
 
     async fn edit_items(&self, id: &str, method: Method, path: &str, body: Value) -> Result<()> {
         let result = self.send(method, path, &[], Some(&body)).await;
         // A refused edit can mean the playlist version is too old, so forget it.
-        let response = result.inspect_err(|_| self.remember_snapshot(id, None))?;
-        // The edit worked, so an unreadable answer only means the new version is unknown.
+        let response = result
+            .inspect_err(|_| self.remember_snapshot(id, None))
+            .map_err(|error| explain_forbidden(error, "You can't change this playlist."))?;
+        // If the answer can't be read, the edit still worked.
         let snapshot: Option<wire::Snapshot> = response.json().await.ok();
         self.remember_snapshot(id, snapshot.and_then(|s| s.snapshot_id));
         Ok(())
@@ -193,6 +264,39 @@ impl SpotifyClient {
     }
 }
 
+fn explain_forbidden(error: AppError, message: &str) -> AppError {
+    if error.kind == ErrorKind::Forbidden {
+        AppError::new(ErrorKind::Forbidden, message)
+    } else {
+        error
+    }
+}
+
+fn edit_body(edit: &PlaylistEdit) -> Result<Value> {
+    let mut public = edit.public;
+    if edit.collaborative == Some(true) {
+        if public == Some(true) {
+            return Err(invalid("A collaborative playlist can't be public."));
+        }
+        public = Some(false);
+    }
+    let name = edit.name.as_deref().map(playlist_name).transpose()?;
+    let details = [
+        ("name", name.map(Value::from)),
+        ("description", edit.description.as_deref().map(Value::from)),
+        ("public", public.map(Value::from)),
+        ("collaborative", edit.collaborative.map(Value::from)),
+    ];
+    let body: serde_json::Map<_, _> = details
+        .into_iter()
+        .filter_map(|(key, value)| Some((key.to_owned(), value?)))
+        .collect();
+    if body.is_empty() {
+        return Err(invalid("There is nothing to change."));
+    }
+    Ok(body.into())
+}
+
 fn items_path(id: &str) -> Result<String> {
     Ok(format!("/playlists/{}/items", ids::id(id)?))
 }
@@ -209,7 +313,8 @@ fn playlist_name(name: &str) -> Result<&str> {
 mod tests {
     use serde_json::json;
 
-    use super::super::testing::{Reply, Server, signed_in};
+    use super::super::testing::{Reply, Server, sign_in_with_scopes, signed_in};
+    use super::*;
 
     fn playlist_server_reply(path: &str, owner: &str, items: bool) -> Reply {
         if path == "/me" {
@@ -268,6 +373,123 @@ mod tests {
         assert_eq!(edits[1]["snapshot_id"], "s1");
         assert_eq!(edits[2]["range_start"], 4);
         assert_eq!(edits[2]["snapshot_id"], "s2");
+    }
+
+    #[tokio::test]
+    async fn moves_need_a_known_version() {
+        let server = Server::api(|request| match request.method.as_str() {
+            "GET" => playlist_server_reply(&request.path, "me", true),
+            _ => Reply::new(403, ""),
+        })
+        .await;
+        let client = signed_in(&server);
+        let change = PlaylistMove {
+            first: 3,
+            count: 2,
+            insert_before: 9,
+        };
+
+        let unknown = client.move_playlist_tracks("p1", change).await;
+        assert_eq!(unknown.unwrap_err().kind, ErrorKind::InvalidInput);
+        assert!(server.api_requests().is_empty());
+
+        client.playlist("p1").await.unwrap();
+        let refused = client.move_playlist_tracks("p1", change).await.unwrap_err();
+        assert_eq!(refused.message, "You can't change this playlist.");
+        let body = server.api_requests().last().unwrap().json();
+        assert_eq!(
+            body,
+            json!({
+                "range_start": 3, "range_length": 2, "insert_before": 9, "snapshot_id": "s0"
+            })
+        );
+
+        let after_failure = client.move_playlist_tracks("p1", change).await;
+        assert_eq!(after_failure.unwrap_err().kind, ErrorKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn editing_details_returns_what_spotify_kept() {
+        let server = Server::api(|request| match request.method.as_str() {
+            "GET" => Reply::json(r#"{"name":"N","public":true,"collaborative":false}"#),
+            _ => Reply::new(200, ""),
+        })
+        .await;
+        let client = signed_in(&server);
+        let edit = PlaylistEdit {
+            public: Some(false),
+            ..PlaylistEdit::default()
+        };
+
+        let saved = client.edit_playlist("p1", &edit).await.unwrap().unwrap();
+
+        assert!(saved.public);
+        assert_eq!(server.api_requests()[0].json(), json!({"public": false}));
+    }
+
+    #[test]
+    fn collaborative_playlists_are_private() {
+        let edit = |public, collaborative| PlaylistEdit {
+            public,
+            collaborative: Some(collaborative),
+            ..PlaylistEdit::default()
+        };
+        assert_eq!(
+            edit_body(&edit(None, true)).unwrap(),
+            json!({"public": false, "collaborative": true})
+        );
+        assert!(edit_body(&edit(Some(true), true)).is_err());
+        assert!(edit_body(&edit(Some(true), false)).is_ok());
+        assert!(edit_body(&PlaylistEdit::default()).is_err());
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_can_change_details() {
+        let server = Server::api(|_| Reply::new(403, "")).await;
+        let edit = PlaylistEdit {
+            name: Some("New".into()),
+            ..PlaylistEdit::default()
+        };
+
+        let error = signed_in(&server).edit_playlist("p1", &edit).await;
+
+        assert_eq!(error.unwrap_err().message, OWNER_ONLY);
+    }
+
+    #[tokio::test]
+    async fn covers_are_sent_as_text_if_the_sign_in_allows_it() {
+        let mut picture = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(20, 10)
+            .write_to(&mut picture, image::ImageFormat::Png)
+            .unwrap();
+        let cover = PlaylistCover::from_picture(picture.into_inner())
+            .await
+            .unwrap();
+        let server = Server::api(|_| Reply::new(202, "")).await;
+
+        let old = signed_in(&server);
+        let error = old.upload_playlist_cover("p1", &cover).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Forbidden);
+        assert!(server.api_requests().is_empty());
+
+        let client = server.client(Some(sign_in_with_scopes("ugc-image-upload")));
+        client.upload_playlist_cover("p1", &cover).await.unwrap();
+        let request = &server.api_requests()[0];
+        assert_eq!(request.path, "/playlists/p1/images");
+        assert_eq!(request.header("content-type"), "image/jpeg");
+        assert_eq!(request.body, cover.base64());
+    }
+
+    #[tokio::test]
+    async fn removes_a_playlist_from_the_library() {
+        let server = Server::api(|_| Reply::new(200, "")).await;
+
+        signed_in(&server).remove_playlist("p1").await.unwrap();
+
+        let request = &server.api_requests()[0];
+        assert_eq!(request.method, "DELETE");
+        assert_eq!(request.path, "/me/library");
+        assert_eq!(request.query("uris"), "spotify:playlist:p1");
     }
 
     #[tokio::test]

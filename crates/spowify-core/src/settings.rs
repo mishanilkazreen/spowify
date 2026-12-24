@@ -1,5 +1,6 @@
 //! Loads and saves settings in a plain file. Never store tokens or keys here.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -7,27 +8,70 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, ErrorKind, Result};
 
+const MAX_COMPUTER_NAME: usize = 32;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub client_id: Option<String>,
     pub device_name: Option<String>,
     pub preferences: Preferences,
+    pub playlist_layout: PlaylistLayout,
 }
 
 /// What the user chose in the interface.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
     /// The widths of the columns. `None` lets them follow the window.
     pub library_width: Option<f32>,
     pub panel_width: Option<f32>,
+    /// Older versions saved `showLyrics: false` without asking, so that name is ignored.
+    #[serde(rename = "lyrics")]
     pub show_lyrics: bool,
 }
 
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            library_width: None,
+            panel_width: None,
+            show_lyrics: true,
+        }
+    }
+}
+
+/// The IDs of the playlists the user arranged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PlaylistLayout {
+    pub pinned: Vec<String>,
+    pub order: Vec<String>,
+}
+
+impl PlaylistLayout {
+    pub const MAX_PINNED: usize = 50;
+    pub const MAX_ORDERED: usize = 2000;
+
+    /// Removes invalid and repeated IDs, and those past the limits.
+    pub(crate) fn cleaned(self) -> Self {
+        Self {
+            pinned: clean_ids(self.pinned, Self::MAX_PINNED),
+            order: clean_ids(self.order, Self::MAX_ORDERED),
+        }
+    }
+}
+
+fn clean_ids(ids: Vec<String>, limit: usize) -> Vec<String> {
+    let mut seen = HashSet::new();
+    ids.into_iter()
+        .filter(|id| crate::spotify::is_id(id) && seen.insert(id.clone()))
+        .take(limit)
+        .collect()
+}
+
 impl Settings {
-    /// Loads the settings. Uses empty ones if the file is missing or damaged, so that the app can
-    /// always start.
+    /// Loads the settings, or the defaults if the file is missing or damaged.
     pub fn load(path: &Path) -> Self {
         match std::fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
@@ -62,9 +106,35 @@ fn write(settings: &Settings, path: &Path) -> io::Result<()> {
     std::fs::rename(partial, path)
 }
 
-/// Creates a unique device name, so that two computers can be told apart in Spotify.
-pub fn new_device_name() -> String {
-    format!("Spowify ({:04x})", rand::random::<u16>())
+/// Returns the saved device name, or a new one if an older version generated it.
+pub fn device_name(saved: Option<&str>, computer: &str) -> String {
+    let computer = clean_computer_name(computer);
+    match saved {
+        Some(name) if computer.is_empty() || !is_generated(name) => name.to_owned(),
+        _ if computer.is_empty() => format!("Spowify ({:04x})", rand::random::<u16>()),
+        _ => format!("Spowify ({computer})"),
+    }
+}
+
+/// Checks for "Spowify (12ab)" or "Undertone (12ab)", which older versions generated.
+fn is_generated(name: &str) -> bool {
+    ["Spowify (", "Undertone ("]
+        .iter()
+        .find_map(|start| name.strip_prefix(start))
+        .and_then(|rest| rest.strip_suffix(')'))
+        .is_some_and(|code| {
+            code.len() == 4 && code.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+fn clean_computer_name(name: &str) -> String {
+    // macOS adds ".local" to the name.
+    let name = name.split('.').next().unwrap_or_default();
+    let allowed = |c: &char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '\'');
+    let kept: String = name.chars().filter(allowed).collect();
+    let words: Vec<_> = kept.split_whitespace().collect();
+    let short: String = words.join(" ").chars().take(MAX_COMPUTER_NAME).collect();
+    short.trim_end().to_owned()
 }
 
 #[cfg(test)]
@@ -79,11 +149,15 @@ mod tests {
 
         let settings = Settings {
             client_id: Some("abc".into()),
-            device_name: Some(new_device_name()),
+            device_name: Some("Spowify (Desk)".into()),
             preferences: Preferences {
                 library_width: Some(300.5),
                 panel_width: None,
-                show_lyrics: true,
+                show_lyrics: false,
+            },
+            playlist_layout: PlaylistLayout {
+                pinned: vec!["a".into()],
+                order: vec!["b".into(), "a".into()],
             },
         };
         settings.save(&path).unwrap();
@@ -95,8 +169,54 @@ mod tests {
         assert_eq!(older.client_id.as_deref(), Some("abc"));
         assert_eq!(older.preferences, Preferences::default());
 
+        std::fs::write(
+            &path,
+            r#"{"preferences": {"panelWidth": 200, "showLyrics": false}}"#,
+        )
+        .unwrap();
+        let older = Settings::load(&path).preferences;
+        assert!(older.show_lyrics);
+        assert_eq!(older.panel_width, Some(200.0));
+
         std::fs::write(&path, "{").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_generated_device_names_are_replaced() {
+        let named = |saved| device_name(saved, "Desk");
+        for generated in [None, Some("Undertone (da08)"), Some("Spowify (0f3c)")] {
+            assert_eq!(named(generated), "Spowify (Desk)");
+        }
+        for chosen in [
+            "Kitchen",
+            "Spowify (Kitchen)",
+            "Spowify (DA08)",
+            "Spowify (da081)",
+        ] {
+            assert_eq!(named(Some(chosen)), chosen);
+        }
+        assert_eq!(device_name(Some("Spowify (0f3c)"), "."), "Spowify (0f3c)");
+        assert!(is_generated(&device_name(None, "")));
+    }
+
+    #[test]
+    fn computer_names_are_cleaned_and_short() {
+        assert_eq!(clean_computer_name("Ann's-Mac.local"), "Ann's-Mac");
+        assert_eq!(clean_computer_name(" a\u{202e}\n  (b)\u{1f600} "), "a b");
+        assert_eq!(clean_computer_name(&"é".repeat(80)).chars().count(), 32);
+    }
+
+    #[test]
+    fn playlist_lists_are_cleaned_and_bounded() {
+        let layout = PlaylistLayout {
+            pinned: ["a", "a", "b/c", "", "b"].map(str::to_owned).to_vec(),
+            order: (0..3000).map(|i| format!("p{i}")).collect(),
+        }
+        .cleaned();
+
+        assert_eq!(layout.pinned, ["a", "b"]);
+        assert_eq!(layout.order.len(), PlaylistLayout::MAX_ORDERED);
     }
 }

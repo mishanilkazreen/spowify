@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ImageSize, NamedRef, Track};
+use crate::model::{ImageSize, NamedRef, PlaybackStatus, PlayerState, RepeatMode, Track};
 
 use super::wire;
 
@@ -45,12 +45,12 @@ pub struct Card {
     pub name: String,
     pub subtitle: String,
     pub image_url: Option<String>,
-    /// Every size of the picture, if known. Only the native interface uses this.
+    /// Every size of the picture, if known.
     #[serde(skip)]
     pub image_sizes: Vec<ImageSize>,
     /// True for playlists the user can add tracks to.
     pub editable: bool,
-    /// True for playlists the user created, not ones shared with them.
+    /// True for playlists the user created.
     pub owned: bool,
     /// Only known for playlists, and not for all of them.
     pub song_count: Option<u32>,
@@ -58,10 +58,10 @@ pub struct Card {
     pub album_kind: Option<AlbumKind>,
     /// Only known for albums.
     pub release_year: Option<String>,
-    /// The album's artists. Only the native interface uses this.
+    /// The album's artists.
     #[serde(skip)]
     pub artists: Vec<NamedRef>,
-    /// Only known for playlists. Only the native interface uses this.
+    /// Only known for playlists.
     #[serde(skip)]
     pub playlist: Option<PlaylistAbout>,
 }
@@ -73,7 +73,7 @@ pub struct PlaylistAbout {
     /// Spotify escapes this like HTML.
     pub description: String,
     pub public: bool,
-    /// Changes whenever the playlist does. Empty if unknown.
+    /// The playlist's version, or empty if unknown.
     pub snapshot_id: String,
 }
 
@@ -160,6 +160,32 @@ pub struct Device {
     pub is_this_app: bool,
 }
 
+/// A Spotify Connect device, with everything Spotify says about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConnectDevice {
+    /// A device without an ID can't be controlled.
+    pub id: Option<String>,
+    pub name: String,
+    /// Spotify's name for the type, such as "Computer" or "Smartphone".
+    pub kind: String,
+    pub active: bool,
+    /// True if other apps can't control this device.
+    pub restricted: bool,
+    pub private_session: bool,
+    /// The volume from 0 to 100, if known.
+    pub volume: Option<u8>,
+    pub supports_volume: bool,
+    /// Only set by [`crate::App`].
+    pub is_this_app: bool,
+}
+
+/// What plays on the user's active device.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Playback {
+    pub device: ConnectDevice,
+    pub state: PlayerState,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(
     tag = "type",
@@ -186,8 +212,7 @@ pub(super) fn page<W, T>(
     positioned_page(paging, offset, |_, item| convert(item))
 }
 
-/// Builds a page like [`page`], and also passes each item's position in Spotify's list to
-/// `convert`.
+/// Builds a page and passes each item's position in Spotify's list to `convert`.
 pub(super) fn positioned_page<W, T>(
     paging: wire::Paging<W>,
     offset: u32,
@@ -395,7 +420,7 @@ pub(super) fn artist_card(artist: wire::Artist) -> Option<Card> {
     )
 }
 
-/// Builds a playlist card. `me` is the user's id, used to check which playlists they can edit.
+/// Builds a playlist card. `me` is the user's id.
 pub(super) fn playlist_card(playlist: wire::Playlist, me: Option<&str>) -> Option<Card> {
     let owner_id = playlist
         .owner
@@ -426,6 +451,48 @@ pub(super) fn playlist_card(playlist: wire::Playlist, me: Option<&str>) -> Optio
         playlist: Some(about),
         ..card
     })
+}
+
+pub(super) fn connect_device(device: wire::Device) -> Option<ConnectDevice> {
+    Some(ConnectDevice {
+        name: device.name?,
+        id: device.id.filter(|id| !id.is_empty()),
+        kind: device.kind.unwrap_or_default(),
+        active: device.is_active.unwrap_or(false),
+        restricted: device.is_restricted.unwrap_or(false),
+        private_session: device.is_private_session.unwrap_or(false),
+        volume: device.volume_percent,
+        supports_volume: device.supports_volume.unwrap_or(false),
+        is_this_app: false,
+    })
+}
+
+/// Builds the playback state. `now` is the unix time in ms when Spotify answered.
+pub(super) fn playback(playback: wire::Playback, now: u64) -> Option<Playback> {
+    let device = connect_device(playback.device?)?;
+    let playing = playback.is_playing.unwrap_or(false);
+    let track = playback.item.and_then(track);
+    let status = match (playing, &track) {
+        (true, _) => PlaybackStatus::Playing,
+        (false, Some(_)) => PlaybackStatus::Paused,
+        (false, None) => PlaybackStatus::Idle,
+    };
+    let state = PlayerState {
+        status,
+        track,
+        context_uri: playback.context.and_then(|context| context.uri),
+        position_ms: playback.progress_ms.unwrap_or(0),
+        position_at: now,
+        volume: device.volume.unwrap_or(0),
+        shuffle: playback.shuffle_state.unwrap_or(false),
+        repeat: match playback.repeat_state.as_deref() {
+            Some("context") => RepeatMode::Context,
+            Some("track") => RepeatMode::Track,
+            _ => RepeatMode::Off,
+        },
+        active: false,
+    };
+    Some(Playback { device, state })
 }
 
 pub(super) fn heard_track(play: wire::PlayHistory) -> Option<HeardTrack> {

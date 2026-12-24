@@ -17,7 +17,8 @@ use super::{SecretStore, SpotifyClient, http, internal};
 const SCOPES: &str = "user-library-read user-library-modify user-follow-read user-follow-modify \
     playlist-read-private playlist-read-collaborative playlist-modify-private \
     playlist-modify-public user-read-playback-state user-modify-playback-state \
-    user-read-recently-played user-top-read";
+    user-read-recently-played user-top-read ugc-image-upload";
+const COVER_SCOPE: &str = "ugc-image-upload";
 /// Refresh tokens expire this long after sign-in, even if they are used.
 const SIGN_IN_LIFETIME: Duration = Duration::from_secs(180 * 24 * 60 * 60);
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
@@ -44,7 +45,7 @@ impl From<Option<&StoredSignIn>> for SignIn {
     }
 }
 
-/// The current session. The access token is only kept in memory.
+/// The current session.
 #[derive(Default)]
 pub(super) struct Session {
     access: Option<AccessToken>,
@@ -60,9 +61,17 @@ struct AccessToken {
 struct StoredSignIn {
     refresh_token: String,
     authorized_at: u64,
+    /// The granted scopes, separated by spaces.
+    #[serde(default)]
+    scopes: Option<String>,
 }
 
 impl StoredSignIn {
+    fn allows(&self, scope: &str) -> bool {
+        let scopes = self.scopes.as_deref().unwrap_or_default();
+        scopes.split_whitespace().any(|granted| granted == scope)
+    }
+
     fn is_expired(&self) -> bool {
         is_past_lifetime(self.authorized_at)
     }
@@ -77,6 +86,7 @@ struct TokenResponse {
     access_token: String,
     expires_in: u64,
     refresh_token: Option<String>,
+    scope: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -92,11 +102,6 @@ enum TokenFailure {
 impl SpotifyClient {
     /// Opens Spotify's sign-in page with `open_url` and waits for the answer. Signing out or
     /// starting again cancels it.
-    ///
-    /// # Errors
-    ///
-    /// Fails without a Client ID, if port 8989 is taken, if the user declines,
-    /// after 5 minutes without an answer, or if Spotify rejects the code.
     pub async fn sign_in(&self, open_url: impl FnOnce(&str) -> Result<()>) -> Result<()> {
         let client_id = self.client_id()?;
         let mut attempt = 0;
@@ -106,7 +111,7 @@ impl SpotifyClient {
         });
         let mut attempts = self.inner.sign_in_attempt.subscribe();
         let superseded = async move {
-            // The sender lives as long as `self`, so this only ends when a newer sign-in starts.
+            // This ends when a newer sign-in starts.
             let _ = attempts.wait_for(|current| *current != attempt).await;
         };
 
@@ -125,6 +130,8 @@ impl SpotifyClient {
         self.save_sign_in(&StoredSignIn {
             refresh_token,
             authorized_at: unix_now(),
+            // OAuth leaves the scopes out if all of them were granted.
+            scopes: tokens.scope.or_else(|| Some(SCOPES.to_owned())),
         })
         .await?;
         session.access = Some(AccessToken::new(tokens.access_token, tokens.expires_in));
@@ -175,10 +182,6 @@ impl SpotifyClient {
     }
 
     /// Signs out and clears all cached data.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the stored tokens can't be deleted.
     pub async fn sign_out(&self) -> Result<()> {
         self.inner
             .sign_in_attempt
@@ -190,10 +193,6 @@ impl SpotifyClient {
     }
 
     /// Checks whether the user is signed in and the sign-in hasn't expired.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the credential store can't be read.
     pub async fn is_signed_in(&self) -> Result<bool> {
         let known = *self.inner.signed_in.borrow();
         if known != SignIn::Unknown {
@@ -211,6 +210,12 @@ impl SpotifyClient {
         Ok(self.inner.signed_in.borrow().is_current())
     }
 
+    /// Checks whether the app may change playlist covers. Older sign-ins don't allow it.
+    pub async fn can_upload_covers(&self) -> Result<bool> {
+        let stored = self.load_sign_in().await?;
+        Ok(stored.is_some_and(|stored| !stored.is_expired() && stored.allows(COVER_SCOPE)))
+    }
+
     /// Returns a channel that changes when the user signs in or out, or when Spotify ends the
     /// sign-in.
     #[must_use]
@@ -226,8 +231,7 @@ impl SpotifyClient {
         });
     }
 
-    /// Returns a valid access token. Pass a token that Spotify refused as `rejected` to get a new
-    /// one.
+    /// Returns a valid access token that isn't `rejected`.
     pub(super) async fn access_token(&self, rejected: Option<&str>) -> Result<String> {
         let mut session = self.inner.session.lock().await;
         if let Some(access) = &session.access
@@ -265,8 +269,15 @@ impl SpotifyClient {
             Err(TokenFailure::Other(error)) => return Err(error),
         };
         // Spotify may send a new refresh token, and the old one then stops working.
+        let new_scopes = tokens.scope.is_some() && tokens.scope != stored.scopes;
+        if new_scopes {
+            stored.scopes = tokens.scope;
+        }
+        let new_refresh_token = tokens.refresh_token.is_some();
         if let Some(refresh_token) = tokens.refresh_token {
             stored.refresh_token = refresh_token;
+        }
+        if new_refresh_token || new_scopes {
             self.save_sign_in(&stored).await?;
         }
         let token = tokens.access_token.clone();
@@ -451,6 +462,34 @@ mod tests {
         );
         assert!(client.is_signed_in().await.unwrap());
         assert_eq!(client.access_token(None).await.unwrap(), "a");
+        assert!(query(&authorize_url, "scope").contains(COVER_SCOPE));
+        assert!(client.can_upload_covers().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_older_sign_in_works_but_cannot_upload_covers() {
+        let server = Server::start(|_| Reply::json(TOKEN)).await;
+        let client = server.client(Some(stored_sign_in()));
+
+        assert!(client.is_signed_in().await.unwrap());
+        client.access_token(None).await.unwrap();
+        assert!(!client.can_upload_covers().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_granted_scopes_are_kept() {
+        for (granted, expected) in [
+            ("user-top-read ugc-image-upload", true),
+            ("user-top-read", false),
+        ] {
+            let reply = format!(r#"{{"access_token":"a","expires_in":3600,"scope":"{granted}"}}"#);
+            let server = Server::start(move |_| Reply::json(&reply)).await;
+            let client = server.client(Some(stored_sign_in()));
+
+            client.access_token(None).await.unwrap();
+
+            assert_eq!(client.can_upload_covers().await.unwrap(), expected);
+        }
     }
 
     #[tokio::test]

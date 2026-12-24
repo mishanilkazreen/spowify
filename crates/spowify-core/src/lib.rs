@@ -1,4 +1,4 @@
-//! The shared code behind the app, without any interface.
+//! The shared code behind the app.
 
 mod app;
 mod dev_env;
@@ -12,4 +12,4 @@ mod settings;
 pub mod spotify;
 
 pub use app::{App, SetupStatus};
-pub use settings::Preferences;
+pub use settings::{PlaylistLayout, Preferences};

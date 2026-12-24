@@ -1,4 +1,4 @@
-//! Finds lyrics. The only source so far is LRCLIB, and it is only asked if the user turned lyrics on.
+//! Finds lyrics.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -63,7 +63,7 @@ pub struct Lrclib {
 
 #[derive(Default)]
 struct State {
-    /// The lyrics found lately. The newest come first.
+    /// The lyrics found lately, newest first.
     found: VecDeque<(Song, Lyrics)>,
     /// LRCLIB asked not to be called before this time.
     blocked_until: Option<Instant>,
@@ -156,9 +156,6 @@ impl Lrclib {
 }
 
 impl LyricsSource for Lrclib {
-    /// # Errors
-    ///
-    /// Fails if LRCLIB can't be reached or asked for a pause.
     async fn find(&self, song: &Song) -> Result<Lyrics> {
         // Holding this during the request keeps it to one request at a time.
         let mut state = self.state.lock().await;
@@ -206,8 +203,7 @@ impl From<Record> for Lyrics {
     }
 }
 
-/// Reads LRC text, where each line starts with one or more times, such as `[00:17.12]`. Lines
-/// without a time are left out.
+/// Reads LRC text, where lines start with times such as `[00:17.12]`. Skips lines without a time.
 fn parse_lrc(text: &str) -> Vec<Line> {
     let mut lines = Vec::new();
     for mut rest in text.lines().map(str::trim) {

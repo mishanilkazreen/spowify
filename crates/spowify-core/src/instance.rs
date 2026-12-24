@@ -4,7 +4,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
 
-/// Held by the running copy. The system releases it if the app crashes.
+/// Held by the running copy.
 #[derive(Debug)]
 pub struct InstanceLock {
     _file: File,
@@ -12,10 +12,6 @@ pub struct InstanceLock {
 
 impl InstanceLock {
     /// Takes the lock. Returns `None` if another process has it.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the folder or file can't be created or locked.
     pub fn acquire(folder: &Path, name: &str) -> io::Result<Option<Self>> {
         std::fs::create_dir_all(folder)?;
         let file = OpenOptions::new()

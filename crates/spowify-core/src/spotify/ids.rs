@@ -4,8 +4,12 @@ use crate::error::Result;
 
 use super::invalid;
 
+pub(crate) fn is_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 pub(super) fn id(id: &str) -> Result<&str> {
-    if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    if is_id(id) {
         Ok(id)
     } else {
         Err(invalid("That isn't a valid Spotify ID."))

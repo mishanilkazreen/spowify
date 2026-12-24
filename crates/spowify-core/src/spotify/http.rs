@@ -2,11 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use reqwest::header::{CONTENT_LENGTH, RETRY_AFTER};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{Method, Response, StatusCode};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tokio::sync::{MutexGuard, watch};
 
 use crate::error::{AppError, ErrorKind, Result};
 
@@ -19,6 +20,57 @@ const DEFAULT_WAIT: Duration = Duration::from_secs(5);
 const RATE_LIMIT_RETRIES: u32 = 3;
 const SERVER_ERROR_RETRIES: u32 = 2;
 const BACKOFF: Duration = Duration::from_millis(250);
+/// The shortest time between the starts of two background requests.
+const BACKGROUND_GAP: Duration = Duration::from_millis(250);
+/// How long background requests wait after a limit ends.
+const BACKGROUND_REST: Duration = Duration::from_secs(30);
+const SEARCH_PATH: &str = "/search";
+
+/// When Spotify accepts requests again. Spotify doesn't say which endpoints share a quota.
+#[derive(Default)]
+pub(super) struct Limits {
+    rate: Option<Instant>,
+    search_quota: Option<Instant>,
+    other_quota: Option<Instant>,
+}
+
+impl Limits {
+    fn quota(&mut self, path: &str) -> &mut Option<Instant> {
+        if path == SEARCH_PATH {
+            &mut self.search_quota
+        } else {
+            &mut self.other_quota
+        }
+    }
+
+    fn until(&mut self, path: &str) -> Option<Instant> {
+        self.rate.max(*self.quota(path))
+    }
+}
+
+/// Counts a request made for the user until it is dropped.
+struct UserRequest<'a>(&'a watch::Sender<usize>);
+
+impl<'a> UserRequest<'a> {
+    fn start(running: &'a watch::Sender<usize>) -> Self {
+        running.send_modify(|count| *count += 1);
+        Self(running)
+    }
+}
+
+impl Drop for UserRequest<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Body<'a> {
+    Empty,
+    Json(&'a Value),
+    /// A JPEG as Base64 text.
+    Jpeg(&'a str),
+}
 
 #[derive(Deserialize)]
 struct ErrorBody {
@@ -40,8 +92,6 @@ impl SpotifyClient {
         read_json(response).await
     }
 
-    /// Sends a request. Only reads are retried after an unclear failure, so that a change isn't
-    /// made twice.
     pub(super) async fn send(
         &self,
         method: Method,
@@ -49,13 +99,32 @@ impl SpotifyClient {
         query: &[(&str, &str)],
         body: Option<&Value>,
     ) -> Result<Response> {
+        let body = body.map_or(Body::Empty, Body::Json);
+        self.send_body(method, path, query, body).await
+    }
+
+    /// Sends a request. Only reads are retried, so that a change isn't made twice.
+    pub(super) async fn send_body(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Body<'_>,
+    ) -> Result<Response> {
+        let _user_request =
+            (!self.background).then(|| UserRequest::start(&self.inner.user_requests));
+        let _turn = if self.background {
+            Some(self.background_turn().await)
+        } else {
+            None
+        };
         let url = format!("{}{path}", self.inner.endpoints.api);
         let safe = method == Method::GET;
         let mut rejected: Option<String> = None;
         let mut rate_limit_retries = 0;
         let mut server_error_retries = 0;
         loop {
-            self.check_blocked()?;
+            self.wait_for_limit(path).await?;
             let token = self.access_token(rejected.as_deref()).await?;
             let mut request = self
                 .inner
@@ -64,10 +133,13 @@ impl SpotifyClient {
                 .query(query)
                 .bearer_auth(&token);
             request = match body {
-                Some(body) => request.json(body),
-                None if safe => request,
+                Body::Json(body) => request.json(body),
+                Body::Jpeg(text) => request
+                    .header(CONTENT_TYPE, "image/jpeg")
+                    .body(text.to_owned()),
+                Body::Empty if safe => request,
                 // Spotify rejects writes without a content length.
-                None => request.header(CONTENT_LENGTH, 0),
+                Body::Empty => request.header(CONTENT_LENGTH, 0),
             };
             let response = request.send().await.map_err(|_| unreachable())?;
 
@@ -85,13 +157,13 @@ impl SpotifyClient {
                     .json::<ErrorBody>()
                     .await
                     .is_ok_and(|body| body.error.reason.as_deref() == Some("QUOTA_EXCEEDED"));
-                if safe && !quota && wait <= SHORT_WAIT && rate_limit_retries < RATE_LIMIT_RETRIES {
-                    rate_limit_retries += 1;
-                    tokio::time::sleep(wait).await;
-                    continue;
+                self.remember_limit(path, quota, wait);
+                let retry = safe && !quota && !self.background && wait <= SHORT_WAIT;
+                if !retry || rate_limit_retries == RATE_LIMIT_RETRIES {
+                    return Err(rate_limited(wait));
                 }
-                *lock(&self.inner.blocked_until) = Some(Instant::now() + wait);
-                return Err(rate_limited(wait));
+                rate_limit_retries += 1;
+                continue;
             }
             if status.is_server_error() && safe && server_error_retries < SERVER_ERROR_RETRIES {
                 server_error_retries += 1;
@@ -102,12 +174,49 @@ impl SpotifyClient {
         }
     }
 
-    fn check_blocked(&self) -> Result<()> {
-        let until = *lock(&self.inner.blocked_until);
-        match until.and_then(|until| until.checked_duration_since(Instant::now())) {
-            Some(left) if !left.is_zero() => Err(rate_limited(left)),
-            _ => Ok(()),
+    fn remember_limit(&self, path: &str, quota: bool, wait: Duration) {
+        let mut limits = lock(&self.inner.limits);
+        let limit = if quota {
+            limits.quota(path)
+        } else {
+            &mut limits.rate
+        };
+        *limit = (*limit).max(Some(Instant::now() + wait));
+    }
+
+    /// Waits for a short limit to end. Background requests fail at any limit.
+    async fn wait_for_limit(&self, path: &str) -> Result<()> {
+        let mut waits = 0;
+        while let Some(left) = self.limit_left(path) {
+            if self.background || left > SHORT_WAIT || waits == RATE_LIMIT_RETRIES {
+                return Err(rate_limited(left));
+            }
+            waits += 1;
+            tokio::time::sleep(left).await;
         }
+        Ok(())
+    }
+
+    fn limit_left(&self, path: &str) -> Option<Duration> {
+        let mut until = lock(&self.inner.limits).until(path)?;
+        if self.background {
+            until += BACKGROUND_REST;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then_some(left)
+    }
+
+    /// Waits until no other request is running. Hold the guard until the request ends.
+    async fn background_turn(&self) -> MutexGuard<'_, Option<Instant>> {
+        let mut last_start = self.inner.background_turn.lock().await;
+        if let Some(last_start) = *last_start {
+            tokio::time::sleep_until((last_start + BACKGROUND_GAP).into()).await;
+        }
+        let mut user_requests = self.inner.user_requests.subscribe();
+        // This only fails if the sender is gone.
+        let _ = user_requests.wait_for(|count| *count == 0).await;
+        *last_start = Some(Instant::now());
+        last_start
     }
 }
 
@@ -165,7 +274,7 @@ mod tests {
 
     const TOKEN: &str = r#"{"access_token":"fresh","expires_in":3600}"#;
 
-    /// Answers token requests, then returns `replies` in order. The last one is repeated.
+    /// Returns `replies` in order and repeats the last one.
     async fn server(replies: Vec<Reply>) -> Server {
         let next = std::sync::atomic::AtomicUsize::new(0);
         Server::start(move |request| {
@@ -224,6 +333,69 @@ mod tests {
         assert_eq!(first.retry_after_secs, Some(120));
         assert_eq!(second.kind, ErrorKind::RateLimited);
         assert_eq!(server.api_requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_spent_quota_only_blocks_searches_or_the_rest() {
+        let quota = r#"{"error":{"status":429,"reason":"QUOTA_EXCEEDED"}}"#;
+        for (limited, open) in [("/search", "/me"), ("/me", "/search")] {
+            let server = Server::api(move |request| {
+                if request.path == limited {
+                    Reply::new(429, quota).retry_after(120)
+                } else {
+                    Reply::json("{}")
+                }
+            })
+            .await;
+            let client = server.client(Some(stored_sign_in()));
+
+            for _ in 0..2 {
+                let result = client.send(Method::GET, limited, &[], None).await;
+                assert_eq!(result.unwrap_err().kind, ErrorKind::RateLimited);
+            }
+            client.send(Method::GET, open, &[], None).await.unwrap();
+
+            assert_eq!(server.api_requests().len(), 2, "{limited}");
+        }
+    }
+
+    #[tokio::test]
+    async fn background_requests_wait_for_the_users() {
+        let server = Server::api(|_| Reply::json("{}")).await;
+        let client = server.client(Some(stored_sign_in()));
+        let user_request = UserRequest::start(&client.inner.user_requests);
+        let background = client.in_background();
+        let waiting = tokio::spawn(async move {
+            background
+                .send(Method::GET, "/slow", &[], None)
+                .await
+                .map(drop)
+        });
+        tokio::task::yield_now().await;
+
+        client.send(Method::GET, "/fast", &[], None).await.unwrap();
+        assert_eq!(server.api_requests().len(), 1);
+        drop(user_request);
+        waiting.await.unwrap().unwrap();
+
+        let paths: Vec<_> = server.api_requests().into_iter().map(|r| r.path).collect();
+        assert_eq!(paths, ["/fast", "/slow"]);
+    }
+
+    #[tokio::test]
+    async fn background_requests_stop_first_and_return_last() {
+        let server = server(vec![Reply::new(429, "").retry_after(0), Reply::json("{}")]).await;
+        let client = server.client(Some(stored_sign_in()));
+        let background = client.in_background();
+
+        let limited = background.send(Method::GET, "/x", &[], None).await;
+        assert_eq!(limited.unwrap_err().kind, ErrorKind::RateLimited);
+        assert_eq!(server.api_requests().len(), 1);
+
+        client.send(Method::GET, "/x", &[], None).await.unwrap();
+        let resting = background.send(Method::GET, "/x", &[], None).await;
+        assert_eq!(resting.unwrap_err().retry_after_secs, Some(30));
+        assert_eq!(server.api_requests().len(), 2);
     }
 
     #[tokio::test]

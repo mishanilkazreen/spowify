@@ -13,12 +13,15 @@ use crate::lyrics::Lrclib;
 use crate::model::SoloistStatus;
 use crate::paths::Paths;
 use crate::player::{self, Player, Soloist};
-use crate::settings::{self, Preferences, Settings};
-use crate::spotify::{PlayRequest, SpotifyClient};
+use crate::settings::{self, PlaylistLayout, Preferences, Settings};
+use crate::spotify::{ConnectDevice, PlayRequest, Playback, SpotifyClient};
 
 const PLAYER_CACHE_MB: u32 = 1024;
-/// How often to check whether Soloist needs an update. Spotify is asked at most once a day.
+/// How often to check whether Soloist needs an update.
 const UPDATE_POLL: Duration = Duration::from_secs(60 * 60);
+const ACTIVATE_TIMEOUT: Duration = Duration::from_secs(5);
+const DEVICE_POLL: Duration = Duration::from_millis(500);
+const DEVICE_POLLS: u32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,7 +34,7 @@ pub struct SetupStatus {
 pub struct App {
     pub spotify: SpotifyClient,
     pub player: Soloist,
-    /// Only ask it for lyrics while the user has them turned on.
+    /// Only use this while the user has lyrics turned on.
     pub lyrics: Lrclib,
     settings: Mutex<Settings>,
     settings_path: PathBuf,
@@ -74,7 +77,7 @@ async fn save_dev_key(player: Soloist, key: String) {
     }
 }
 
-/// Updates Soloist before it expires. Each build stops working after 90 days.
+/// Updates Soloist before it expires, 90 days after its build date.
 async fn keep_soloist_updated(player: Soloist) {
     loop {
         if let Err(error) = player.update_if_due().await {
@@ -84,8 +87,7 @@ async fn keep_soloist_updated(player: Soloist) {
     }
 }
 
-/// Sets the Client ID. Returns true if it comes from `.env`, because the interface can't change it
-/// then.
+/// Sets the Client ID and returns true if it comes from `.env`.
 fn apply_client_id(spotify: &SpotifyClient, env: Option<&str>, saved: Option<&str>) -> bool {
     if let Some(client_id) = env {
         match spotify.set_client_id(client_id) {
@@ -120,19 +122,83 @@ async fn change_client_id(
     spotify.set_client_id(client_id)
 }
 
+/// Finds this app's device. If several devices share the name, it can only be found while active.
+fn find_this_device(devices: &[ConnectDevice], name: &str, is_active: bool) -> Option<usize> {
+    let same_name = |device: &&ConnectDevice| device.name == name;
+    let is_unique = devices.iter().filter(same_name).count() == 1;
+    if !is_unique && !is_active {
+        return None;
+    }
+    devices
+        .iter()
+        .position(|device| device.name == name && (is_unique || device.active))
+}
+
+/// Returns this device's ID. If the name isn't enough, runs `activate` and finds the device that
+/// becomes active.
+async fn this_device_id(
+    spotify: &SpotifyClient,
+    name: &str,
+    is_active: bool,
+    activate: impl Future<Output = Result<()>>,
+) -> Result<String> {
+    let mut devices = spotify.connect_devices().await?;
+    if let Some(index) = find_this_device(&devices, name, is_active)
+        && let Some(id) = devices.swap_remove(index).id
+    {
+        return Ok(id);
+    }
+    if !is_active {
+        let was_active = |id: &str| {
+            let mut before = devices.iter().filter(|device| device.active);
+            before.any(|device| device.id.as_deref() == Some(id))
+        };
+        activate.await?;
+        for _ in 0..DEVICE_POLLS {
+            let mut active = spotify.connect_devices().await?.into_iter();
+            let id = active.find(|device| device.active).and_then(|d| d.id);
+            if let Some(id) = id
+                && !was_active(&id)
+            {
+                return Ok(id);
+            }
+            tokio::time::sleep(DEVICE_POLL).await;
+        }
+    }
+    Err(AppError::new(
+        ErrorKind::PlayerUnavailable,
+        "Spotify can't see this player yet. Check that it was paired with the account you signed \
+         in with.",
+    ))
+}
+
+/// Makes this the active device and waits until Soloist confirms it.
+async fn activate(player: &impl Player) -> Result<()> {
+    let mut state = player.state();
+    player.activate().await?;
+    let active = tokio::time::timeout(ACTIVATE_TIMEOUT, state.wait_for(|state| state.active));
+    match active.await {
+        Ok(Ok(_)) => Ok(()),
+        _ => Err(AppError::new(
+            ErrorKind::PlayerUnavailable,
+            "This player didn't start. Try again.",
+        )),
+    }
+}
+
 impl App {
-    /// Starts the app. Call it inside a tokio runtime, and shut the player down before exiting.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the settings can't be saved or the HTTP client can't be set up.
+    /// Starts the app. Shut the player down before exiting.
     pub async fn start(paths: &Paths) -> Result<Arc<Self>> {
         let env = DevEnv::load();
         let settings_path = paths.settings_file();
         let mut settings = Settings::load(&settings_path);
-        if settings.device_name.is_none() {
-            settings.device_name = Some(settings::new_device_name());
-            settings.save(&settings_path)?;
+        let computer = gethostname::gethostname();
+        let device_name =
+            settings::device_name(settings.device_name.as_deref(), &computer.to_string_lossy());
+        if settings.device_name.as_ref() != Some(&device_name) {
+            settings.device_name = Some(device_name.clone());
+            // `save` logs the error.
+            let _ = settings.save(&settings_path);
         }
 
         let spotify = SpotifyClient::new()?;
@@ -151,7 +217,7 @@ impl App {
                 .unwrap_or_else(|| folder.join("app").join(program)),
             data_dir: folder.join("data"),
             cache_dir: folder.join("cache"),
-            device_name: settings.device_name.clone().unwrap_or_default(),
+            device_name,
             cache_size_mb: Some(PLAYER_CACHE_MB),
         };
         let player = Soloist::start(config).await;
@@ -176,8 +242,7 @@ impl App {
         Ok(app)
     }
 
-    /// Returns the setup status and its updates. It is `None` until first read. Call it only once,
-    /// inside a tokio runtime.
+    /// Returns the setup status and its updates. Call this only once.
     pub fn setup_updates(self: &Arc<Self>) -> watch::Receiver<Option<SetupStatus>> {
         let (updates, receiver) = watch::channel(None);
         tokio::spawn(send_setup_status(updates, Arc::clone(self)));
@@ -212,6 +277,23 @@ impl App {
         Ok(())
     }
 
+    /// Returns the pinned playlists and the user's own playlist order.
+    pub async fn playlist_layout(&self) -> PlaylistLayout {
+        self.settings.lock().await.playlist_layout.clone()
+    }
+
+    /// Saves the playlist lists without invalid or repeated IDs.
+    pub async fn save_playlist_layout(&self, layout: PlaylistLayout) -> Result<()> {
+        let mut settings = self.settings.lock().await;
+        let changed = Settings {
+            playlist_layout: layout.cleaned(),
+            ..settings.clone()
+        };
+        changed.save(&self.settings_path)?;
+        *settings = changed;
+        Ok(())
+    }
+
     pub async fn save_client_id(&self, client_id: &str) -> Result<()> {
         if self.client_id_from_env {
             return Err(AppError::new(
@@ -235,29 +317,76 @@ impl App {
         self.player.install().await
     }
 
-    /// Plays an album, playlist or list of tracks. Soloist can only load a single URI, so anything
-    /// else goes through the Web API.
+    /// Plays through Soloist if it's a single URI, and through the Web API otherwise.
     pub async fn play(&self, request: &PlayRequest) -> Result<()> {
         if let Some(uri) = single_uri(request) {
             return self.player.play_uri(uri).await;
         }
-        let device = self
-            .spotify
-            .find_device_by_name(self.player.device_name())
-            .await?;
-        let device_id = device.and_then(|device| device.id).ok_or_else(|| {
-            AppError::new(
-                ErrorKind::PlayerUnavailable,
-                "Spotify can't see this player yet. Check that it was paired with the account \
-                 you signed in with.",
-            )
-        })?;
+        self.check_ready()?;
+        let device_id = this_device_id(
+            &self.spotify,
+            &self.player.visible_name(),
+            self.is_active(),
+            activate(&self.player),
+        )
+        .await?;
         self.spotify.play_on(&device_id, request).await
     }
 
+    /// Loads the Spotify Connect devices. This app isn't marked if several devices share its name
+    /// and it isn't active.
+    pub async fn devices(&self) -> Result<Vec<ConnectDevice>> {
+        let mut devices = self.spotify.connect_devices().await?;
+        let name = self.player.visible_name();
+        if let Some(index) = find_this_device(&devices, &name, self.is_active()) {
+            devices[index].is_this_app = true;
+        }
+        Ok(devices)
+    }
+
+    /// Loads what plays on any device, including this one.
+    pub async fn playback(&self) -> Result<Option<Playback>> {
+        let mut playback = self.spotify.playback().await?;
+        if let Some(playback) = &mut playback {
+            let is_this_app =
+                self.is_active() && playback.device.name == self.player.visible_name();
+            playback.device.is_this_app = is_this_app;
+            playback.state.active = is_this_app;
+        }
+        Ok(playback)
+    }
+
+    /// Moves playback to a device from [`Self::devices`].
+    pub async fn transfer_to(&self, device: &ConnectDevice) -> Result<()> {
+        if device.is_this_app {
+            return self.player.activate().await;
+        }
+        match &device.id {
+            Some(id) if !device.restricted => self.spotify.transfer(id).await,
+            _ => Err(AppError::new(
+                ErrorKind::Forbidden,
+                "Spotify doesn't let other apps control this device.",
+            )),
+        }
+    }
+
+    fn check_ready(&self) -> Result<()> {
+        match *self.player.status().borrow() {
+            // Soloist keeps playing while an update downloads.
+            SoloistStatus::Ready { .. } | SoloistStatus::Installing { .. } => Ok(()),
+            _ => Err(AppError::new(
+                ErrorKind::PlayerUnavailable,
+                "The player isn't ready yet.",
+            )),
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.player.state().borrow().active
+    }
+
     pub async fn resume(&self) -> Result<()> {
-        let active = self.player.state().borrow().active;
-        if !active {
+        if !self.is_active() {
             self.player.activate().await?;
         }
         self.player.resume().await
@@ -280,6 +409,12 @@ fn single_uri(request: &PlayRequest) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use serde_json::json;
+
+    use crate::spotify::testing::{Reply, Server, signed_in};
+
     use super::*;
 
     fn context(uri: &str, offset: Option<&str>) -> PlayRequest {
@@ -292,6 +427,45 @@ mod tests {
     fn spotify() -> SpotifyClient {
         let store = Arc::new(crate::spotify::MemoryStore::default());
         SpotifyClient::with_store(store).expect("client")
+    }
+
+    /// Starts a server with two devices called "Same". Setting the flag makes the second one
+    /// active.
+    async fn twins() -> (Server, Arc<AtomicBool>) {
+        let activated = Arc::new(AtomicBool::new(false));
+        let moved = Arc::clone(&activated);
+        let server = Server::api(move |_| {
+            let moved = moved.load(Ordering::Relaxed);
+            let twin = |id, active| json!({"id": id, "name": "Same", "is_active": active});
+            let devices = json!({"devices": [twin("other", !moved), twin("this", moved)]});
+            Reply::json(&devices.to_string())
+        })
+        .await;
+        (server, activated)
+    }
+
+    #[tokio::test]
+    async fn playback_goes_to_this_device_when_another_has_its_name() {
+        let (server, activated) = twins().await;
+        let client = signed_in(&server);
+
+        let id = this_device_id(&client, "Same", false, async {
+            activated.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+
+        assert_eq!(id.await.unwrap(), "this");
+        let id = this_device_id(&client, "Same", true, async { unreachable!() });
+        assert_eq!(id.await.unwrap(), "this");
+    }
+
+    #[tokio::test]
+    async fn playback_never_goes_to_another_device_by_mistake() {
+        let (server, _) = twins().await;
+
+        let id = this_device_id(&signed_in(&server), "Same", false, async { Ok(()) }).await;
+
+        assert_eq!(id.unwrap_err().kind, ErrorKind::PlayerUnavailable);
     }
 
     #[test]

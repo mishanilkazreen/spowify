@@ -17,11 +17,7 @@ const ALBUM_TRACKS_LIMIT: &str = "50";
 const ARTIST_ALBUMS_LIMIT: &str = "10";
 
 impl SpotifyClient {
-    /// Loads recently played and top items. A list that fails to load is left empty.
-    ///
-    /// # Errors
-    ///
-    /// Fails only if every shelf does.
+    /// Loads recently played and top items. Fails only if every list does.
     pub async fn home(&self) -> Result<HomeFeed> {
         let (recent, tracks, artists) = tokio::join!(
             self.recent_tracks(),
@@ -44,11 +40,7 @@ impl SpotifyClient {
         })
     }
 
-    /// Loads the last 50 songs played, newest first. Spotify leaves out podcasts.
-    ///
-    /// # Errors
-    ///
-    /// Fails if signed out or the request fails.
+    /// Loads the last 50 songs played, newest first.
     pub async fn history(&self) -> Result<Vec<HeardTrack>> {
         let history: wire::RecentlyPlayed = self
             .get("/me/player/recently-played", &[("limit", "50")])
@@ -72,9 +64,6 @@ impl SpotifyClient {
         self.get(path, &[("limit", &SHELF_SIZE.to_string())]).await
     }
 
-    /// # Errors
-    ///
-    /// Fails if signed out or the request fails.
     pub async fn search(&self, query: &str) -> Result<SearchResults> {
         let query: String = query.trim().chars().take(MAX_QUERY_CHARS).collect();
         if query.is_empty() {
@@ -104,10 +93,6 @@ impl SpotifyClient {
     }
 
     /// Loads an album and its first page of tracks.
-    ///
-    /// # Errors
-    ///
-    /// Fails for a bad or unknown id, or if the request fails.
     pub async fn album(&self, id: &str) -> Result<AlbumDetail> {
         let path = format!("/albums/{}", ids::id(id)?);
         self.cached(|cache| &mut cache.albums, id, async {
@@ -117,9 +102,6 @@ impl SpotifyClient {
         .await
     }
 
-    /// # Errors
-    ///
-    /// Fails for a bad or unknown id, or if a request fails.
     pub async fn album_tracks(&self, id: &str, offset: u32) -> Result<Page<Track>> {
         // Spotify leaves the album out of these tracks, so load it separately.
         let album = self.album(id).await?;
@@ -138,10 +120,6 @@ impl SpotifyClient {
     }
 
     /// Loads an artist and their first page of albums.
-    ///
-    /// # Errors
-    ///
-    /// Fails for a bad or unknown id, or if a request fails.
     pub async fn artist(&self, id: &str) -> Result<ArtistDetail> {
         let path = format!("/artists/{}", ids::id(id)?);
         self.cached(|cache| &mut cache.artists, id, async {
@@ -156,9 +134,6 @@ impl SpotifyClient {
         .await
     }
 
-    /// # Errors
-    ///
-    /// Fails for a bad or unknown id, or if the request fails.
     pub async fn artist_albums(&self, id: &str, offset: u32) -> Result<Page<Card>> {
         let paging: wire::Paging<wire::Album> = self
             .get(
