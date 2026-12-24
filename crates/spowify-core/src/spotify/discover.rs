@@ -16,7 +16,7 @@ const SEARCH_LIMIT: &str = "10";
 const MAX_NAME_CHARS: usize = 100;
 const RELEASES_PER_PAGE: u32 = 10;
 /// How many artists to check for recent releases. Each one takes two requests.
-const RELEASE_ARTISTS: usize = 8;
+const RELEASE_ARTISTS: usize = 4;
 const RECENT_DAYS: i64 = 120;
 
 /// The time that top lists are based on.
@@ -131,8 +131,12 @@ impl SpotifyClient {
                             && seen.insert(release.album.id.clone())
                     })),
                     Err(error) => {
-                        let stop =
-                            matches!(error.kind, ErrorKind::RateLimited | ErrorKind::NotSignedIn);
+                        let stop = matches!(
+                            error.kind,
+                            ErrorKind::RateLimited
+                                | ErrorKind::QuotaExceeded
+                                | ErrorKind::NotSignedIn
+                        );
                         failure = Some(error);
                         if stop {
                             break 'artists;

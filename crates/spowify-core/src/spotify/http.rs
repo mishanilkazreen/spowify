@@ -1,5 +1,6 @@
 //! Sends requests to the Web API and handles retries and rate limits.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
@@ -24,27 +25,21 @@ const BACKOFF: Duration = Duration::from_millis(250);
 const BACKGROUND_GAP: Duration = Duration::from_millis(250);
 /// How long background requests wait after a limit ends.
 const BACKGROUND_REST: Duration = Duration::from_secs(30);
-const SEARCH_PATH: &str = "/search";
 
-/// When Spotify accepts requests again. Spotify doesn't say which endpoints share a quota.
+/// When Spotify accepts requests again.
 #[derive(Default)]
 pub(super) struct Limits {
     rate: Option<Instant>,
-    search_quota: Option<Instant>,
-    other_quota: Option<Instant>,
+    /// By endpoint, because Spotify doesn't say which ones share a quota.
+    quotas: HashMap<String, Instant>,
 }
 
 impl Limits {
-    fn quota(&mut self, path: &str) -> &mut Option<Instant> {
-        if path == SEARCH_PATH {
-            &mut self.search_quota
-        } else {
-            &mut self.other_quota
-        }
-    }
-
-    fn until(&mut self, path: &str) -> Option<Instant> {
-        self.rate.max(*self.quota(path))
+    /// Returns when the longest limit ends, and whether it is a used-up quota.
+    fn until(&self, path: &str) -> Option<(Instant, bool)> {
+        let quota = self.quotas.get(&without_ids(path)).copied();
+        let until = self.rate.max(quota)?;
+        Some((until, quota == Some(until)))
     }
 }
 
@@ -144,6 +139,7 @@ impl SpotifyClient {
             let response = request.send().await.map_err(|_| unreachable())?;
 
             let status = response.status();
+            tracing::debug!(%method, path = %without_ids(path), status = status.as_u16(), "Spotify request");
             if status.is_success() {
                 return Ok(response);
             }
@@ -157,8 +153,12 @@ impl SpotifyClient {
                     .json::<ErrorBody>()
                     .await
                     .is_ok_and(|body| body.error.reason.as_deref() == Some("QUOTA_EXCEEDED"));
+                tracing::warn!(%method, path = %without_ids(path), quota, wait_secs = wait.as_secs(), "Spotify limit reached");
                 self.remember_limit(path, quota, wait);
-                let retry = safe && !quota && !self.background && wait <= SHORT_WAIT;
+                let retry = safe && !self.background && wait <= SHORT_WAIT;
+                if quota {
+                    return Err(quota_exceeded(wait));
+                }
                 if !retry || rate_limit_retries == RATE_LIMIT_RETRIES {
                     return Err(rate_limited(wait));
                 }
@@ -176,18 +176,22 @@ impl SpotifyClient {
 
     fn remember_limit(&self, path: &str, quota: bool, wait: Duration) {
         let mut limits = lock(&self.inner.limits);
-        let limit = if quota {
-            limits.quota(path)
+        let until = Instant::now() + wait;
+        if quota {
+            let known = limits.quotas.entry(without_ids(path)).or_insert(until);
+            *known = until.max(*known);
         } else {
-            &mut limits.rate
-        };
-        *limit = (*limit).max(Some(Instant::now() + wait));
+            limits.rate = limits.rate.max(Some(until));
+        }
     }
 
     /// Waits for a short limit to end. Background requests fail at any limit.
     async fn wait_for_limit(&self, path: &str) -> Result<()> {
         let mut waits = 0;
-        while let Some(left) = self.limit_left(path) {
+        while let Some((left, quota)) = self.limit_left(path) {
+            if quota {
+                return Err(quota_exceeded(left));
+            }
             if self.background || left > SHORT_WAIT || waits == RATE_LIMIT_RETRIES {
                 return Err(rate_limited(left));
             }
@@ -197,13 +201,13 @@ impl SpotifyClient {
         Ok(())
     }
 
-    fn limit_left(&self, path: &str) -> Option<Duration> {
-        let mut until = lock(&self.inner.limits).until(path)?;
+    fn limit_left(&self, path: &str) -> Option<(Duration, bool)> {
+        let (mut until, quota) = lock(&self.inner.limits).until(path)?;
         if self.background {
             until += BACKGROUND_REST;
         }
         let left = until.saturating_duration_since(Instant::now());
-        (!left.is_zero()).then_some(left)
+        (!left.is_zero()).then_some((left, quota))
     }
 
     /// Waits until no other request is running. Hold the guard until the request ends.
@@ -243,9 +247,42 @@ pub(super) fn rate_limited(wait: Duration) -> AppError {
         retry_after_secs: Some(secs),
         ..AppError::new(
             ErrorKind::RateLimited,
-            "Spotify is limiting requests. Try again later.",
+            format!(
+                "Spotify is limiting requests. Try again in {}.",
+                wait_text(secs)
+            ),
         )
     }
+}
+
+fn quota_exceeded(wait: Duration) -> AppError {
+    let error = rate_limited(wait);
+    let left = wait_text(error.retry_after_secs.unwrap_or_default());
+    AppError {
+        kind: ErrorKind::QuotaExceeded,
+        message: format!("Spotify's limit for this is used up. Try again in {left}."),
+        ..error
+    }
+}
+
+/// Formats a wait in seconds, minutes or hours, rounded up.
+fn wait_text(secs: u64) -> String {
+    match secs {
+        0..=90 => format!("{secs} s"),
+        91..=5400 => format!("{} min", secs.div_ceil(60)),
+        _ => format!("{} hr", secs.div_ceil(3600)),
+    }
+}
+
+/// Replaces the ID in a path with `{id}`.
+fn without_ids(path: &str) -> String {
+    let mut parts: Vec<_> = path.split('/').collect();
+    if let [_, "albums" | "artists" | "playlists" | "users", id, ..] = parts[..]
+        && !id.is_empty()
+    {
+        parts[2] = "{id}";
+    }
+    parts.join("/")
 }
 
 pub(super) fn unreachable() -> AppError {
@@ -312,6 +349,23 @@ mod tests {
         assert_eq!(server.api_requests().len(), 2);
     }
 
+    #[test]
+    fn waits_are_rounded_up() {
+        assert_eq!(wait_text(30), "30 s");
+        assert_eq!(wait_text(121), "3 min");
+        assert_eq!(wait_text(7201), "3 hr");
+    }
+
+    #[test]
+    fn logged_paths_have_no_ids() {
+        assert_eq!(
+            without_ids("/playlists/4ez/tracks"),
+            "/playlists/{id}/tracks"
+        );
+        assert_eq!(without_ids("/artists/4ez"), "/artists/{id}");
+        assert_eq!(without_ids("/me/top/artists"), "/me/top/artists");
+    }
+
     #[tokio::test]
     async fn retries_a_read_after_a_short_wait() {
         let server = server(vec![Reply::new(429, "").retry_after(0), Reply::json("{}")]).await;
@@ -336,9 +390,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_spent_quota_only_blocks_searches_or_the_rest() {
+    async fn a_spent_quota_only_blocks_its_own_endpoint() {
         let quota = r#"{"error":{"status":429,"reason":"QUOTA_EXCEEDED"}}"#;
-        for (limited, open) in [("/search", "/me"), ("/me", "/search")] {
+        for (limited, open) in [("/search", "/me"), ("/artists/a/albums", "/artists/a")] {
             let server = Server::api(move |request| {
                 if request.path == limited {
                     Reply::new(429, quota).retry_after(120)
@@ -351,7 +405,7 @@ mod tests {
 
             for _ in 0..2 {
                 let result = client.send(Method::GET, limited, &[], None).await;
-                assert_eq!(result.unwrap_err().kind, ErrorKind::RateLimited);
+                assert_eq!(result.unwrap_err().kind, ErrorKind::QuotaExceeded);
             }
             client.send(Method::GET, open, &[], None).await.unwrap();
 
@@ -418,12 +472,15 @@ mod tests {
     #[tokio::test]
     async fn never_retries_a_spent_quota_or_a_limited_write() {
         let quota = r#"{"error":{"status":429,"reason":"QUOTA_EXCEEDED"}}"#;
-        for (method, body) in [(Method::GET, quota), (Method::POST, "")] {
+        for (method, body, kind) in [
+            (Method::GET, quota, ErrorKind::QuotaExceeded),
+            (Method::POST, "", ErrorKind::RateLimited),
+        ] {
             let server = server(vec![Reply::new(429, body).retry_after(0)]).await;
 
             let error = call(&server, method).await.unwrap_err();
 
-            assert_eq!(error.kind, ErrorKind::RateLimited);
+            assert_eq!(error.kind, kind);
             assert_eq!(server.api_requests().len(), 1);
         }
     }

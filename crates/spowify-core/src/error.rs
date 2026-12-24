@@ -8,6 +8,8 @@ pub enum ErrorKind {
     Forbidden,
     NotFound,
     RateLimited,
+    /// The app's quota is used up, so nothing should retry by itself.
+    QuotaExceeded,
     Network,
     InvalidInput,
     Internal,

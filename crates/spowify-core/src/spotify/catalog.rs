@@ -2,9 +2,10 @@
 
 use std::collections::HashSet;
 
-use crate::error::Result;
+use crate::error::{ErrorKind, Result};
 use crate::model::Track;
 
+use super::cache::LONG_LIFETIME;
 use super::views::{
     self, AlbumDetail, ArtistDetail, Card, HeardTrack, HomeFeed, Page, SearchResults,
 };
@@ -190,17 +191,33 @@ impl SpotifyClient {
 
     /// Loads an artist and their first page of albums.
     pub async fn artist(&self, id: &str) -> Result<ArtistDetail> {
-        let path = format!("/artists/{}", ids::id(id)?);
         self.cached(|cache| &mut cache.artists, id, async {
-            let (artist, albums) = tokio::try_join!(
-                self.get::<wire::Artist>(&path, &[]),
-                self.artist_albums(id, 0)
-            )?;
-            let card = views::artist_card(artist)
-                .ok_or_else(|| internal("Spotify sent an unexpected response."))?;
+            let (card, albums) = tokio::join!(self.artist_card(id), self.artist_albums(id, 0));
+            let card = card?;
+            // Albums have their own quota. The rest of the artist is still useful.
+            let albums = match albums {
+                Err(error) if error.kind == ErrorKind::QuotaExceeded => Page {
+                    items: Vec::new(),
+                    total: 0,
+                    next_offset: None,
+                },
+                albums => albums?,
+            };
             Ok(ArtistDetail { card, albums })
         })
         .await
+    }
+
+    /// Loads an artist's name and picture.
+    pub async fn artist_card(&self, id: &str) -> Result<Card> {
+        let path = format!("/artists/{}", ids::id(id)?);
+        let load = async {
+            let artist = self.get::<wire::Artist>(&path, &[]).await?;
+            views::artist_card(artist)
+                .ok_or_else(|| internal("Spotify sent an unexpected response."))
+        };
+        self.cached_for(LONG_LIFETIME, |cache| &mut cache.artist_cards, id, load)
+            .await
     }
 
     pub async fn artist_albums(&self, id: &str, offset: u32) -> Result<Page<Card>> {
