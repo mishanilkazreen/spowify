@@ -1,9 +1,20 @@
 name: CI
 
+# macOS minutes cost ten times as much as Linux ones, so pull requests skip macOS. It runs once a
+# change is on main, or when started by hand from the Actions page.
 on:
   pull_request:
+    paths: &code
+      - "crates/**"
+      - "assets/**"
+      - ".cargo/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci.yml"
   push:
     branches: [main]
+    paths: *code
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,43 +23,35 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-jobs:
-  frontend:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run build
+env:
+  CARGO_TERM_COLOR: always
+  # Smaller builds and caches.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
+jobs:
   rust:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
-      # The first line is what Tauri needs, the second what Slint needs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Linux libraries
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev build-essential \
-            libfontconfig-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev
-      - uses: dtolnay/rust-toolchain@stable
+          sudo apt-get install -y --no-install-recommends libfontconfig-dev libxkbcommon-dev
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      # Tauri checks that the built frontend folder exists at compile time.
-      - run: mkdir -p dist
-        shell: bash
-      - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+          # Pull requests can read main's cache, but not each other's.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy -p spowify-core -p spowify-native --all-targets --locked -- -D warnings
+      - run: cargo test -p spowify-core -p spowify-native --locked
