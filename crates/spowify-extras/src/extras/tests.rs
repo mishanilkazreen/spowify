@@ -75,12 +75,14 @@ async fn an_approval_can_be_cancelled() {
         async {
             is_open.await.unwrap();
             setup.wait_for(Status::Approving).await;
+            assert!(setup.choices.saved.lock().unwrap().is_empty());
             setup.extras.cancel();
         }
     );
 
     assert_eq!(accepted.unwrap_err().kind, ErrorKind::NotSignedIn);
     setup.wait_for(Status::NeedsApproval).await;
+    assert!(setup.choices.saved.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -250,24 +252,34 @@ async fn a_finished_approval_cannot_undo_a_later_choice() {
 }
 
 #[tokio::test]
-async fn declining_while_accept_saves_stops_the_approval() {
-    let setup = Setup::new(ExtrasChoice::NotAsked, None);
+async fn a_slow_accept_does_not_overwrite_a_newer_decline() {
+    let (accounts, _request) = http_server("200 OK", "", r#"{"access_token":"t"}"#).await;
+    let setup = Setup::in_folder(folder(), ExtrasChoice::NotAsked, None, approval(accounts));
     let gate = hold_next_save_of_choice(&setup);
 
-    let (accepted, declined, ()) = tokio::join!(
-        setup.extras.accept(|_| panic!("the browser must not open")),
-        setup.extras.decline(),
+    let (accepted, declined) = tokio::join!(
+        setup.extras.accept(|url| {
+            visit(url);
+            Ok(())
+        }),
         async {
-            settle().await;
-            gate.notify_one();
+            // The gate is taken once accepting has started to save.
+            while setup.choices.gate.lock().unwrap().is_some() {
+                settle().await;
+            }
+            let (declined, ()) = tokio::join!(setup.extras.decline(), async {
+                settle().await;
+                gate.notify_one();
+            });
+            declined
         }
     );
-
-    assert_eq!(accepted.unwrap_err().kind, ErrorKind::NotSignedIn);
+    accepted.unwrap();
     declined.unwrap();
     setup.wait_for(Status::Declined).await;
+
     let saved = setup.choices.saved.lock().unwrap();
-    assert_eq!(saved.last(), Some(&ExtrasChoice::Declined));
+    assert_eq!(*saved, [ACCEPTED, ExtrasChoice::Declined]);
 }
 
 #[tokio::test]

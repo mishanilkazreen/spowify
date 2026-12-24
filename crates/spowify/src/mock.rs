@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use spowify_core::spotify::{
     PlaylistDetail, PlaylistEdit, PlaylistSettings, Profile, Release, ReleaseGroup, RemoteCommand,
     SearchKind, SearchResults, TimeRange, TrackRow,
 };
-use spowify_core::{PlaylistLayout, Preferences, SetupStatus};
+use spowify_core::{ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
 use tokio::sync::watch;
 
 use crate::backend::{Backend, Command, SongEdit};
@@ -419,6 +419,12 @@ pub struct Mock {
     first_run: bool,
     /// Makes the next change to a playlist fail.
     refuses: AtomicBool,
+    /// True if the signed-in account has no Premium.
+    free: AtomicBool,
+    extras: Mutex<ExtrasChoice>,
+    extras_account: Mutex<Option<String>>,
+    /// How often the extra features were turned on.
+    extras_accepted: AtomicU32,
 }
 
 fn device(id: &str, name: &str, kind: &str) -> ConnectDevice {
@@ -495,6 +501,14 @@ impl Mock {
             elsewhere: Mutex::default(),
             fail_songs: AtomicBool::new(scenario == Scenario::Error),
             refuses: AtomicBool::new(false),
+            free: AtomicBool::new(false),
+            extras: Mutex::new(if signed_in {
+                ExtrasChoice::Accepted
+            } else {
+                ExtrasChoice::NotAsked
+            }),
+            extras_account: Mutex::default(),
+            extras_accepted: AtomicU32::new(0),
             first_run: scenario == Scenario::Setup,
         };
         if signed_in {
@@ -513,6 +527,21 @@ impl Mock {
     #[cfg(test)]
     pub fn refuse_next_edit(&self) {
         self.refuses.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub fn make_free(&self) {
+        self.free.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub fn extras_account(&self) -> Option<String> {
+        lock(&self.extras_account).clone()
+    }
+
+    #[cfg(test)]
+    pub fn extras_accepted(&self) -> u32 {
+        self.extras_accepted.load(Ordering::SeqCst)
     }
 
     /// Returns everything whose name contains the text.
@@ -722,7 +751,8 @@ impl Backend for Mock {
     }
 
     async fn account_problem(&self) -> Option<AccountProblem> {
-        None
+        let free = self.free.load(Ordering::SeqCst);
+        free.then_some(AccountProblem::NoPremium)
     }
 
     async fn preferences(&self) -> Preferences {
@@ -1156,6 +1186,32 @@ impl Backend for Mock {
             | Command::SavePreferences(_)
             | Command::SavePlaylistLayout(_) => {}
         }
+        Ok(())
+    }
+
+    async fn extras_choice(&self) -> Option<ExtrasChoice> {
+        Some(*lock(&self.extras))
+    }
+
+    fn set_extras_account(&self, account: Option<&str>) {
+        *lock(&self.extras_account) = account.map(str::to_owned);
+    }
+
+    async fn accept_extras(&self) -> Result<()> {
+        self.pause_like_a_person().await;
+        *lock(&self.extras) = ExtrasChoice::Accepted;
+        self.extras_accepted.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn decline_extras(&self) -> Result<()> {
+        *lock(&self.extras) = ExtrasChoice::Declined;
+        Ok(())
+    }
+
+    async fn forget_extras(&self) -> Result<()> {
+        *lock(&self.extras) = ExtrasChoice::NotAsked;
+        *lock(&self.extras_account) = None;
         Ok(())
     }
 }

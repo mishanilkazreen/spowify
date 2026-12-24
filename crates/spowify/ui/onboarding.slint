@@ -2,7 +2,8 @@
 import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, Icon, Label, TextButton } from "controls.slint";
+import { Button, Icon, Label, Press, TextButton } from "controls.slint";
+import { TickBox } from "menu.slint";
 import { ClientIdField, KeyField } from "setup_parts.slint";
 import { Logo } from "logo.slint";
 import { DragBar, WindowButtons } from "topbar.slint";
@@ -353,6 +354,70 @@ component SignIn inherits VerticalLayout {
     }
 }
 
+component Tick inherits Press {
+    in property <string> text;
+    label: text;
+    checkable: true;
+    height: Theme.control-height;
+    border-radius: Theme.radius;
+    tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
+    HorizontalLayout {
+        padding-left: Theme.gap-medium;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        TickBox { ticked: root.checked; }
+        Label { text: root.text; font-weight: Theme.strong; horizontal-stretch: 1; }
+    }
+}
+
+component Extras inherits VerticalLayout {
+    property <bool> waiting: Setup.busy;
+    spacing: 10px;
+    Title { text: "Add extra features?"; }
+    Box {
+        Label { text: "They add:"; font-weight: Theme.strong; }
+        for feature in ["Play counts and monthly listeners", "Profile pictures", "Playlists made for you", "Friend activity"]: HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Icon { source: Icons.check; size: Theme.icon-small; tone: Theme.accent; }
+            }
+            Line { horizontal-stretch: 1; text: feature; }
+        }
+    }
+    Tick {
+        text: "Turn on extra features";
+        checked: Setup.extras-ticked;
+        enabled: !root.waiting;
+        clicked => { Setup.extras-ticked = !Setup.extras-ticked; }
+    }
+    Words { text: "This is unofficial. Spotify hasn't approved it, and it could put your account at risk."; }
+    if root.waiting: Waiting { text: "Waiting for Spotify..."; }
+    if Setup.extras-ticked && Setup.error == "": Words {
+        text: "Your browser opens once more. Press Agree, then come back here.";
+        color: Theme.text;
+    }
+    if Setup.error != "": Problem { }
+    Action {
+        text: root.waiting ? "Open the browser again"
+            : Setup.error != "" && Setup.extras-ticked ? "Try again"
+            : "Continue";
+        main: true;
+        clicked => { Setup.extras-continue(); }
+        init => { self.take-focus(); }
+    }
+    Quiet {
+        text: root.waiting ? "Cancel" : "Do this later";
+        clicked => {
+            if (root.waiting) {
+                Setup.extras-cancel();
+            } else {
+                Setup.later();
+            }
+        }
+    }
+}
+
 component Player inherits VerticalLayout {
     property <SoloistStage> stage: Setup.soloist;
     property <bool> downloading: stage == SoloistStage.installing;
@@ -659,6 +724,7 @@ export component SetupScreen inherits Rectangle {
                 if Setup.step == SetupStep.welcome: Welcome { }
                 if Setup.step == SetupStep.app: DeveloperApp { }
                 if Setup.step == SetupStep.sign-in: SignIn { }
+                if Setup.step == SetupStep.extras: Extras { }
                 if Setup.step == SetupStep.player: Player { }
                 if Setup.step == SetupStep.pairing: Pairing { }
                 if Setup.step == SetupStep.done: Done { }

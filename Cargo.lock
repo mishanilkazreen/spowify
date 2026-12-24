@@ -5909,6 +5909,7 @@ dependencies = [
  "slint",
  "slint-build",
  "spowify-core",
+ "spowify-extras",
  "tokio",
  "tracing",
  "tracing-subscriber",

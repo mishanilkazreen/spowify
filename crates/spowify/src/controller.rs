@@ -65,6 +65,19 @@ pub enum HomeFound {
     },
 }
 
+/// Something to do with the extra features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtrasAction {
+    /// Connects them for the signed-in account, if it has Premium.
+    Connect,
+    Disconnect,
+    /// Turns them on, which opens the browser.
+    Accept,
+    Decline,
+    /// Stops them and forgets the choice.
+    Forget,
+}
+
 /// A step of setting up whose result the interface waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupAction {
@@ -75,6 +88,7 @@ pub enum SetupAction {
 
 pub enum Request {
     Do(Command),
+    Extras(ExtrasAction),
     CheckAccount,
     Profile,
     History,
@@ -205,6 +219,8 @@ pub enum Event {
     Failed(AppError),
     SignInEnded(Result<()>),
     SetupEnded(SetupAction, Result<()>),
+    /// The end of [`ExtrasAction::Accept`].
+    ExtrasEnded(Result<()>),
     Account(Option<AccountProblem>),
     Profile(Result<Profile>),
     History(Result<Vec<HeardTrack>>),
@@ -369,6 +385,7 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
         Request::Do(command @ Command::SaveSoloistKey(_)) => {
             Event::SetupEnded(SetupAction::Key, backend.run(command).await)
         }
+        Request::Extras(action) => return extras(backend, action).await,
         Request::CheckAccount => Event::Account(backend.account_problem().await),
         Request::Do(Command::SetSaved { uri, saved }) => {
             let command = Command::SetSaved {
@@ -558,6 +575,50 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
     })
 }
 
+async fn extras<B: Backend>(backend: &B, action: ExtrasAction) -> Option<Event> {
+    let result = match action {
+        ExtrasAction::Accept => {
+            return Some(Event::ExtrasEnded(accept_extras(backend).await));
+        }
+        ExtrasAction::Connect => connect_extras(backend).await,
+        ExtrasAction::Disconnect => {
+            backend.set_extras_account(None);
+            Ok(())
+        }
+        ExtrasAction::Decline => backend.decline_extras().await,
+        ExtrasAction::Forget => backend.forget_extras().await,
+    };
+    // The app works without the extra features, so these failures aren't shown.
+    if let Err(error) = result {
+        tracing::warn!(%error, "could not update the extra features");
+    }
+    None
+}
+
+/// Gives the extra features the signed-in account. They must never get one without Premium.
+async fn connect_extras<B: Backend>(backend: &B) -> Result<()> {
+    match backend.account_problem().await {
+        Some(AccountProblem::NoPremium) => Err(AppError::new(
+            ErrorKind::PremiumRequired,
+            "Spotify Premium is needed for this.",
+        )),
+        Some(AccountProblem::Refused) => Err(AppError::new(
+            ErrorKind::Forbidden,
+            "Spotify refused this account.",
+        )),
+        None => {
+            let account = backend.profile().await?.id;
+            backend.set_extras_account(Some(&account));
+            Ok(())
+        }
+    }
+}
+
+async fn accept_extras<B: Backend>(backend: &B) -> Result<()> {
+    connect_extras(backend).await?;
+    backend.accept_extras().await
+}
+
 /// Lists an artist's songs among the user's most played, those of the last weeks first.
 async fn top_songs_by<B: Backend>(backend: &B, id: &str) -> Result<Vec<Track>> {
     let mut songs: Vec<Track> = Vec::new();
@@ -700,6 +761,34 @@ mod tests {
             event,
             Some(Event::SetupEnded(SetupAction::ClientId, Ok(())))
         ));
+    }
+
+    #[tokio::test]
+    async fn the_extra_features_never_get_an_account_without_premium() {
+        let mock = Mock::new(Scenario::Ready);
+        mock.make_free();
+
+        let event = handle(&mock, Request::Extras(ExtrasAction::Accept)).await;
+        let connected = handle(&mock, Request::Extras(ExtrasAction::Connect)).await;
+
+        assert!(matches!(
+            event,
+            Some(Event::ExtrasEnded(Err(error))) if error.kind == ErrorKind::PremiumRequired
+        ));
+        assert!(connected.is_none());
+        assert_eq!(mock.extras_account(), None);
+        assert_eq!(mock.extras_accepted(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_extra_features_get_a_premium_account_before_they_start() {
+        let mock = Mock::new(Scenario::Ready);
+
+        let event = handle(&mock, Request::Extras(ExtrasAction::Accept)).await;
+
+        assert!(matches!(event, Some(Event::ExtrasEnded(Ok(())))));
+        assert_eq!(mock.extras_account().as_deref(), Some("robin"));
+        assert_eq!(mock.extras_accepted(), 1);
     }
 
     #[tokio::test]

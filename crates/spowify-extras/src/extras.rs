@@ -54,7 +54,7 @@ pub enum Failure {
     Unfinished,
     #[error("That is a different Spotify account from the one you signed in with.")]
     WrongAccount,
-    #[error("Couldn't reach Spotify. Trying again soon.")]
+    #[error("Couldn't reach Spotify.")]
     Network,
     #[error("Couldn't save the files that the extra features need.")]
     Storage,
@@ -179,15 +179,11 @@ impl<C: Connector> Extras<C> {
         });
     }
 
-    /// Turns the extra features on and asks the user to approve in the browser. Don't drop it
+    /// Asks the user to approve in the browser, then turns the extra features on. Don't drop it
     /// unfinished.
     pub async fn accept(&self, open_url: impl FnOnce(&str) -> Result<()>) -> Result<()> {
         let shared = &self.shared;
         let mine = shared.begin_approval();
-        if let Err(error) = shared.save_choice().await {
-            shared.finish_approval(mine, None);
-            return Err(error);
-        }
         Mark::clear(&shared.mark);
         let approval = async {
             let _port = shared.approval_port.lock().await;
@@ -201,7 +197,8 @@ impl<C: Connector> Extras<C> {
         if !shared.finish_approval(mine, token.as_ref().ok().cloned()) {
             return Err(cancelled());
         }
-        token.map(drop)
+        token?;
+        shared.save_choice().await
     }
 
     /// Cancels the approval in progress, if there is one.
@@ -284,8 +281,8 @@ impl<C: Connector> Drop for Extras<C> {
 /// Returns the status if there is no reason to connect.
 fn idle_status(wanted: &Wanted) -> Option<Status> {
     match wanted.choice {
-        ExtrasChoice::Declined => Some(Status::Declined),
         _ if wanted.approving => Some(Status::Approving),
+        ExtrasChoice::Declined => Some(Status::Declined),
         ExtrasChoice::NotAsked => Some(Status::NeedsApproval),
         ExtrasChoice::Accepted if wanted.account.is_none() => Some(Status::SignedOut),
         ExtrasChoice::Accepted => None,
@@ -332,13 +329,12 @@ impl<C: Connector> Shared<C> {
         }
     }
 
-    /// Turns the choice on and returns the number of a new approval.
+    /// Starts a new approval and returns its number.
     fn begin_approval(&self) -> u64 {
         let mut mine = 0;
         self.wanted.send_modify(|wanted| {
             wanted.approval += 1;
             mine = wanted.approval;
-            wanted.choice = ExtrasChoice::Accepted;
             wanted.approving = true;
         });
         mine
@@ -351,6 +347,9 @@ impl<C: Connector> Shared<C> {
                 return false;
             }
             wanted.approving = false;
+            if token.is_some() {
+                wanted.choice = ExtrasChoice::Accepted;
+            }
             wanted.token = token;
             wanted.attempt += 1;
             true

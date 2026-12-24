@@ -6,9 +6,10 @@ use spowify_core::spotify::SpotifyClient;
 use crate::{SetupStep, SoloistStage};
 
 /// The steps that are counted on screen, in order.
-pub const NUMBERED: [SetupStep; 4] = [
+pub const NUMBERED: [SetupStep; 5] = [
     SetupStep::App,
     SetupStep::SignIn,
+    SetupStep::Extras,
     SetupStep::Player,
     SetupStep::Pairing,
 ];
@@ -18,6 +19,8 @@ pub const NUMBERED: [SetupStep; 4] = [
 pub struct Facts {
     pub has_client_id: bool,
     pub signed_in: bool,
+    /// True if the user still has to choose about the extra features.
+    pub ask_extras: bool,
     pub stage: SoloistStage,
     pub player: PlayerSetup,
 }
@@ -34,6 +37,9 @@ pub fn at_start(facts: Facts) -> Option<SetupStep> {
     }
     if !facts.has_client_id {
         return Some(SetupStep::App);
+    }
+    if facts.ask_extras {
+        return Some(SetupStep::Extras);
     }
     if facts.player != PlayerSetup::Pending {
         return Some(SetupStep::Closed);
@@ -53,6 +59,9 @@ pub fn at_start(facts: Facts) -> Option<SetupStep> {
 
 /// Returns the step that follows signing in.
 pub fn after_sign_in(facts: Facts) -> SetupStep {
+    if facts.ask_extras {
+        return SetupStep::Extras;
+    }
     match facts.player {
         PlayerSetup::Later => SetupStep::Closed,
         PlayerSetup::Done => SetupStep::Done,
@@ -114,6 +123,7 @@ mod tests {
     const NEW: Facts = Facts {
         has_client_id: false,
         signed_in: false,
+        ask_extras: false,
         stage: SoloistStage::NotInstalled,
         player: PlayerSetup::Pending,
     };
@@ -182,6 +192,24 @@ mod tests {
             after(SoloistStage::NotInstalled, PlayerSetup::Later),
             SetupStep::Closed
         );
+    }
+
+    #[test]
+    fn the_extra_features_are_asked_about_right_after_signing_in() {
+        let unasked = Facts {
+            ask_extras: true,
+            ..SIGNED_IN
+        };
+        assert_eq!(after_sign_in(unasked), SetupStep::Extras);
+        for player in [PlayerSetup::Pending, PlayerSetup::Later, PlayerSetup::Done] {
+            let facts = Facts { player, ..unasked };
+            assert_eq!(at_start(facts), Some(SetupStep::Extras), "{player:?}");
+        }
+        let signed_out = Facts {
+            signed_in: false,
+            ..unasked
+        };
+        assert_eq!(at_start(signed_out), Some(SetupStep::SignIn));
     }
 
     #[test]

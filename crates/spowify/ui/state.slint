@@ -72,7 +72,7 @@ export enum SoloistStage {
 }
 
 // The full-window setup. `closed` shows the app.
-export enum SetupStep { closed, welcome, app, sign-in, player, pairing, done }
+export enum SetupStep { closed, welcome, app, sign-in, extras, player, pairing, done }
 
 // Why the signed-in account can't be used.
 export enum Blocked { none, free, refused }
@@ -162,6 +162,8 @@ export global Setup {
     in property <Blocked> blocked;
     // True if the user chose to set up the player later.
     in property <bool> player-later;
+    // The tick box of the extra features.
+    in-out property <bool> extras-ticked: true;
     // True once pairing has taken long enough to offer help.
     in-out property <bool> pairing-stuck;
 
@@ -173,6 +175,8 @@ export global Setup {
     callback open-key-page();
     callback copy-address();
     callback later();
+    callback extras-continue();
+    callback extras-cancel();
     callback resume();
     callback finish();
     callback edit-key();

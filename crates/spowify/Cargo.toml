@@ -28,6 +28,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 spowify-core = { path = "../spowify-core" }
+spowify-extras = { path = "../spowify-extras" }
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.19.1"

@@ -1,9 +1,9 @@
 use i_slint_backend_testing::AccessibleRole;
-use spowify_core::PlayerSetup;
 use spowify_core::spotify::AccountProblem;
+use spowify_core::{ExtrasChoice, PlayerSetup};
 
 use super::*;
-use crate::controller::SetupAction;
+use crate::controller::{ExtrasAction, SetupAction};
 use crate::{Blocked, Clipboard, Setup, SetupStep};
 
 const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -36,7 +36,31 @@ fn new_user() -> Harness {
     app
 }
 
+/// Returns a window of a user who hasn't chosen about the extra features.
+fn unasked_user(player_setup: PlayerSetup) -> Harness {
+    let app = new_user();
+    app.ui.apply_preferences(Preferences {
+        player_setup,
+        ..Preferences::default()
+    });
+    app.ui.apply_extras_choice(Some(ExtrasChoice::NotAsked));
+    app
+}
+
 impl Harness {
+    /// Returns what was asked of the extra features.
+    fn extras_actions(&self) -> Vec<ExtrasAction> {
+        let actions = self.sent().into_iter().filter_map(|request| match request {
+            Request::Extras(action) => Some(action),
+            _ => None,
+        });
+        actions.collect()
+    }
+
+    fn step_number(&self) -> i32 {
+        self.window.global::<Setup>().get_step_number()
+    }
+
     fn step(&self) -> SetupStep {
         self.window.global::<Setup>().get_step()
     }
@@ -89,7 +113,7 @@ impl Harness {
 
 #[test]
 fn a_new_user_walks_through_every_step() {
-    let app = new_user();
+    let app = unasked_user(PlayerSetup::Pending);
     app.update(false, false, SoloistStatus::NotInstalled);
     assert_eq!(app.step(), SetupStep::Welcome);
 
@@ -122,7 +146,14 @@ fn a_new_user_walks_through_every_step() {
             .any(|request| matches!(request, Request::CheckAccount))
     );
     app.ui.event(Event::Account(None));
+    assert_eq!(app.step(), SetupStep::Extras);
+    assert_eq!(app.step_number(), 3);
+    app.activate_button("Continue");
+    assert_eq!(app.extras_actions(), [ExtrasAction::Accept]);
+    assert!(app.button("Open the browser again").is_some());
+    app.ui.event(Event::ExtrasEnded(Ok(())));
     assert_eq!(app.step(), SetupStep::Player);
+    assert_eq!(app.step_number(), 4);
 
     app.activate_button("Download the player");
     assert!(matches!(app.commands()[..], [Command::InstallSoloist]));
@@ -500,4 +531,162 @@ fn the_keyboard_stays_inside_the_setup() {
     assert_eq!(app.window.global::<Search>().get_text(), "");
     assert_eq!(app.step(), SetupStep::Welcome);
     assert!(app.searched().is_empty());
+}
+
+/// Starts the app of a user from before the extra features and turns them on.
+fn sees_only_the_extra_features(player_setup: PlayerSetup) {
+    let app = unasked_user(player_setup);
+    app.update(true, true, SoloistStatus::Starting);
+    assert_eq!(app.step(), SetupStep::Extras);
+    assert_eq!(app.step_number(), 0, "it isn't one of several");
+    app.update(true, true, ready());
+    assert_eq!(app.step(), SetupStep::Extras);
+
+    app.activate_button("Continue");
+    app.ui.event(Event::ExtrasEnded(Ok(())));
+
+    assert_eq!(app.step(), SetupStep::Closed);
+}
+
+#[test]
+fn a_paired_user_sees_only_the_extra_features_step() {
+    sees_only_the_extra_features(PlayerSetup::Done);
+}
+
+#[test]
+fn a_user_who_postponed_the_player_sees_only_the_extra_features_step() {
+    sees_only_the_extra_features(PlayerSetup::Later);
+}
+
+#[test]
+fn a_user_paired_before_it_was_saved_sees_only_the_extra_features_step() {
+    sees_only_the_extra_features(PlayerSetup::Pending);
+}
+
+#[test]
+fn an_unfinished_player_setup_goes_on_after_the_extra_features() {
+    let app = unasked_user(PlayerSetup::Pending);
+    app.update(true, true, SoloistStatus::Starting);
+    app.activate_button("Turn on extra features");
+    app.activate_button("Continue");
+    assert_eq!(app.step(), SetupStep::Closed);
+
+    app.update(true, true, SoloistStatus::NeedsKey);
+
+    assert_eq!(app.step(), SetupStep::Player);
+}
+
+#[test]
+fn unticking_the_box_turns_the_extra_features_down() {
+    let app = unasked_user(PlayerSetup::Done);
+    app.update(true, true, ready());
+    app.sent();
+
+    app.activate_button("Turn on extra features");
+    assert!(!app.window.global::<Setup>().get_extras_ticked());
+    app.activate_button("Continue");
+
+    assert_eq!(app.step(), SetupStep::Closed);
+    assert_eq!(app.extras_actions(), [ExtrasAction::Decline]);
+    app.update(true, true, ready());
+    assert_eq!(app.step(), SetupStep::Closed);
+}
+
+#[test]
+fn a_failed_approval_can_be_retried_or_left() {
+    let app = unasked_user(PlayerSetup::Done);
+    app.update(true, true, ready());
+    app.activate_button("Continue");
+    let failed = AppError::new(ErrorKind::Network, "No answer.");
+    app.ui.event(Event::ExtrasEnded(Err(failed)));
+    assert_eq!(app.step(), SetupStep::Extras);
+    assert_eq!(app.card_error(), "No answer.");
+    app.sent();
+
+    app.activate_button("Try again");
+    assert_eq!(app.extras_actions(), [ExtrasAction::Accept]);
+    assert_eq!(app.card_error(), "");
+    let failed = AppError::new(ErrorKind::Network, "Still none.");
+    app.ui.event(Event::ExtrasEnded(Err(failed)));
+    app.activate_button("Do this later");
+
+    assert_eq!(app.step(), SetupStep::Closed);
+    assert_eq!(app.extras_actions(), [ExtrasAction::Forget]);
+    app.update(true, true, ready());
+    assert_eq!(app.step(), SetupStep::Closed, "asked again next time only");
+}
+
+#[test]
+fn cancelling_the_approval_stays_on_the_step() {
+    let app = unasked_user(PlayerSetup::Done);
+    app.update(true, true, ready());
+    app.activate_button("Continue");
+    app.sent();
+
+    app.activate_button("Cancel");
+    assert_eq!(app.extras_actions(), [ExtrasAction::Forget]);
+    let cancelled = AppError::new(ErrorKind::NotSignedIn, "The approval was cancelled.");
+    app.ui.event(Event::ExtrasEnded(Err(cancelled)));
+
+    assert_eq!(app.step(), SetupStep::Extras);
+    assert_eq!(app.card_error(), "");
+    assert!(app.button("Continue").is_some());
+}
+
+#[test]
+fn signing_out_asks_about_the_extra_features_again() {
+    let app = unasked_user(PlayerSetup::Done);
+    app.ui.apply_extras_choice(Some(ExtrasChoice::Declined));
+    app.update(true, true, ready());
+    assert_eq!(app.step(), SetupStep::Closed);
+    app.sent();
+
+    app.update(true, false, ready());
+    assert_eq!(app.extras_actions(), [ExtrasAction::Forget]);
+    app.sign_in_from_setup(ready());
+    app.ui.event(Event::Account(None));
+
+    assert_eq!(app.step(), SetupStep::Extras);
+}
+
+#[test]
+fn accepted_extra_features_connect_at_the_start() {
+    let app = unasked_user(PlayerSetup::Done);
+    app.ui.apply_extras_choice(Some(ExtrasChoice::Accepted));
+
+    app.update(true, true, ready());
+
+    assert_eq!(app.step(), SetupStep::Closed);
+    assert_eq!(app.extras_actions(), [ExtrasAction::Connect]);
+}
+
+#[test]
+fn an_account_known_to_be_free_gets_no_extra_features() {
+    let app = unasked_user(PlayerSetup::Done);
+    app.ui.apply_preferences(Preferences {
+        player_setup: PlayerSetup::Done,
+        account_problem: Some(AccountProblem::NoPremium),
+        ..Preferences::default()
+    });
+    app.ui.apply_extras_choice(Some(ExtrasChoice::Accepted));
+
+    app.update(true, true, ready());
+
+    assert_eq!(app.step(), SetupStep::SignIn);
+    assert!(app.extras_actions().is_empty());
+}
+
+#[test]
+fn a_premium_refusal_disconnects_the_extra_features() {
+    let app = unasked_user(PlayerSetup::Done);
+    app.ui.apply_extras_choice(Some(ExtrasChoice::Accepted));
+    app.update(true, true, ready());
+    app.sent();
+
+    app.ui.event(Event::Failed(AppError::new(
+        ErrorKind::PremiumRequired,
+        "Spotify Premium is needed for this.",
+    )));
+
+    assert_eq!(app.extras_actions(), [ExtrasAction::Disconnect]);
 }

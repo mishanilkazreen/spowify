@@ -5,13 +5,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
-use spowify_core::PlayerSetup;
 use spowify_core::error::{AppError, ErrorKind, Result};
 use spowify_core::spotify::{AccountProblem, REDIRECT_URI};
+use spowify_core::{ExtrasChoice, PlayerSetup};
 
 use super::{Place, Ui};
 use crate::backend::{Command, HelpPage};
-use crate::controller::{Request, SetupAction};
+use crate::controller::{ExtrasAction, Request, SetupAction};
 use crate::onboarding::{self, Facts};
 use crate::{AppWindow, Blocked, Clipboard, Setup, SetupStep, SoloistStage, Theme};
 
@@ -27,6 +27,13 @@ pub struct OnboardingState {
     holding: Cell<bool>,
     /// True if the user stepped back while the browser was open.
     left_sign_in: Cell<bool>,
+    /// The saved choice about the extra features, or `None` if they can't run.
+    extras: Cell<Option<ExtrasChoice>>,
+    /// True if the user put off choosing until the next start.
+    extras_later: Cell<bool>,
+    /// True if only the extra features were left to set up when the app started.
+    extras_alone: Cell<bool>,
+    extras_waiting: Cell<u32>,
     copied: Timer,
 }
 
@@ -40,6 +47,8 @@ impl Ui {
         setup.on_start(self.on(|ui| ui.start_setup()));
         setup.on_back(self.on(|ui| ui.step_back()));
         setup.on_later(self.on(|ui| ui.set_up_later()));
+        setup.on_extras_continue(self.on(|ui| ui.choose_extras()));
+        setup.on_extras_cancel(self.on(|ui| ui.cancel_extras()));
         setup.on_resume(self.on(|ui| {
             let step = onboarding::player_step(ui.stage.get(), SetupStep::Pairing);
             ui.show_step(step);
@@ -81,6 +90,8 @@ impl Ui {
         Facts {
             has_client_id: self.onboarding.has_client_id.get(),
             signed_in: self.is_signed_in(),
+            ask_extras: self.onboarding.extras.get() == Some(ExtrasChoice::NotAsked)
+                && !self.onboarding.extras_later.get(),
             stage: self.stage.get(),
             player: self.preferences.get().player_setup,
         }
@@ -91,9 +102,13 @@ impl Ui {
         if step == previous {
             return;
         }
+        let alone = step == SetupStep::Extras && self.onboarding.extras_alone.get();
         self.with_window(|window| {
             let setup = window.global::<Setup>();
             let number = onboarding::NUMBERED.iter().position(|other| *other == step);
+            // A step shown by itself isn't counted.
+            let number = number.filter(|_| !alone);
+            setup.set_extras_ticked(true);
             setup.set_step_number(number.map_or(0, |index| index as i32 + 1));
             setup.set_error(SharedString::default());
             setup.set_busy(false);
@@ -137,6 +152,7 @@ impl Ui {
                 return self.show_step(SetupStep::SignIn);
             }
             let step = onboarding::at_start(self.facts());
+            state.extras_alone.set(step == Some(SetupStep::Extras));
             state.undecided.set(step.is_none());
             if let Some(step) = step {
                 self.show_step(step);
@@ -189,8 +205,94 @@ impl Ui {
     }
 
     fn set_up_later(&self) {
+        if self.setup_step() == SetupStep::Extras {
+            self.onboarding.extras_later.set(true);
+            // An attempt that failed has already saved the choice.
+            self.send(Request::Extras(ExtrasAction::Forget));
+            return self.leave_extras();
+        }
         self.change_preferences(|preferences| preferences.player_setup = PlayerSetup::Later);
         self.show_step(SetupStep::Closed);
+    }
+
+    pub fn apply_extras_choice(&self, choice: Option<ExtrasChoice>) {
+        self.onboarding.extras.set(choice);
+    }
+
+    fn choose_extras(&self) {
+        let ticked = self
+            .window
+            .upgrade()
+            .is_some_and(|window| window.global::<Setup>().get_extras_ticked());
+        if ticked {
+            self.start_action();
+            let waiting = &self.onboarding.extras_waiting;
+            waiting.set(waiting.get() + 1);
+            self.send(Request::Extras(ExtrasAction::Accept));
+        } else {
+            self.onboarding.extras.set(Some(ExtrasChoice::Declined));
+            self.send(Request::Extras(ExtrasAction::Decline));
+            self.leave_extras();
+        }
+    }
+
+    fn cancel_extras(&self) {
+        self.with_window(|window| window.global::<Setup>().set_busy(false));
+        self.send(Request::Extras(ExtrasAction::Forget));
+    }
+
+    pub(super) fn extras_ended(&self, result: Result<()>) {
+        let waiting = self.onboarding.extras_waiting.get().saturating_sub(1);
+        self.onboarding.extras_waiting.set(waiting);
+        let shown = self.setup_step() == SetupStep::Extras
+            && self
+                .window
+                .upgrade()
+                .is_some_and(|window| window.global::<Setup>().get_busy());
+        // A newer attempt replaces this one, and the user can cancel.
+        if waiting > 0 || !shown {
+            return;
+        }
+        self.with_window(|window| {
+            window.global::<Setup>().set_busy(false);
+            window.global::<crate::Frame>().invoke_bring_forward();
+        });
+        match result {
+            Ok(()) => {
+                self.onboarding.extras.set(Some(ExtrasChoice::Accepted));
+                self.leave_extras();
+            }
+            Err(error) => self.command_failed(&error),
+        }
+    }
+
+    fn leave_extras(&self) {
+        let facts = self.facts();
+        let next = if self.onboarding.extras_alone.get() {
+            onboarding::at_start(facts)
+        } else {
+            Some(onboarding::after_sign_in(facts))
+        };
+        // The setup opens again if the player turns out to need the user.
+        self.onboarding.undecided.set(next.is_none());
+        self.show_step(next.unwrap_or(SetupStep::Closed));
+    }
+
+    /// Lets the extra features connect, if the user turned them on.
+    pub(super) fn connect_extras(&self) {
+        let accepted = self.onboarding.extras.get() == Some(ExtrasChoice::Accepted);
+        if accepted && self.preferences.get().account_problem.is_none() {
+            self.send(Request::Extras(ExtrasAction::Connect));
+        }
+    }
+
+    /// Stops the extra features and lets the setup ask about them again.
+    pub(super) fn forget_extras(&self) {
+        self.onboarding.extras_later.set(false);
+        if self.onboarding.extras.get().is_some() {
+            self.onboarding.extras.set(Some(ExtrasChoice::NotAsked));
+            self.send(Request::Extras(ExtrasAction::Forget));
+        }
     }
 
     /// Clears the last error and marks the open step as working.
@@ -311,6 +413,8 @@ impl Ui {
         self.onboarding.holding.set(false);
         self.forget_account_problem();
         if self.is_signed_in() {
+            self.connect_extras();
+            self.onboarding.extras_alone.set(false);
             self.show_step(onboarding::after_sign_in(self.facts()));
         }
     }
@@ -318,6 +422,9 @@ impl Ui {
     /// Opens the setup with a popup that says why the account can't be used.
     pub(super) fn block_account(&self, problem: AccountProblem) {
         self.change_preferences(|preferences| preferences.account_problem = Some(problem));
+        if self.onboarding.extras.get().is_some() {
+            self.send(Request::Extras(ExtrasAction::Disconnect));
+        }
         self.show_step(SetupStep::SignIn);
     }
 

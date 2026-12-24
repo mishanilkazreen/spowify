@@ -113,6 +113,7 @@ fn name(request: &Request) -> &'static str {
         Request::Home(HomePart::NewAlbums) => "Home NewAlbums",
         Request::Home(HomePart::Followed) => "Home Followed",
         Request::Home(HomePart::Because { .. }) => "Home Because",
+        Request::Extras(_) => "Extras",
     }
 }
 

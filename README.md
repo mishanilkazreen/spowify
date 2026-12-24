@@ -23,14 +23,15 @@ Spowify is developed and used on Windows. It is also meant to run on Linux and o
 
 ## First start
 
-Install a release, or [run Spowify from source](#run-from-source). The first time you open it, a setup takes you through four steps:
+Install a release, or [run Spowify from source](#run-from-source). The first time you open it, a setup takes you through five steps:
 
 1. Create an app on Spotify's developer site and paste its Client ID.
 2. Sign in with Spotify in your browser. A free account can't go further.
-3. Download Soloist, which Spowify fetches from Spotify and keeps up to date, and paste your Soloist API key. The key goes straight to Soloist, and Spowify keeps no copy.
-4. Open Spotify on your phone or computer and pick Spowify from the device list. You only do this once.
+3. Choose whether to turn on the extra features: play counts and monthly listeners, profile pictures, playlists made for you and friend activity. They are unofficial, Spotify hasn't approved them, and they could put your account at risk. Turning them on opens your browser once more. They are ticked by default.
+4. Download Soloist, which Spowify fetches from Spotify and keeps up to date, and paste your Soloist API key. The key goes straight to Soloist, and Spowify keeps no copy.
+5. Open Spotify on your phone or computer and pick Spowify from the device list. You only do this once.
 
-You can leave the last two for later. To change any of this afterwards, open "Account and player" from the profile menu at the top right.
+You can leave the last three for later. To change the account or player afterwards, open "Account and player" from the profile menu at the top right. To choose about the extra features again, sign out and back in.
 
 The installers aren't signed. Windows may show "Windows protected your PC": choose "More info", then "Run anyway". macOS may refuse to open the app at first, because it only trusts signed downloads.
 

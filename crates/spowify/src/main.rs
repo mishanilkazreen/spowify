@@ -42,6 +42,7 @@ use spowify_core::App;
 use spowify_core::instance::PLAYER_LOCK;
 use spowify_core::paths::Paths;
 use spowify_core::player::Soloist;
+use spowify_extras::Extras;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
@@ -58,7 +59,7 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 fn main() -> Result<(), Box<dyn Error>> {
     let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "spowify=info,spowify_core=info".into());
+        .unwrap_or_else(|_| "spowify=info,spowify_core=info,spowify_extras=info".into());
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -98,12 +99,14 @@ fn run_live(runtime: &Runtime) -> Result<(), Box<dyn Error>> {
     let _soloist = StopSoloist(app.player.clone());
     stop_soloist_on_panic(&app.player);
 
-    let _ui = wire(
-        runtime,
-        &window,
-        Arc::new(Live(app)),
-        Arc::new(Https::new()?),
-    )?;
+    let choice = runtime.block_on(app.extras_choice());
+    let extras = Extras::start(&paths, choice, app.clone())
+        .inspect_err(|error| tracing::warn!(%error, "running without the extra features"))
+        .ok();
+    let live = Arc::new(Live::new(app, extras));
+    let _extras = StopExtras(runtime, Arc::clone(&live));
+
+    let _ui = wire(runtime, &window, live, Arc::new(Https::new()?))?;
     window.run()?;
     Ok(())
 }
@@ -188,6 +191,7 @@ fn wire<B: Backend, F: Fetch>(
         let _ = covers.send(Event::Cover { key, picture });
     });
     let ui = Ui::new(window, requests, loader);
+    ui.apply_extras_choice(runtime.block_on(backend.extras_choice()));
     ui.apply_preferences(runtime.block_on(backend.preferences()));
     ui.apply_layout(runtime.block_on(backend.playlist_layout()));
 
@@ -295,6 +299,14 @@ fn quit_on_signal(runtime: &Runtime) -> std::io::Result<()> {
         }
     });
     Ok(())
+}
+
+struct StopExtras<'a>(&'a Runtime, Arc<Live>);
+
+impl Drop for StopExtras<'_> {
+    fn drop(&mut self) {
+        self.0.block_on(self.1.shutdown());
+    }
 }
 
 struct StopSoloist(Soloist);

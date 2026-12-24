@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use spowify_core::error::{AppError, ErrorKind, Result};
 use spowify_core::lyrics::{Lyrics, LyricsSource, Song};
@@ -13,7 +14,8 @@ use spowify_core::spotify::{
     PlaylistSettings, Profile, Release, ReleaseGroup, RemoteCommand, SearchKind, SearchResults,
     TimeRange, TrackRow,
 };
-use spowify_core::{App, PlaylistLayout, Preferences, SetupStatus};
+use spowify_core::{App, ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
+use spowify_extras::{Extras, Failure, Status};
 use tokio::sync::watch;
 
 use crate::links;
@@ -202,10 +204,97 @@ pub trait Backend: Send + Sync + 'static {
     /// Loads what plays on any device.
     fn playback(&self) -> impl Future<Output = Result<Option<Playback>>> + Send;
     fn run(&self, command: Command) -> impl Future<Output = Result<()>> + Send;
+    /// Returns the saved choice about the extra features, or `None` if they can't run.
+    fn extras_choice(&self) -> impl Future<Output = Option<ExtrasChoice>> + Send;
+    /// Sets the signed-in account of the extra features. `None` disconnects them.
+    fn set_extras_account(&self, account: Option<&str>);
+    /// Turns the extra features on and waits until they are connected.
+    fn accept_extras(&self) -> impl Future<Output = Result<()>> + Send;
+    fn decline_extras(&self) -> impl Future<Output = Result<()>> + Send;
+    /// Stops the extra features and forgets the choice, so that setup asks again.
+    fn forget_extras(&self) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// Connects the interface to the real app.
-pub struct Live(pub Arc<App>);
+pub struct Live {
+    app: Arc<App>,
+    /// `None` if the extra features couldn't start.
+    extras: Option<Extras>,
+    /// True while the user has asked for the extra features and they haven't connected yet.
+    unconnected: AtomicBool,
+}
+
+impl Live {
+    /// Call this inside a tokio runtime.
+    pub fn new(app: Arc<App>, extras: Option<Extras>) -> Self {
+        if let Some(extras) = &extras {
+            tokio::spawn(log_failures(extras.status()));
+        }
+        Self {
+            app,
+            extras,
+            unconnected: AtomicBool::new(false),
+        }
+    }
+
+    /// Stops the extra features. Setup asks again if they were never connected.
+    pub async fn shutdown(&self) {
+        let Some(extras) = &self.extras else { return };
+        // A failed connection can still succeed by itself later.
+        let connected = *extras.status().borrow() == Status::Ready;
+        if self.unconnected.load(Ordering::SeqCst)
+            && !connected
+            && let Err(error) = extras.sign_out().await
+        {
+            tracing::warn!(%error, "could not reset the extra features");
+        }
+        extras.shutdown().await;
+    }
+}
+
+async fn log_failures(mut status: watch::Receiver<Status>) {
+    while status.changed().await.is_ok() {
+        if let Status::Failed(failure) = *status.borrow_and_update() {
+            tracing::warn!(%failure, "the extra features failed");
+        }
+    }
+}
+
+/// Returns how connecting ended, or `None` while it goes on.
+fn connection_result(status: Status) -> Option<Result<()>> {
+    let message = match status {
+        Status::Approving | Status::Connecting => return None,
+        Status::Ready => return Some(Ok(())),
+        Status::Failed(failure) => failure.to_string(),
+        Status::Declined | Status::SignedOut | Status::NeedsApproval => {
+            "Couldn't turn on the extra features. Try again.".into()
+        }
+    };
+    Some(Err(AppError::new(ErrorKind::Internal, message)))
+}
+
+fn extras_stopped() -> AppError {
+    AppError::new(ErrorKind::Internal, "The extra features have stopped.")
+}
+
+/// Connects, asking for approval in the browser unless the last one can still be used.
+async fn connect_extras(extras: &Extras) -> Result<()> {
+    let mut status = extras.status();
+    let can_retry = matches!(
+        *status.borrow_and_update(),
+        Status::Failed(Failure::Network | Failure::Unfinished)
+    );
+    if can_retry {
+        extras.retry();
+        // The old failure stays until the new attempt starts.
+        status.changed().await.map_err(|_| extras_stopped())?;
+    } else {
+        extras.accept(open_in_browser).await?;
+    }
+    let ended = status.wait_for(|status| connection_result(*status).is_some());
+    let ended = *ended.await.map_err(|_| extras_stopped())?;
+    connection_result(ended).unwrap_or_else(|| Err(extras_stopped()))
+}
 
 fn open_in_browser(address: &str) -> Result<()> {
     open::that_detached(address)
@@ -214,75 +303,75 @@ fn open_in_browser(address: &str) -> Result<()> {
 
 impl Backend for Live {
     fn player_state(&self) -> watch::Receiver<PlayerState> {
-        self.0.player.state()
+        self.app.player.state()
     }
 
     fn queue_updates(&self) -> watch::Receiver<Queue> {
-        self.0.player.queue_updates()
+        self.app.player.queue_updates()
     }
 
     fn setup_updates(&self) -> watch::Receiver<Option<SetupStatus>> {
-        self.0.setup_updates()
+        self.app.setup_updates()
     }
 
     async fn setup_status(&self) -> Result<SetupStatus> {
-        self.0.setup_status().await
+        self.app.setup_status().await
     }
 
     async fn account_problem(&self) -> Option<AccountProblem> {
-        self.0.spotify.account_problem().await
+        self.app.spotify.account_problem().await
     }
 
     async fn preferences(&self) -> Preferences {
-        self.0.preferences().await
+        self.app.preferences().await
     }
 
     async fn playlist_layout(&self) -> PlaylistLayout {
-        self.0.playlist_layout().await
+        self.app.playlist_layout().await
     }
 
     async fn profile(&self) -> Result<Profile> {
-        self.0.spotify.profile().await
+        self.app.spotify.profile().await
     }
 
     async fn history(&self) -> Result<Vec<HeardTrack>> {
-        self.0.spotify.history().await
+        self.app.spotify.history().await
     }
 
     async fn playlists(&self, offset: u32) -> Result<Page<Card>> {
-        self.0.spotify.playlists(offset).await
+        self.app.spotify.playlists(offset).await
     }
 
     async fn saved_albums(&self, offset: u32) -> Result<Page<Card>> {
-        self.0.spotify.saved_albums(offset).await
+        self.app.spotify.saved_albums(offset).await
     }
 
     async fn followed_artists(&self) -> Result<Vec<Card>> {
-        self.0.spotify.followed_artists().await
+        self.app.spotify.followed_artists().await
     }
 
     async fn saved_tracks(&self, offset: u32) -> Result<Page<TrackRow>> {
-        self.0.spotify.saved_tracks(offset).await
+        self.app.spotify.saved_tracks(offset).await
     }
 
     async fn saved_tracks_in_background(&self, offset: u32) -> Result<Page<TrackRow>> {
-        self.0.spotify.in_background().saved_tracks(offset).await
+        self.app.spotify.in_background().saved_tracks(offset).await
     }
 
     async fn playlist(&self, id: &str) -> Result<PlaylistDetail> {
-        self.0.spotify.playlist(id).await
+        self.app.spotify.playlist(id).await
     }
 
     async fn playlist_tracks(&self, id: &str, offset: u32) -> Result<Page<TrackRow>> {
-        self.0.spotify.playlist_tracks(id, offset).await
+        self.app.spotify.playlist_tracks(id, offset).await
     }
 
     async fn playlist_contains(&self, id: &str, uri: &str) -> Result<bool> {
-        self.0.spotify.playlist_contains(id, uri).await
+        self.app.spotify.playlist_contains(id, uri).await
     }
 
     async fn edit_songs(&self, playlist: &str, edit: &SongEdit) -> Result<u32> {
-        let spotify = &self.0.spotify;
+        let spotify = &self.app.spotify;
         match edit {
             SongEdit::Move(change) => {
                 spotify.move_playlist_tracks(playlist, *change).await?;
@@ -301,23 +390,26 @@ impl Backend for Live {
         id: &str,
         edit: &PlaylistEdit,
     ) -> Result<Option<PlaylistSettings>> {
-        self.0.spotify.edit_playlist(id, edit).await
+        self.app.spotify.edit_playlist(id, edit).await
     }
 
     async fn can_upload_covers(&self) -> Result<bool> {
-        self.0.spotify.can_upload_covers().await
+        self.app.spotify.can_upload_covers().await
     }
 
     async fn upload_cover(&self, playlist: &str, cover: &PlaylistCover) -> Result<()> {
-        self.0.spotify.upload_playlist_cover(playlist, cover).await
+        self.app
+            .spotify
+            .upload_playlist_cover(playlist, cover)
+            .await
     }
 
     async fn create_playlist(&self, name: &str, description: &str) -> Result<Card> {
-        self.0.spotify.create_playlist(name, description).await
+        self.app.spotify.create_playlist(name, description).await
     }
 
     async fn search(&self, text: &str) -> Result<SearchResults> {
-        self.0.spotify.search(text).await
+        self.app.spotify.search(text).await
     }
 
     async fn search_more(
@@ -326,23 +418,23 @@ impl Backend for Live {
         kind: SearchKind,
         offset: u32,
     ) -> Result<(SearchResults, Option<u32>)> {
-        self.0.spotify.search_more(text, kind, offset).await
+        self.app.spotify.search_more(text, kind, offset).await
     }
 
     async fn album(&self, id: &str) -> Result<AlbumDetail> {
-        self.0.spotify.album(id).await
+        self.app.spotify.album(id).await
     }
 
     async fn album_tracks(&self, id: &str, offset: u32) -> Result<Page<Track>> {
-        self.0.spotify.album_tracks(id, offset).await
+        self.app.spotify.album_tracks(id, offset).await
     }
 
     async fn artist(&self, id: &str) -> Result<ArtistDetail> {
-        self.0.spotify.artist(id).await
+        self.app.spotify.artist(id).await
     }
 
     async fn artist_card(&self, id: &str) -> Result<Card> {
-        self.0.spotify.artist_card(id).await
+        self.app.spotify.artist_card(id).await
     }
 
     async fn artist_releases(
@@ -351,62 +443,66 @@ impl Backend for Live {
         group: ReleaseGroup,
         offset: u32,
     ) -> Result<Page<Release>> {
-        self.0.spotify.artist_releases(id, group, offset).await
+        self.app.spotify.artist_releases(id, group, offset).await
     }
 
     async fn artist_songs(&self, id: &str, name: &str) -> Result<Vec<Track>> {
-        self.0.spotify.artist_songs(id, name).await
+        self.app.spotify.artist_songs(id, name).await
     }
 
     async fn artist_facts(&self, id: &str) -> Result<ArtistFacts> {
-        self.0.spotify.in_background().artist_facts(id).await
+        self.app.spotify.in_background().artist_facts(id).await
     }
 
     async fn top_artists(&self) -> Result<Vec<Card>> {
-        let spotify = self.0.spotify.in_background();
+        let spotify = self.app.spotify.in_background();
         spotify.top_artists(TimeRange::HalfYear).await
     }
 
     async fn top_tracks(&self, range: TimeRange) -> Result<Vec<Track>> {
-        self.0.spotify.in_background().top_tracks(range).await
+        self.app.spotify.in_background().top_tracks(range).await
     }
 
     async fn recent_releases(&self) -> Result<Vec<Release>> {
-        self.0.spotify.in_background().recent_releases().await
+        self.app.spotify.in_background().recent_releases().await
     }
 
     async fn new_albums(&self) -> Result<Vec<Card>> {
-        let page = self.0.spotify.in_background().new_albums(0).await?;
+        let page = self.app.spotify.in_background().new_albums(0).await?;
         Ok(page.items)
     }
 
     async fn more_by(&self, artist_id: &str) -> Result<Vec<Card>> {
-        let spotify = self.0.spotify.in_background();
+        let spotify = self.app.spotify.in_background();
         Ok(spotify.artist_albums(artist_id, 0).await?.items)
     }
 
     async fn artist_playlists(&self, name: &str) -> Result<Vec<Card>> {
-        self.0.spotify.in_background().artist_playlists(name).await
+        self.app
+            .spotify
+            .in_background()
+            .artist_playlists(name)
+            .await
     }
 
     async fn check_saved(&self, uris: &[String]) -> Result<Vec<bool>> {
-        self.0.spotify.check_saved(uris).await
+        self.app.spotify.check_saved(uris).await
     }
 
     async fn lyrics(&self, song: &Song) -> Result<Lyrics> {
-        self.0.lyrics.find(song).await
+        self.app.lyrics.find(song).await
     }
 
     async fn devices(&self) -> Result<Vec<ConnectDevice>> {
-        self.0.devices().await
+        self.app.devices().await
     }
 
     async fn playback(&self) -> Result<Option<Playback>> {
-        self.0.playback().await
+        self.app.playback().await
     }
 
     async fn run(&self, command: Command) -> Result<()> {
-        let app = &self.0;
+        let app = &self.app;
         match command {
             Command::SaveClientId(id) => app.save_client_id(&id).await,
             Command::SignIn => app.spotify.sign_in(open_in_browser).await,
@@ -458,5 +554,60 @@ impl Backend for Live {
                 )),
             },
         }
+    }
+
+    async fn extras_choice(&self) -> Option<ExtrasChoice> {
+        self.extras.as_ref()?;
+        Some(self.app.extras_choice().await)
+    }
+
+    fn set_extras_account(&self, account: Option<&str>) {
+        if let Some(extras) = &self.extras {
+            extras.set_account(account);
+        }
+    }
+
+    async fn accept_extras(&self) -> Result<()> {
+        let extras = self.extras.as_ref().ok_or_else(extras_stopped)?;
+        self.unconnected.store(true, Ordering::SeqCst);
+        connect_extras(extras).await?;
+        self.unconnected.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn decline_extras(&self) -> Result<()> {
+        self.unconnected.store(false, Ordering::SeqCst);
+        match &self.extras {
+            Some(extras) => extras.decline().await,
+            None => Ok(()),
+        }
+    }
+
+    async fn forget_extras(&self) -> Result<()> {
+        self.unconnected.store(false, Ordering::SeqCst);
+        match &self.extras {
+            Some(extras) => extras.sign_out().await,
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connecting_ends_only_once_it_works_or_fails() {
+        for status in [Status::Approving, Status::Connecting] {
+            assert!(connection_result(status).is_none(), "{status:?}");
+        }
+        assert!(matches!(connection_result(Status::Ready), Some(Ok(()))));
+        let failed = connection_result(Status::Failed(Failure::WrongAccount));
+        let message = failed.expect("ended").expect_err("failed").message;
+        assert_eq!(message, Failure::WrongAccount.to_string());
+        assert!(matches!(
+            connection_result(Status::NeedsApproval),
+            Some(Err(_))
+        ));
     }
 }

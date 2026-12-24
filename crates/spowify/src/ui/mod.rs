@@ -514,8 +514,9 @@ impl Ui {
         self.follow_setup(before, status.has_client_id);
         // Settings handles what the setup doesn't.
         let later = self.preferences.get().player_setup == PlayerSetup::Later;
+        // Settings opens behind the extra features step, which closes onto it.
         if before.is_none()
-            && self.setup_step() == SetupStep::Closed
+            && matches!(self.setup_step(), SetupStep::Closed | SetupStep::Extras)
             && needs_the_user(stage)
             && !later
         {
@@ -571,12 +572,14 @@ impl Ui {
         self.load_library();
         self.load_history();
         self.load_songs();
+        self.connect_extras();
         self.check_saved(self.shared.song.borrow().as_deref().into_iter());
         self.show_now();
         self.follow_after(Duration::ZERO);
     }
 
     fn forget_account(&self) {
+        self.forget_extras();
         self.shared.clear();
         self.library.clear();
         self.songs.clear();
@@ -665,6 +668,7 @@ impl Ui {
             Event::SignInEnded(result) => self.sign_in_ended(result),
             Event::SetupEnded(action, result) => self.setup_ended(action, result),
             Event::Account(problem) => self.account_checked(problem),
+            Event::ExtrasEnded(result) => self.extras_ended(result),
             Event::Cover { key, picture } => self.cover_arrived(key, picture),
             // Ignore results that arrive after signing out.
             _ if !self.is_signed_in() => {}

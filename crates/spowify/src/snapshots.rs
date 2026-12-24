@@ -21,7 +21,7 @@ use slint::{
 use spowify_core::error::{AppError, ErrorKind};
 use spowify_core::model::{PlaybackStatus, PlayerState, SoloistStatus, Track};
 use spowify_core::spotify::{AccountProblem, Card, Playback, PlaylistCover, Profile};
-use spowify_core::{PlaylistLayout, Preferences, SetupStatus};
+use spowify_core::{ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
@@ -159,6 +159,13 @@ impl Scene {
         self.start_sign_in();
         self.status(true, SoloistStatus::NotInstalled);
         self.ui.event(Event::SignInEnded(Ok(())));
+    }
+
+    /// Signs in as a user who hasn't chosen about the extra features.
+    fn open_extras(&mut self) {
+        self.ui.apply_extras_choice(Some(ExtrasChoice::NotAsked));
+        self.finish_sign_in();
+        self.ui.event(Event::Account(None));
     }
 
     /// Answers requests and delivers covers until nothing new has happened for a while.
@@ -1038,7 +1045,7 @@ fn failure(message: &str) -> AppError {
 }
 
 /// Every step and state of the setup. Each scene starts at the welcome.
-const SETUP: [(&str, Arrange); 21] = [
+const SETUP: [(&str, Arrange); 25] = [
     ("welcome", |_| {}),
     ("app", |scene| scene.press("Get started")),
     ("app-wrong", |scene| {
@@ -1075,6 +1082,23 @@ const SETUP: [(&str, Arrange); 21] = [
         scene
             .ui
             .event(Event::Account(Some(AccountProblem::Refused)));
+    }),
+    ("extras", |scene| scene.open_extras()),
+    ("extras-waiting", |scene| {
+        scene.open_extras();
+        scene.press("Continue");
+    }),
+    ("extras-error", |scene| {
+        scene.open_extras();
+        scene.press("Continue");
+        let error = failure("Couldn't reach Spotify.");
+        scene.ui.event(Event::ExtrasEnded(Err(error)));
+    }),
+    ("extras-alone", |scene| {
+        scene.ui.apply_extras_choice(Some(ExtrasChoice::NotAsked));
+        scene.status(true, pairing());
+        // The scene reports being signed out first, so the step is counted.
+        scene.window.global::<Setup>().set_step_number(0);
     }),
     ("player", |scene| {
         scene.status(true, SoloistStatus::NotInstalled)
