@@ -24,7 +24,7 @@ use spowify_core::{ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
 use spowify_extras::{Artist, PopularSong};
 use tokio::sync::watch;
 
-use crate::backend::{Backend, Command, SongEdit};
+use crate::backend::{Backend, Command, FoundLyrics, SongEdit};
 use crate::covers::Fetch;
 use crate::format::now_ms;
 
@@ -1023,10 +1023,11 @@ impl Backend for Mock {
         }))
     }
 
-    async fn lyrics(&self, song: &Song) -> Result<Lyrics> {
+    async fn lyrics(&self, _uri: &str, song: &Song) -> Result<FoundLyrics> {
         let number: Option<u32> = song.title.rsplit(' ').next().and_then(|n| n.parse().ok());
         // Titles count from 1.
-        Ok(lyrics(number.unwrap_or(1) - 1))
+        let lyrics = lyrics(number.unwrap_or(1) - 1);
+        Ok(FoundLyrics::from_lrclib(lyrics))
     }
 
     async fn artist(&self, id: &str) -> Result<ArtistDetail> {

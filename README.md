@@ -27,7 +27,7 @@ Install a release, or [run Spowify from source](#run-from-source). The first tim
 
 1. Create an app on Spotify's developer site and paste its Client ID.
 2. Sign in with Spotify in your browser. A free account can't go further.
-3. Choose whether to turn on the extra features: play counts and monthly listeners, profile pictures, playlists made for you and friend activity. They are unofficial, Spotify hasn't approved them, and they could put your account at risk. Turning them on opens your browser once more. They are ticked by default.
+3. Choose whether to turn on the extra features: Spotify's own lyrics, play counts and monthly listeners, profile pictures, playlists made for you and friend activity. They are unofficial, Spotify hasn't approved them, and they could put your account at risk. Turning them on opens your browser once more. They are ticked by default.
 4. Download Soloist, which Spowify fetches from Spotify and keeps up to date, and paste your Soloist API key. The key goes straight to Soloist, and Spowify keeps no copy.
 5. Open Spotify on your phone or computer and pick Spowify from the device list. You only do this once.
 
@@ -39,7 +39,7 @@ On Windows, Spowify installs for your user only and needs no admin rights. Unins
 
 ## Lyrics
 
-Lyrics are on by default, and you can turn them off under "Account and player". They come from [LRCLIB](https://lrclib.net), a separate service that receives the title, artist, album and length of each song. Spotify's rules don't allow apps to show lyrics from other services, so leaving them on could put your developer access at risk.
+Lyrics are on by default, and you can turn them off under "Account and player". If you turned on the extra features during setup, Spotify's own lyrics are shown first. Otherwise, or if Spotify has none, they come from [LRCLIB](https://lrclib.net), a separate service that receives the title, artist, album and length of each song. Spotify's rules don't allow apps to show lyrics from other services, so leaving them on could put your developer access at risk.
 
 ## Run from source
 

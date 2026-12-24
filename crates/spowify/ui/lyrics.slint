@@ -234,7 +234,7 @@ export component LyricsView inherits Rectangle {
                 }
                 if Lyrics.lines.length > 0: VerticalLayout {
                     padding-top: Theme.gap-section;
-                    Detail { text: "Lyrics from LRCLIB"; font-size: Theme.text-size; color: Theme.lyrics-resting; }
+                    Detail { text: Lyrics.credit; font-size: Theme.text-size; color: Theme.lyrics-resting; }
                 }
             }
         }

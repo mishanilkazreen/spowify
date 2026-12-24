@@ -25,7 +25,7 @@ use spowify_core::{PlayerSetup, Preferences, SetupStatus};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
-use crate::backend::Command;
+use crate::backend::{Command, FoundLyrics};
 use crate::controller::{Event, Placed, Request, Shelf};
 use crate::covers::{CoverKey, Loader, Shape};
 use crate::frame::WindowInput;
@@ -2317,8 +2317,29 @@ impl Harness {
 
     fn lyrics_arrive(&self, n: u32, found: Result<spowify_core::lyrics::Lyrics, AppError>) {
         let uri = track_row(n).track.uri;
+        let found = found.map(FoundLyrics::from_lrclib);
         self.ui.event(Event::Lyrics { uri, found });
     }
+}
+
+#[test]
+fn the_lyrics_credit_names_their_source() {
+    let app = harness();
+    app.sign_in();
+    app.ui.player(playing(PlaybackStatus::Playing));
+    app.window.global::<Lyrics>().invoke_enable(true);
+    let credit = || app.window.global::<Lyrics>().get_credit();
+
+    app.lyrics_arrive(2, Ok(mock::lyrics(2)));
+    assert_eq!(credit(), "Lyrics from LRCLIB");
+
+    let uri = track_row(2).track.uri;
+    let found = Ok(FoundLyrics {
+        lyrics: mock::lyrics(2),
+        credit: "Lyrics from Spotify".to_owned(),
+    });
+    app.ui.event(Event::Lyrics { uri, found });
+    assert_eq!(credit(), "Lyrics from Spotify");
 }
 
 #[test]

@@ -124,7 +124,7 @@ export component SetupPage inherits ScrollView {
                 clicked => { Lyrics.enable(!Lyrics.enabled); }
             }
         }
-        Explain { text: "Finds lyrics on LRCLIB by sending it the song's title, artist, album and length. Spotify's rules don't allow apps to show lyrics from other services, so this could put your developer access at risk."; }
+        Explain { text: "Shows Spotify's lyrics if you turned on the extra features during setup. Otherwise, or if Spotify has none, it finds them on LRCLIB by sending it the song's title, artist, album and length. Spotify's rules don't allow apps to show lyrics from other services, so this could put your developer access at risk."; }
 
         Rectangle { height: Theme.gap-large; }
         about := About { }

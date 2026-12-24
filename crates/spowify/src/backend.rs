@@ -16,13 +16,44 @@ use spowify_core::spotify::{
     TimeRange, TrackRow,
 };
 use spowify_core::{App, ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
-use spowify_extras::{Artist, Extras, Failure, Source, Status};
+use spowify_extras::{Artist, Extras, Failure, Source, SpotifyLyrics, Status};
 use tokio::sync::watch;
 
 use crate::links;
 
 /// How long to wait for the extra features before going on without them.
 const EXTRAS_PATIENCE: Duration = Duration::from_secs(5);
+
+/// The lyrics found for a song.
+pub struct FoundLyrics {
+    pub lyrics: Lyrics,
+    /// Names the source, to be shown under the lyrics.
+    pub credit: String,
+}
+
+impl FoundLyrics {
+    pub fn from_lrclib(lyrics: Lyrics) -> Self {
+        Self {
+            lyrics,
+            credit: "Lyrics from LRCLIB".to_owned(),
+        }
+    }
+
+    /// Returns `None` if Spotify has no lyrics for the song.
+    fn from_spotify(found: &SpotifyLyrics) -> Option<Self> {
+        if matches!(found.lyrics, Lyrics::Missing) {
+            return None;
+        }
+        let credit = match &found.provider {
+            Some(provider) => format!("Lyrics from Spotify, provided by {provider}"),
+            None => "Lyrics from Spotify".to_owned(),
+        };
+        Some(Self {
+            lyrics: found.lyrics.clone(),
+            credit,
+        })
+    }
+}
 
 /// An action the user asked for. Not `Debug`, because it can hold the Soloist key.
 pub enum Command {
@@ -202,7 +233,8 @@ pub trait Backend: Send + Sync + 'static {
     fn artist_playlists(&self, name: &str) -> impl Future<Output = Result<Vec<Card>>> + Send;
     /// Checks whether each item is saved or followed, in the same order.
     fn check_saved(&self, uris: &[String]) -> impl Future<Output = Result<Vec<bool>>> + Send;
-    fn lyrics(&self, song: &Song) -> impl Future<Output = Result<Lyrics>> + Send;
+    /// Finds a song's lyrics on Spotify if the extra features are on, or else on LRCLIB.
+    fn lyrics(&self, uri: &str, song: &Song) -> impl Future<Output = Result<FoundLyrics>> + Send;
     /// Loads the devices, including this one.
     fn devices(&self) -> impl Future<Output = Result<Vec<ConnectDevice>>> + Send;
     /// Loads what plays on any device.
@@ -258,6 +290,15 @@ impl Live {
             tracing::warn!(%error, "could not reset the extra features");
         }
         extras.shutdown().await;
+    }
+}
+
+impl Live {
+    async fn spotify_lyrics(&self, uri: &str) -> Option<FoundLyrics> {
+        let extras = self.extras.as_ref()?;
+        let id = uri.strip_prefix("spotify:track:")?;
+        let found = optional("Spotify's lyrics", extras.lyrics(id)).await?;
+        FoundLyrics::from_spotify(&found)
     }
 }
 
@@ -517,8 +558,12 @@ impl Backend for Live {
         self.app.spotify.check_saved(uris).await
     }
 
-    async fn lyrics(&self, song: &Song) -> Result<Lyrics> {
-        self.app.lyrics.find(song).await
+    async fn lyrics(&self, uri: &str, song: &Song) -> Result<FoundLyrics> {
+        if let Some(found) = self.spotify_lyrics(uri).await {
+            return Ok(found);
+        }
+        let lyrics = self.app.lyrics.find(song).await?;
+        Ok(FoundLyrics::from_lrclib(lyrics))
     }
 
     async fn devices(&self) -> Result<Vec<ConnectDevice>> {
@@ -633,6 +678,23 @@ impl Backend for Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spotify_lyrics_name_their_provider() {
+        let credit = |lyrics, provider: Option<&str>| {
+            let provider = provider.map(str::to_owned);
+            FoundLyrics::from_spotify(&SpotifyLyrics { lyrics, provider }).map(|found| found.credit)
+        };
+        assert_eq!(credit(Lyrics::Missing, Some("Someone")), None);
+        assert_eq!(
+            credit(Lyrics::Instrumental, Some("Someone")).as_deref(),
+            Some("Lyrics from Spotify, provided by Someone")
+        );
+        assert_eq!(
+            credit(Lyrics::Instrumental, None).as_deref(),
+            Some("Lyrics from Spotify")
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_read_that_fails_or_hangs_gives_nothing() {

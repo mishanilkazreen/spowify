@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use spowify_core::error::{AppError, ErrorKind, Result};
-use spowify_core::lyrics::{Lyrics, Song};
+use spowify_core::lyrics::Song;
 use spowify_core::model::Track;
 use spowify_core::spotify::{
     AccountProblem, AlbumDetail, ArtistDetail, ArtistFacts, Card, ConnectDevice, HeardTrack, Page,
@@ -14,7 +14,7 @@ use spowify_core::spotify::{
 use spowify_extras::Artist;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::backend::{Backend, Command, SongEdit};
+use crate::backend::{Backend, Command, FoundLyrics, SongEdit};
 use crate::covers::{CoverKey, Picture};
 
 /// The largest picture file to read.
@@ -275,7 +275,7 @@ pub enum Event {
     },
     Lyrics {
         uri: String,
-        found: Result<Lyrics>,
+        found: Result<FoundLyrics>,
     },
     ArtistSongs {
         id: String,
@@ -479,7 +479,7 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
             page: backend.saved_tracks_in_background(offset).await,
         },
         Request::Lyrics { uri, song } => Event::Lyrics {
-            found: backend.lyrics(&song).await,
+            found: backend.lyrics(&uri, &song).await,
             uri,
         },
         Request::ArtistSongs { id, name } => Event::ArtistSongs {

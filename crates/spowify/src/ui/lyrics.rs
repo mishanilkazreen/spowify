@@ -10,7 +10,7 @@ use spowify_core::lyrics::{Line, Lyrics as Found, Song};
 use spowify_core::model::{PlaybackStatus, Track};
 
 use super::Ui;
-use crate::backend::Command;
+use crate::backend::{Command, FoundLyrics};
 use crate::controller::Request;
 use crate::format::{now_ms, position_ms};
 use crate::{AppWindow, Lyrics, LyricsState as Stage, Nav, Side, links};
@@ -67,7 +67,7 @@ impl Ui {
         }
         self.lyrics.next_line.stop();
         if !links::is_song(&uri) {
-            return self.show_found(uri, Ok(Found::Missing));
+            return self.show_found(uri, Ok(FoundLyrics::from_lrclib(Found::Missing)));
         }
         self.show_stage(Stage::Loading, "Looking for lyrics...", Vec::new());
         // The answer for the last song starts the next lookup.
@@ -77,7 +77,7 @@ impl Ui {
         }
     }
 
-    pub(super) fn lyrics_arrived(&self, uri: String, found: Result<Found>) {
+    pub(super) fn lyrics_arrived(&self, uri: String, found: Result<FoundLyrics>) {
         self.lyrics.asked.take();
         let is_playing = self.shared.song.borrow().as_deref() == Some(&uri);
         if is_playing && self.preferences.get().show_lyrics {
@@ -87,7 +87,13 @@ impl Ui {
         }
     }
 
-    fn show_found(&self, uri: String, found: Result<Found>) {
+    fn show_found(&self, uri: String, found: Result<FoundLyrics>) {
+        let found = found.map(|found| {
+            self.with_window(|window| {
+                window.global::<Lyrics>().set_credit(found.credit.into());
+            });
+            found.lyrics
+        });
         match &found {
             Ok(Found::Timed(lines)) => {
                 let lines = lines.iter().map(|line| (&line.text).into());

@@ -564,6 +564,8 @@ export global Lyrics {
     // Shown in place of lyrics.
     in property <string> note;
     in property <[string]> lines;
+    // Names who the lyrics come from.
+    in property <string> credit;
     // The line being sung, or -1 before the first one.
     in property <int> current: -1;
     // Called when lyrics appear on screen.
