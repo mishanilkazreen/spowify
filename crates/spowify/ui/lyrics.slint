@@ -19,31 +19,80 @@ global Words {
     }
 }
 
-export component LyricsPreview inherits VerticalLayout {
-    property <int> next: Lyrics.current + 1;
-    spacing: Theme.gap-small;
-    if Lyrics.note != "": Text { text: Lyrics.note; color: Theme.text; font-size: Theme.text-small; wrap: word-wrap; }
-    if Lyrics.state == LyricsState.failed: HorizontalLayout {
-        alignment: start;
-        RetryButton { }
+// The current line and the next one. The next line moves up when its turn comes.
+component Passing inherits Rectangle {
+    property <int> current: Lyrics.current;
+    property <string> next-words: current + 1 < Lyrics.lines.length ? Words.of(Lyrics.lines[current + 1]) : "";
+    property <length> next-place: now.height + Theme.gap;
+    property <length> last-place;
+    // Where the current line was while it was the next one.
+    property <length> from;
+    property <int> shown: -2;
+    // How far the current line still has to move, from 1 to 0.
+    property <float> left;
+    property <bool> jumps;
+    animate left { duration: root.jumps ? 0ms : 180ms; easing: ease-out; }
+
+    changed current => {
+        jumps = true;
+        // Other changes come from seeking or a new song, and show at once.
+        if (current == shown + 1) {
+            from = last-place;
+            left = 1;
+            jumps = false;
+        }
+        left = 0;
+        shown = current;
+        last-place = next-place;
     }
-    // Room for two rows, so that the cards below stay in place.
-    if Lyrics.state == LyricsState.timed: Text {
-        height: 48px;
-        text: Words.of(Lyrics.current < 0 ? "" : Lyrics.lines[Lyrics.current]);
-        color: Theme.text;
+    changed next-place => {
+        // The change of line still needs the old place.
+        if (current == shown) { last-place = next-place; }
+    }
+    init => {
+        shown = current;
+        last-place = next-place;
+    }
+
+    height: Theme.lyrics-room;
+    clip: true;
+    now := Text {
+        x: 0px;
+        y: root.left * root.from;
+        width: 100%;
+        height: min(self.preferred-height, Theme.lyrics-row * 3);
+        text: Words.of(root.current < 0 ? "" : Lyrics.lines[root.current]);
+        color: Theme.lyrics-resting.mix(Theme.text, root.left);
         font-size: Theme.text-heading;
         font-weight: Theme.bold;
         wrap: word-wrap;
         overflow: elide;
-        vertical-alignment: center;
     }
-    if Lyrics.state == LyricsState.timed: Label {
-        text: root.next < Lyrics.lines.length ? Words.of(Lyrics.lines[root.next]) : "";
-        color: Theme.text.with-alpha(80%);
+    Text {
+        x: 0px;
+        y: root.next-place + root.left * root.from;
+        width: 100%;
+        height: max(0px, min(self.preferred-height, root.height - root.next-place));
+        text: root.next-words;
+        color: Theme.text.with-alpha(66% * (1 - root.left));
+        font-size: Theme.text-heading;
+        font-weight: Theme.bold;
+        wrap: word-wrap;
+        overflow: elide;
     }
+}
+
+export component LyricsPreview inherits VerticalLayout {
+    spacing: Theme.gap;
+    if Lyrics.note != "": Text { text: Lyrics.note; color: Theme.text; font-size: Theme.text-size; wrap: word-wrap; }
+    if Lyrics.state == LyricsState.failed: HorizontalLayout {
+        alignment: start;
+        RetryButton { }
+    }
+    if Lyrics.state == LyricsState.timed: passing := Passing { }
     if Lyrics.state == LyricsState.plain: VerticalLayout {
-        for i in min(3, Lyrics.lines.length): Label { text: Lyrics.lines[i]; }
+        spacing: Theme.gap-small;
+        for i in min(3, Lyrics.lines.length): Label { text: Lyrics.lines[i]; font-size: Theme.text-song; font-weight: Theme.strong; }
     }
 }
 
@@ -71,7 +120,7 @@ component LyricLine inherits Rectangle {
         width: 100%;
         height: 100%;
         text: root.timed ? Words.of(root.words) : root.words;
-        color: root.current || !root.timed || touch.has-hover ? Theme.text : Theme.resting;
+        color: root.current || !root.timed || touch.has-hover ? Theme.text : Theme.lyrics-resting;
         animate color { duration: Theme.motion; }
         font-size: root.timed ? root.size : Theme.text-title;
         font-weight: root.timed ? Theme.bold : Theme.strong;
@@ -122,9 +171,12 @@ export component LyricsView inherits Rectangle {
         line-middle = 0px;
         view.content-y = 0px;
     }
-    property <color> tint: Theme.tinted(Playback.tint);
+    // Blend when the song changes.
+    property <color> first: Theme.first(Playback.tint);
+    property <color> second: Theme.second(Playback.tint);
+    animate first, second { duration: 300ms; }
 
-    background: @linear-gradient(180deg, root.tint.mix(Theme.background, 70%) 0%, Theme.background 75%);
+    background: @linear-gradient(160deg, root.first 0%, root.second 100%);
     init => { scope.focus(); }
 
     // Keeps the pointer from what is behind.
@@ -182,7 +234,7 @@ export component LyricsView inherits Rectangle {
                 }
                 if Lyrics.lines.length > 0: VerticalLayout {
                     padding-top: Theme.gap-section;
-                    Detail { text: "Lyrics from LRCLIB"; font-size: Theme.text-size; }
+                    Detail { text: "Lyrics from LRCLIB"; font-size: Theme.text-size; color: Theme.lyrics-resting; }
                 }
             }
         }

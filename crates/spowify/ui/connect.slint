@@ -1,0 +1,91 @@
+// The panel for choosing where music plays.
+import { ScrollView } from "scroll.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Detail, Icon, Label, Press, Slider, TextButton } from "controls.slint";
+import { DeviceKind, DeviceRow, Devices, Playback } from "state.slint";
+
+export component DeviceIcon inherits Icon {
+    in property <DeviceKind> kind;
+    source: kind == DeviceKind.computer ? Icons.laptop : kind == DeviceKind.phone ? Icons.phone : kind == DeviceKind.tablet ? Icons.tablet : kind == DeviceKind.tv ? Icons.tv : kind == DeviceKind.car ? Icons.car : kind == DeviceKind.console ? Icons.console : kind == DeviceKind.watch ? Icons.watch : kind == DeviceKind.speaker ? Icons.speaker : Icons.devices;
+}
+
+component Other inherits Press {
+    in property <DeviceRow> device;
+    label: "Play on " + device.name + (device.this-app ? ", this computer" : device.usable ? "" : ", unavailable");
+    enabled: device.usable;
+    height: Theme.row-height;
+    border-radius: Theme.radius;
+    background: root.hovered ? Theme.selected : transparent;
+    HorizontalLayout {
+        padding-left: Theme.gap-medium;
+        padding-right: Theme.gap;
+        spacing: Theme.gap-medium;
+        cross-axis-alignment: center;
+        DeviceIcon { kind: device.kind; size: 20px; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Label { text: device.name; font-weight: Theme.strong; }
+            if device.this-app || !device.usable: Detail { text: device.usable ? "This computer" : "Unavailable"; }
+        }
+    }
+}
+
+export component ConnectList inherits ScrollView {
+    init => { Devices.watch(true); }
+    content-width: self.visible-width;
+    content-height: page.preferred-height;
+    page := VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: root.visible-width;
+        height: self.preferred-height;
+        padding-right: 14px;
+        padding-bottom: Theme.gap-large;
+        spacing: Theme.gap-small;
+        Rectangle {
+            background: Theme.raised;
+            border-radius: Theme.radius-card;
+            VerticalLayout {
+                padding: Theme.gap-medium;
+                spacing: Theme.gap-medium;
+                HorizontalLayout {
+                    spacing: Theme.gap-medium;
+                    cross-axis-alignment: center;
+                    DeviceIcon { kind: Devices.current.kind; size: 24px; tone: Devices.has-current ? Theme.accent-text : Theme.muted; }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Label { text: "Current device"; font-size: Theme.text-small; font-weight: Theme.strong; }
+                        Label { text: Devices.has-current ? Devices.current.name : Devices.loading ? "Looking for devices..." : "Nothing is playing"; color: Devices.has-current ? Theme.accent-text : Theme.muted; font-size: Theme.text-song; font-weight: Theme.bold; }
+                        if Devices.has-current && Devices.current.this-app: Detail { text: "This computer"; }
+                    }
+                }
+                if Devices.can-set-volume: HorizontalLayout {
+                    spacing: Theme.gap-medium;
+                    cross-axis-alignment: center;
+                    Icon { source: Playback.muted ? Icons.muted : Icons.volume; tone: Theme.muted; }
+                    Slider {
+                        horizontal-stretch: 1;
+                        label: "Volume of " + Devices.current.name;
+                        value: Playback.volume;
+                        maximum: 100;
+                        value-text: round(Playback.volume) + " percent";
+                        released(value) => { Playback.set-volume(value); }
+                    }
+                }
+            }
+        }
+        if Devices.rows.length > 0: VerticalLayout {
+            padding-top: Theme.gap-medium;
+            padding-bottom: Theme.gap-small;
+            Label { text: "Other devices"; font-weight: Theme.bold; }
+        }
+        for device[i] in Devices.rows: Other { device: device; clicked => { Devices.choose(i); } }
+        VerticalLayout {
+            padding-top: Theme.gap-medium;
+            HorizontalLayout { alignment: start; TextButton { text: "Don't see your device?"; icon: Icons.open; clicked => { Devices.missing-help(); } } }
+            HorizontalLayout { alignment: start; TextButton { text: "What can I connect to?"; icon: Icons.open; clicked => { Devices.supported-help(); } } }
+        }
+    }
+}

@@ -3,7 +3,7 @@ import { Nav, Page, Search } from "state.slint";
 import { HomePage } from "home.slint";
 import { PlaylistsPage } from "cards.slint";
 import { SongsPage } from "songs.slint";
-import { ArtistPage } from "artist.slint";
+import { ArtistPage, ReleasesPage } from "artist.slint";
 import { SearchPage } from "search.slint";
 import { SetupPage } from "setup.slint";
 
@@ -32,6 +32,7 @@ export component Content inherits FocusScope {
         if Nav.page == Page.playlists: PlaylistsPage { }
         if Nav.page == Page.songs: SongsPage { }
         if Nav.page == Page.artist: ArtistPage { }
+        if Nav.page == Page.releases: ReleasesPage { }
         if Nav.page == Page.search: SearchPage { }
         if Nav.page == Page.settings || Nav.page == Page.about: SetupPage { }
     }

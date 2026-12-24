@@ -1,7 +1,7 @@
 // Keyboard control and scrolling for long lists.
 import { Theme } from "theme.slint";
-import { SongDrag } from "drag.slint";
-import { Held } from "state.slint";
+import { Draggable } from "drag.slint";
+import { Held, Menu, Origin } from "state.slint";
 
 export component KeyList inherits Rectangle {
     in property <int> count;
@@ -10,6 +10,8 @@ export component KeyList inherits Rectangle {
     // The height of the content above the first row.
     in property <length> head;
     in-out property <int> selected;
+    // How much of the view's top is covered.
+    in property <length> covered;
     // Bind this to the scroll position of the list view inside.
     in-out property <length> scroll;
     in property <length> view-height;
@@ -20,6 +22,11 @@ export component KeyList inherits Rectangle {
     changed ring => { Held.ring = ring; }
     callback activate(int);
     callback near-end();
+    in property <bool> can-shift;
+    // Moves a row up or down by one, for Alt with an arrow key.
+    callback shift(int, int);
+    // Called for the menu key. `Menu.at` is below the selected row.
+    callback menu-asked(int);
 
     forward-focus: scope;
 
@@ -28,8 +35,8 @@ export component KeyList inherits Rectangle {
         let top = head + selected * row-height;
         if (selected == 0) {
             scroll = 0px;
-        } else if (top < -scroll) {
-            scroll = -top;
+        } else if (top < -scroll + covered) {
+            scroll = min(0px, covered - top);
         } else if (top + row-height > -scroll + view-height) {
             scroll = view-height - top - row-height;
         }
@@ -57,10 +64,25 @@ export component KeyList inherits Rectangle {
             if (reason == FocusReason.tab-navigation) { root.keyed = true; }
         }
         key-pressed(event) => {
+            if (root.count > 0 && root.can-shift && event.modifiers.alt && (event.text == Key.UpArrow || event.text == Key.DownArrow)) {
+                root.keyed = true;
+                root.shift(root.selected, event.text == Key.UpArrow ? -1 : 1);
+                return accept;
+            }
             if (root.count == 0 || event.modifiers.alt) {
                 return reject;
             }
             root.keyed = true;
+            if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) {
+                root.select(root.selected);
+                Menu.at = {
+                    x: root.absolute-position.x + Theme.gap-large,
+                    y: root.absolute-position.y + root.scroll + root.head + (root.selected + 1) * root.row-height,
+                };
+                Menu.by-keyboard = true;
+                root.menu-asked(root.selected);
+                return accept;
+            }
             if (event.text == Key.Return || event.text == " ") {
                 root.activate(root.selected);
                 return accept;
@@ -87,6 +109,13 @@ export component KeyList inherits Rectangle {
     }
 }
 
+// Shows where a dragged row will land.
+export component DropLine inherits Rectangle {
+    height: 3px;
+    border-radius: 1.5px;
+    background: Theme.accent-text;
+}
+
 // A selectable row in a `KeyList`.
 export component ListRow inherits Rectangle {
     in property <bool> selected;
@@ -95,11 +124,14 @@ export component ListRow inherits Rectangle {
     in property <bool> lit: selected;
     in property <string> label;
     in property <int> index;
-    // Set this to let the song in the row be dragged.
+    // Set this to let the row be dragged.
     in property <string> drag-uri;
+    in property <Origin> origin;
     out property <bool> hovered: touch.has-hover;
     callback chosen();
     callback activated();
+    // Called for a right-click. `Menu.at` is where the pointer is.
+    callback menu-asked();
 
     height: Theme.row-height;
     border-radius: Theme.radius;
@@ -120,12 +152,19 @@ export component ListRow inherits Rectangle {
         background: root.hovered && !root.lit ? Theme.raised : transparent;
         animate background { duration: Theme.quick; }
     }
-    SongDrag {
+    touch := Draggable {
         uri: root.drag-uri;
-        touch := TouchArea {
-            clicked => { root.chosen(); }
-            double-clicked => { root.activated(); }
-            @children
+        index: root.index;
+        origin: root.origin;
+        clicked => { root.chosen(); }
+        double-clicked => { root.activated(); }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                Menu.at = { x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y };
+                Menu.by-keyboard = false;
+                root.menu-asked();
+            }
         }
+        @children
     }
 }

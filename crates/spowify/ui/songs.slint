@@ -2,14 +2,14 @@
 import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { ArtistLinks, Badge, Button, Cover, Detail, Icon, IconButton, Label, LikedCover, Line, PageLink, Placeholder, PlayButton, SongPlay, TextButton } from "controls.slint";
+import { ArtistLinks, Badge, Button, Cover, Detail, Icon, IconButton, Label, LikedCover, Line, PageLink, Placeholder, PlayButton, Press, SlimHead, SongPlay, TextButton } from "controls.slint";
 import { MenuFrame, MenuItem } from "menu.slint";
 import { Field } from "field.slint";
-import { KeyList, ListRow } from "list.slint";
+import { DropLine, KeyList, ListRow } from "list.slint";
 import { PlayingMark } from "playing.slint";
 import { SongNames } from "song_row.slint";
 import { SaveButton } from "saving.slint";
-import { CoverSizes, DialogKind, Dialogs, Order, Playback, Saved, Saving, SongRow, Songs } from "state.slint";
+import { CoverSizes, DialogKind, Dialogs, Drag, Menu, Order, Origin, Playback, Saved, Saving, SongRow, Songs } from "state.slint";
 
 // Column spacing shared by the table header and the rows.
 component Columns inherits HorizontalLayout {
@@ -35,7 +35,16 @@ component Heading inherits HorizontalLayout {
     changed cover-side => { size-cover(); }
     init => { size-cover(); }
 
-    if !Songs.is-liked-songs: Cover { side: root.cover-side; large: true; source: Songs.cover; }
+    if !Songs.is-liked-songs && !Songs.owned: Cover { side: root.cover-side; large: true; source: Songs.cover; }
+    if Songs.owned: Press {
+        width: root.cover-side;
+        height: root.cover-side;
+        border-radius: Theme.radius-cover-large;
+        label: "Change picture";
+        tip: self.label;
+        clicked => { Songs.change-picture(); }
+        Cover { side: root.cover-side; large: true; source: Songs.cover; }
+    }
     if Songs.is-liked-songs: LikedCover { side: root.cover-side; large: true; }
     VerticalLayout {
         alignment: end;
@@ -57,8 +66,21 @@ component Heading inherits HorizontalLayout {
             height: 24px;
             spacing: Theme.gap;
             cross-axis-alignment: center;
-            if Songs.owner-initial != "": Badge { size: 24px; initial: Songs.owner-initial; }
-            if Songs.owner != "": Label { text: Songs.owner; font-weight: Theme.bold; }
+            if Songs.owner != "": owner := Press {
+                label: Songs.owner-uri == "" ? Songs.owner : "Open " + Songs.owner + " in Spotify";
+                tip: Songs.owner-uri == "" ? "" : self.label;
+                enabled: Songs.owner-uri != "";
+                opacity: 1;
+                height: 24px;
+                border-radius: Theme.gap-tiny;
+                clicked => { Songs.open-owner(); }
+                HorizontalLayout {
+                    spacing: Theme.gap;
+                    cross-axis-alignment: center;
+                    Badge { size: 24px; initial: Songs.owner-initial; picture: Songs.owner-picture; }
+                    Label { text: Songs.owner; font-weight: Theme.bold; color: owner.hovered ? Theme.accent-text : Theme.text; }
+                }
+            }
             if Songs.is-album: ArtistLinks { artists: Songs.artists; tone: Theme.text; font-size: Theme.text-size; font-weight: Theme.bold; }
             Label {
                 text: Songs.summary;
@@ -70,33 +92,18 @@ component Heading inherits HorizontalLayout {
 }
 
 component MoreButton inherits IconButton {
-    callback show-current();
     icon: Icons.more;
     label: "More options";
-    clicked => { popup.show(); }
-    popup := PopupWindow {
-        x: 0px;
-        y: root.height + Theme.gap-small;
-        width: 220px;
-        close-policy: close-on-click-outside;
-        MenuFrame {
-            MenuItem {
-                text: "Find the playing song";
-                icon: Icons.locate;
-                clicked => { popup.close(); root.show-current(); }
-            }
-            MenuItem {
-                text: "Load the songs again";
-                icon: Icons.reload;
-                clicked => { popup.close(); Songs.reload(); }
-            }
-        }
+    clicked => {
+        Menu.at = { x: self.absolute-position.x, y: self.absolute-position.y + self.height + Theme.gap-small };
+        Menu.by-keyboard = self.ring;
+        Menu.ask-page();
     }
 }
 
 component OrderButton inherits TextButton {
     pure function name(order: Order) -> string {
-        order == Order.title ? "Title" : order == Order.artist ? "Artist" : order == Order.album ? "Album" : order == Order.added ? "Newest first" : order == Order.length ? "Shortest first" : Songs.is-liked-songs ? "Newest first" : Songs.is-album ? "Album order" : "Playlist order"
+        order == Order.title ? "Title" : order == Order.artist ? "Artist" : order == Order.album ? "Album" : order == Order.added ? "Newest first" : order == Order.length ? "Shortest first" : Songs.is-liked-songs || Songs.liked-by-artist ? "Newest first" : Songs.is-album ? "Album order" : "Playlist order"
     }
     text: name(Songs.order);
     label: "Order: " + root.text;
@@ -116,7 +123,7 @@ component OrderButton inherits TextButton {
                 clicked => { popup.close(); Songs.pick-order(order); }
             }
             // Liked songs are already sorted by newest first, and albums have no dates.
-            if !Songs.is-liked-songs && !Songs.is-album: MenuItem {
+            if !Songs.is-liked-songs && !Songs.liked-by-artist && !Songs.is-album: MenuItem {
                 text: root.name(Order.added);
                 choice: true;
                 checked: Songs.order == Order.added;
@@ -128,7 +135,6 @@ component OrderButton inherits TextButton {
 
 component Tools inherits HorizontalLayout {
     in property <bool> narrow;
-    callback show-current();
     spacing: 6px;
     padding-top: Theme.gap-small;
     padding-bottom: 10px;
@@ -160,8 +166,8 @@ component Tools inherits HorizontalLayout {
         tone: self.checked ? Theme.accent-text : Theme.text;
         clicked => { Saving.toggle(Songs.uri); }
     }
-    IconButton { width: root.narrow ? 34px : 40px; icon: Icons.open; size: 20px; label: "Open in Spotify"; tone: Theme.text; clicked => { Songs.open-in-spotify(); } }
-    MoreButton { width: root.narrow ? 34px : 40px; size: Theme.icon-large; tone: Theme.text; show-current => { root.show-current(); } }
+    if !Songs.liked-by-artist: IconButton { width: root.narrow ? 34px : 40px; icon: Icons.open; size: 20px; label: "Open in Spotify"; tone: Theme.text; clicked => { Songs.open-in-spotify(); } }
+    MoreButton { width: root.narrow ? 34px : 40px; size: Theme.icon-large; tone: Theme.text; }
     Rectangle { horizontal-stretch: 1; }
     if Songs.searching: Field {
         width: root.narrow ? 120px : 200px;
@@ -196,7 +202,8 @@ component TableRow inherits ListRow {
     in property <SongRow> song;
     in property <length> album-width;
     height: Theme.song-height;
-    drag-uri: song.saved == Saved.none ? "" : song.uri;
+    drag-uri: song.saved == Saved.none && !Songs.can-move ? "" : song.uri;
+    origin: Origin.page;
     label: song.title + " by " + song.artist + (song.explicit ? ", explicit" : "") + ", " + song.time + (song.current ? ", now playing" : "") + (song.playable ? "" : ", not available");
     Columns {
         Rectangle {
@@ -247,18 +254,50 @@ export component SongsPage inherits Rectangle {
     property <bool> narrow: self.width < Theme.narrow;
     property <length> album-width: narrow || Songs.is-album ? 0px : self.width * 21%;
 
+    // True once the heading and its buttons have scrolled away.
+    property <bool> slim: -Songs.scroll > heading.preferred-height + tools.preferred-height;
+
+    property <int> to-row: Songs.shown-row;
+    changed to-row => {
+        if (to-row >= 0) {
+            keys.select(to-row);
+            Songs.shown-row = -1;
+        }
+    }
+    property <bool> dragging: Drag.active;
+    changed dragging => {
+        if (dragging) {
+            Drag.songs = { x: self.absolute-position.x, y: self.absolute-position.y, width: self.width, height: self.height };
+            Drag.songs-head = top.preferred-height;
+        } else if (Drag.origin == Origin.page) {
+            keys.take-focus(false);
+        }
+    }
+    Timer {
+        interval: 16ms;
+        running: Drag.origin == Origin.page && Songs.can-move && Drag.push(Drag.songs) != 0px;
+        triggered => {
+            Songs.scroll = clamp(Songs.scroll + Drag.push(Drag.songs), min(0px, view.visible-height - view.content-height), 0px);
+        }
+    }
+
     keys := KeyList {
         label: Songs.title;
         row-height: Theme.song-height;
         head: top.preferred-height;
+        covered: root.slim ? Theme.slim-height : 0px;
         count: Songs.rows.length;
         selected <=> Songs.selected;
         activate(index) => { Songs.activate(index); }
         near-end => { Songs.need-more(); }
+        can-shift: Songs.can-move;
+        shift(index, by) => { Songs.shift(index, by); }
+        menu-asked(index) => { Menu.ask-song(Songs.rows[index].uri, index, Origin.page); }
         scroll <=> view.content-y;
         view-height: view.visible-height;
 
         view := ScrollView {
+            bar-start: root.slim ? Theme.slim-height : 0px;
             property <int> first: clamp(floor((-self.content-y - top.preferred-height) / Theme.song-height), 0, Songs.rows.length);
             property <int> in-sight: min(ceil(self.visible-height / Theme.song-height) + 1, Songs.rows.length - first);
             property <int> loaded: Songs.rows.length;
@@ -290,13 +329,8 @@ export component SongsPage inherits Rectangle {
                 height: self.preferred-height;
                 padding-left: Theme.gap-large;
                 padding-right: Theme.gap-large;
-                Heading { narrow: root.narrow; }
-                Tools {
-                    narrow: root.narrow;
-                    show-current => {
-                        if (Songs.current-row() >= 0) { keys.select(Songs.current-row()); }
-                    }
-                }
+                heading := Heading { narrow: root.narrow; }
+                tools := Tools { narrow: root.narrow; }
                 if Songs.editable || Songs.opened-blank: HorizontalLayout {
                     height: Theme.pill-height + 10px;
                     padding-bottom: 10px;
@@ -325,6 +359,16 @@ export component SongsPage inherits Rectangle {
                 ring: keys.ring && keys.selected == self.at;
                 chosen => { keys.selected = self.at; keys.take-focus(false); }
                 activated => { keys.selected = self.at; Songs.activate(self.at); }
+                menu-asked => {
+                    keys.selected = self.at;
+                    keys.take-focus(false);
+                    Menu.ask-song(self.song.uri, self.at, Origin.page);
+                }
+            }
+            if Drag.song-line >= 0: DropLine {
+                x: Theme.gap-large;
+                y: top.preferred-height + Drag.song-line * Theme.song-height - self.height / 2;
+                width: view.visible-width - 2 * Theme.gap-large;
             }
             HorizontalLayout {
                 x: Theme.gap-large;
@@ -339,5 +383,12 @@ export component SongsPage inherits Rectangle {
                 }
             }
         }
+    }
+    if root.slim: SlimHead {
+        y: 0px;
+        tint: root.tint;
+        title: Songs.title;
+        playing: Songs.playing;
+        play => { Songs.play(); }
     }
 }

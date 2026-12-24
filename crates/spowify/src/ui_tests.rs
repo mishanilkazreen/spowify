@@ -1,5 +1,12 @@
 //! Tests the real window without showing it.
 
+mod artist;
+mod devices;
+mod home;
+mod playlists;
+mod search;
+mod tips;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,7 +31,7 @@ use crate::ui::Ui;
 use crate::{
     AppWindow, Artist, Burrow, ColumnWidths, DialogKind, Dialogs, Frame, Home, Kind, Library,
     Lyrics, LyricsState, Nav, Notice, Order, Playback, Playlists, Saved, Saving, Search, Side,
-    Songs, Theme,
+    Songs, Theme, Toast,
 };
 
 struct Harness {
@@ -211,7 +218,14 @@ impl Harness {
         rows.iter().map(|row| row.title).collect()
     }
 
+    /// Returns the new requests, without those that run in the background.
     fn sent(&self) -> Vec<Request> {
+        let mut requests = self.all_sent();
+        requests.retain(|request| !matches!(request, Request::Playback | Request::Home(_)));
+        requests
+    }
+
+    fn all_sent(&self) -> Vec<Request> {
         std::iter::from_fn(|| self.requests.borrow_mut().try_recv().ok()).collect()
     }
 
@@ -256,10 +270,15 @@ impl Harness {
 
     /// Presses on a song and moves to the Burrow, without letting go.
     fn drag_to_burrow(&self, song: &ElementHandle) {
+        self.drag(centre(song), centre(&self.element_starting("Burrow, ")));
+    }
+
+    /// Presses at one place and moves to another, without letting go.
+    fn drag(&self, from: LogicalPosition, to: LogicalPosition) {
         let window = self.window.window();
         let button = PointerEventButton::Left;
-        let from = centre(song);
-        let to = centre(&self.element_starting("Burrow, "));
+        window.dispatch_event(WindowEvent::PointerMoved { position: from });
+        self.settle();
         window.dispatch_event(WindowEvent::PointerPressed {
             position: from,
             button,
@@ -275,12 +294,15 @@ impl Harness {
         self.settle();
     }
 
-    fn drop_in_burrow(&self) {
-        let position = centre(&self.element_starting("Burrow, "));
+    fn drop_at(&self, position: LogicalPosition) {
         let button = PointerEventButton::Left;
         let window = self.window.window();
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
         self.settle();
+    }
+
+    fn drop_in_burrow(&self) {
+        self.drop_at(centre(&self.element_starting("Burrow, ")));
     }
 
     /// Runs the handlers that Slint calls later.
@@ -466,14 +488,14 @@ fn a_plus_saves_a_song_and_only_then_turns_into_a_tick() {
 }
 
 #[test]
-fn the_save_menu_adds_to_and_removes_from_playlists() {
+fn the_save_popup_only_sends_changes_when_done() {
     let app = harness();
     app.load_playlist(3);
     let uri = track_row(1).track.uri;
     let menu = app.window.global::<Saving>();
     menu.invoke_open((&uri).into(), "Song".into());
 
-    // The menu leaves out playlists the user can't edit.
+    // The popup leaves out playlists the user can't edit.
     let rows = menu.get_rows();
     let names: Vec<_> = rows.iter().map(|row| row.name.to_string()).collect();
     let mine = [0, 1, 3, 4].map(|n| playlist(n).name);
@@ -485,10 +507,22 @@ fn the_save_menu_adds_to_and_removes_from_playlists() {
 
     app.sent();
     menu.invoke_pick(2);
+    assert!(menu.get_has_changes());
     menu.invoke_pick(2);
+    assert!(!menu.get_has_changes());
+    menu.invoke_pick(2);
+    menu.invoke_open((&uri).into(), "Song".into());
+    menu.invoke_done();
+    assert!(
+        app.sent().is_empty(),
+        "opening it again forgets the changes"
+    );
+
+    menu.invoke_pick(2);
+    menu.invoke_done();
     assert!(matches!(
         &app.sent()[..],
-        [Request::Place { playlist, inside: true, .. }] if playlist == "p1"
+        [Request::Place { playlist, inside: true, anyway: false, .. }] if playlist == "p1"
     ));
     app.ui.event(Event::Placed {
         playlist: "p1".into(),
@@ -496,9 +530,17 @@ fn the_save_menu_adds_to_and_removes_from_playlists() {
         outcome: Ok(Placed::AlreadyThere),
     });
     assert!(rows.row_data(2).expect("row").inside);
-    assert!(menu.get_note().contains("already"));
+    let toast = app.window.global::<Toast>();
+    assert!(toast.get_text().contains("already"));
+    app.element("Add anyway").invoke_accessible_default_action();
+    assert!(matches!(
+        &app.sent()[..],
+        [Request::Place { playlist, anyway: true, .. }] if playlist == "p1"
+    ));
+    assert_eq!(toast.get_text(), "");
 
     menu.invoke_pick(1);
+    menu.invoke_done();
     assert!(matches!(
         &app.sent()[..],
         [Request::Place { inside: false, .. }]
@@ -711,7 +753,7 @@ fn the_right_column_switches_views_and_closes() {
     assert_eq!(side(), Side::ComingUp);
     press("Coming up panel");
     assert_eq!(side(), Side::Closed);
-    press("Now playing panel");
+    press("Open Now playing");
     assert_eq!(side(), Side::NowPlaying);
     press("Hide Now playing");
     assert_eq!(side(), Side::Closed);
@@ -1027,8 +1069,6 @@ fn following_an_artist_adds_them_to_the_library() {
     });
     let page = app.window.global::<Artist>();
     assert_eq!(page.get_name(), artist(1).name.as_str());
-    let first = page.get_albums().row_data(0).expect("an album");
-    assert_eq!(first.detail, "Album \u{b7} 2024");
 
     let uri = artist(1).uri;
     app.ui.event(Event::CheckedSaved {
@@ -1103,17 +1143,8 @@ fn the_burrow_works_with_the_keyboard() {
     app.load_playlist(3);
     let burrow = app.window.global::<Burrow>();
     let title = track_row(0).track.name;
-    app.ui.event(Event::CheckedSaved {
-        uris: vec![track_row(0).track.uri],
-        saved: Ok(vec![false]),
-    });
-    let save = app.element(&format!("Add {title} to Liked songs"));
-    save.invoke_accessible_default_action();
-    app.sent();
 
-    // The menu key opens the save menu for songs that aren't saved yet.
-    app.click(&save);
-    app.sent();
+    app.click(&app.song(0));
     app.press(Key::Menu);
     app.element("Put in the Burrow")
         .invoke_accessible_default_action();
@@ -1413,45 +1444,6 @@ fn liking_a_song_updates_the_liked_songs_page_behind_the_scenes() {
     assert_eq!(app.titles()[0], track_row(1).track.name.as_str());
 }
 
-#[test]
-fn a_reopened_artist_shows_their_albums_at_once() {
-    let app = harness();
-    app.load_library();
-    let page = app.window.global::<Artist>();
-    let epoch = || {
-        app.sent()
-            .iter()
-            .find_map(|request| match request {
-                Request::Artist { epoch, .. } => Some(*epoch),
-                _ => None,
-            })
-            .expect("the artist was asked for")
-    };
-    let arrives = |epoch, albums: std::ops::Range<usize>| {
-        let mut detail = artist_detail(1);
-        detail.albums.items = detail.albums.items[albums].to_vec();
-        app.ui.event(Event::Artist {
-            epoch,
-            detail: Ok(Box::new(detail)),
-        });
-    };
-    app.open(&artist(1).uri);
-    arrives(epoch(), 1..3);
-    page.set_scroll(-50.0);
-
-    app.open(&artist(2).uri);
-    assert_eq!(page.get_albums().row_count(), 0);
-    assert_eq!(page.get_scroll(), 0.0);
-    app.sent();
-    app.open(&artist(1).uri);
-
-    assert_eq!(page.get_name(), artist(1).name.as_str());
-    assert_eq!(page.get_albums().row_count(), 2);
-    assert_eq!(page.get_scroll(), -50.0);
-    arrives(epoch(), 0..3);
-    assert_eq!(page.get_albums().row_count(), 3);
-}
-
 /// Returns a paused song by many artists, the last without a page.
 fn crowded() -> PlayerState {
     let mut state = playing(PlaybackStatus::Paused);
@@ -1526,11 +1518,103 @@ fn many_artists_glide_only_when_it_is_wanted() {
     app.wait(500);
     assert!(at_edge(&app));
 
-    app.ui.player(crowded());
+    frame.set_active(false);
     app.wait(1_000);
-    assert_eq!(left("Open Artist 0"), start, "it goes back when paused");
+    assert_eq!(left("Open Artist 0"), start, "it goes back");
+    app.ui.player(crowded());
+    app.settle();
     let no_timer = || slint::platform::duration_until_next_timer_update().is_none();
     assert!(no_timer());
+
+    frame.set_active(true);
+    app.wait(1_000);
+    assert!(!no_timer());
+    app.ui.player(PlayerState::default());
+    app.wait(1_000);
+    assert!(no_timer(), "nothing is playing");
+}
+
+/// Returns how far the lines in the player bar and in the side panel have moved.
+fn glided(app: &Harness, name: &str) -> [f32; 2] {
+    let size = app.window.window().size();
+    let bar = size.height as f32 - 100.0;
+    let mut moved = [f32::NAN; 2];
+    let label = format!("Open {name}");
+    for link in ElementHandle::find_by_accessible_label(&app.window, &label) {
+        let at = link.absolute_position();
+        moved[usize::from(at.y < bar)] = at.x;
+    }
+    moved
+}
+
+#[test]
+fn both_lines_of_artists_glide_together_even_while_paused() {
+    let app = harness();
+    app.ui.player(crowded());
+    app.wait(1_000);
+    let start = glided(&app, "Artist 0");
+    assert!(start.iter().all(|x| x.is_finite()), "{start:?}");
+    let away = |name: &str, from: [f32; 2]| {
+        let now = glided(&app, name);
+        [from[0] - now[0], from[1] - now[1]]
+    };
+    let from = glided(&app, "Artist 2");
+    let frame = app.window.global::<Frame>();
+    frame.set_active(true);
+    app.wait(3_500);
+    let [bar, panel] = away("Artist 2", from);
+    assert!(bar > 20.0, "{bar}");
+    assert!((bar - panel).abs() < 0.5, "{bar} and {panel}");
+
+    // Both start again with the next song.
+    let mut next = crowded();
+    if let Some(track) = &mut next.track {
+        track.uri = "spotify:track:next".into();
+    }
+    app.ui.player(next);
+    app.wait(1_000);
+    assert_eq!(glided(&app, "Artist 0"), start);
+    app.wait(2_500);
+    let [bar, panel] = away("Artist 2", from);
+    assert!(bar > 20.0 && (bar - panel).abs() < 0.5, "{bar} and {panel}");
+
+    // The panel's line joins the bar's after the panel has opened again.
+    let nav = app.window.global::<Nav>();
+    nav.set_side(Side::Closed);
+    app.wait(1_000);
+    nav.set_side(Side::NowPlaying);
+    frame.set_active(false);
+    app.wait(1_000);
+    assert_eq!(glided(&app, "Artist 0"), start);
+    frame.set_active(true);
+    app.wait(3_500);
+    let [bar, panel] = away("Artist 2", from);
+    assert!(bar > 20.0 && (bar - panel).abs() < 0.5, "{bar} and {panel}");
+}
+
+#[test]
+fn the_pointer_stops_only_the_line_under_it() {
+    let app = harness();
+    app.ui.player(crowded());
+    app.wait(1_000);
+    let [bar, _] = glided(&app, "Artist 0");
+    let window = app.window.window();
+    let in_bar = ElementHandle::find_by_accessible_label(&app.window, "Open Artist 0")
+        .map(|link| link.absolute_position())
+        .find(|at| at.x == bar)
+        .map(|at| LogicalPosition::new(at.x + 20.0, at.y + 5.0))
+        .expect("the line in the player bar");
+    app.window.global::<Frame>().set_active(true);
+    let from = glided(&app, "Artist 2");
+    app.wait(3_000);
+    window.dispatch_event(WindowEvent::PointerMoved { position: in_bar });
+    app.wait(500);
+    let held = glided(&app, "Artist 2");
+    app.wait(1_000);
+    let now = glided(&app, "Artist 2");
+    assert_eq!(now[0], held[0], "the line under the pointer rests");
+    assert!(held[1] - now[1] > 25.0, "the other one keeps moving");
+    assert!(from[1] > held[1]);
 }
 
 #[test]
@@ -2195,6 +2279,53 @@ fn lyrics_follow_the_song() {
         assert_eq!(lyrics.get_state(), expected);
         assert_eq!(lyrics.get_current(), -1);
     }
+}
+
+#[test]
+fn the_next_line_moves_up_without_changing_the_card() {
+    let (app, mut state) = with_lyrics(harness());
+    app.lyrics_arrive(0, Ok(mock::lyrics(0)));
+    let mut at = |position_ms| {
+        state.position_ms = position_ms;
+        app.ui.player(state.clone());
+        app.settle();
+    };
+    let find = |id| ElementHandle::find_by_element_id(&app.window, id).next();
+    let room = || find("LyricsPreview::passing").map(|area| area.size().height);
+    let now = || find("Passing::now").expect("the current line");
+    at(10_000);
+    app.wait(400);
+    let (tall, rest) = (room(), now().absolute_position().y);
+    assert!(tall.is_some());
+
+    at(15_000);
+    app.wait(50);
+    let moving = now().absolute_position().y;
+    assert!(moving > rest, "{moving} and {rest}");
+    app.wait(200);
+    assert_eq!(now().absolute_position().y, rest);
+    for line in 2..8 {
+        at(10_000 + line * 5_000);
+        app.wait(300);
+        assert_eq!(room(), tall, "line {line}");
+    }
+
+    // A line that takes two rows gives way to the next one from where that was.
+    at(25_000);
+    app.wait(400);
+    let two_rows = now().size().height;
+    at(30_000);
+    let moving = now().absolute_position().y - rest;
+    assert!(two_rows > now().size().height);
+    assert!(
+        (moving - two_rows - 8.0).abs() < 8.0,
+        "{moving} of {two_rows}"
+    );
+
+    // Seeking shows the new line at once.
+    at(100_000);
+    app.wait(20);
+    assert_eq!(now().absolute_position().y, rest);
 }
 
 #[test]

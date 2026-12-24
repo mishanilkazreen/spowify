@@ -4,10 +4,14 @@ import "fonts/Figtree-Regular.ttf";
 import "fonts/Figtree-SemiBold.ttf";
 import "fonts/Figtree-Bold.ttf";
 
-// A cover's background colour for each theme.
+// A cover's background colour for each theme, and two livelier ones for gradients.
 export struct Tint {
     dark: color,
     light: color,
+    dark-first: color,
+    dark-second: color,
+    light-first: color,
+    light-second: color,
 }
 
 export global Theme {
@@ -28,8 +32,8 @@ export global Theme {
     out property <color> accent-text: dark ? #28c760 : #0f662e;
     // The ring around the control that has keyboard focus.
     out property <color> ring: text;
-    // Lyrics that aren't being sung.
-    out property <color> resting: dark ? #8d949e : #6c727a;
+    // Lyrics that aren't being sung. A test checks the contrast.
+    out property <color> lyrics-resting: text.with-alpha(66%);
     // Used for the profile badge.
     out property <color> highlight: dark ? #9cc3ff : #2457a6;
     out property <color> danger: dark ? #ff9b8f : #a3180a;
@@ -47,9 +51,14 @@ export global Theme {
         found.alpha == 0 ? selected : found
     }
 
-    // Returns the background of the lyrics card.
-    public pure function lyrics-ground(tint: Tint) -> color {
-        tinted(tint).mix(background, 85%)
+    // Return the start and end of a gradient from the cover's colours.
+    public pure function first(tint: Tint) -> color {
+        let found = dark ? tint.dark-first : tint.light-first;
+        found.alpha == 0 ? selected : found
+    }
+    public pure function second(tint: Tint) -> color {
+        let found = dark ? tint.dark-second : tint.light-second;
+        found.alpha == 0 ? raised : found
     }
 
     // For hover colours.
@@ -95,6 +104,11 @@ export global Theme {
     out property <length> text-lyrics-narrow: 34px;
     out property <length> text-page: 72px;
     out property <length> text-page-narrow: 32px;
+    // The height of one row of lyrics in the side panel, and the room for all of them.
+    out property <length> lyrics-row: 22px;
+    out property <length> lyrics-room: 118px;
+    // The widest text in a tooltip before it wraps.
+    out property <length> tip-most: 260px;
     out property <int> strong: 600;
     out property <int> bold: 700;
 
@@ -113,7 +127,12 @@ export global Theme {
     out property <length> tile-min: 230px;
 
     out property <length> top-height: 56px;
-    out property <length> player-height: 76px;
+    out property <length> controls-height: 76px;
+    // The bar that names another device, below the player bar.
+    out property <length> elsewhere-height: 24px;
+    // True while music plays on another device.
+    in property <bool> elsewhere;
+    out property <length> player-height: controls-height + (elsewhere ? elsewhere-height : 0px);
     // The bar on the right that opens the side panel.
     out property <length> edge-width: 24px;
     // The limits for the columns when the user resizes them, and the least room for the page.
@@ -128,7 +147,15 @@ export global Theme {
     out property <length> resize-width: 5px;
     out property <length> search-width: 510px;
     out property <length> menu-width: 250px;
+    out property <length> save-width: 320px;
+    out property <length> save-height: 440px;
     out property <length> dialog-width: 380px;
+    // The header that stays at the top of a scrolled page.
+    out property <length> slim-height: 56px;
+    // The artist's banner, whose height follows the page's width.
+    out property <length> banner-least: 148px;
+    out property <length> banner-most: 320px;
+    out property <length> text-banner: 104px;
     // The height of the gradient on playlist pages.
     out property <length> page-glow: 480px;
     out property <length> tray-tab: 44px;

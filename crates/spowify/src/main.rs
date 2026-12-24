@@ -3,6 +3,7 @@
 // Hides the console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod arranging;
 mod backend;
 mod controller;
 mod covers;
@@ -20,6 +21,7 @@ mod matching;
 mod mock;
 mod models;
 mod playlist_art;
+mod positions;
 mod recent;
 mod saved;
 mod single;
@@ -185,6 +187,7 @@ fn wire<B: Backend, F: Fetch>(
     });
     let ui = Ui::new(window, requests, loader);
     ui.apply_preferences(runtime.block_on(backend.preferences()));
+    ui.apply_layout(runtime.block_on(backend.playlist_layout()));
 
     let mut setup = backend.setup_updates();
     let mut player = backend.player_state();

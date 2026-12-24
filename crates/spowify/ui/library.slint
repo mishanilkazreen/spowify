@@ -2,29 +2,19 @@
 import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, Cover, Detail, Icon, IconButton, Label, LikedCover, Press } from "controls.slint";
+import { Button, Cover, Detail, Icon, IconButton, Label, LikedCover, Pill } from "controls.slint";
 import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
 import { BurrowTray } from "burrow.slint";
 import { Field } from "field.slint";
-import { KeyList, ListRow } from "list.slint";
+import { DropLine, KeyList, ListRow } from "list.slint";
 import { PlayingMark } from "playing.slint";
-import { CardRow, DialogKind, Dialogs, Kind, Library, Setup, Sort } from "state.slint";
+import { Burrow, CardRow, DialogKind, Dialogs, Drag, Kind, Library, Menu, Origin, Setup, Sort } from "state.slint";
 
-component Chip inherits Press {
-    in property <string> text;
+component Chip inherits Pill {
     in property <Kind> kind;
-    label: "Only " + text;
-    checkable: true;
+    label: "Only " + root.text;
     checked: Library.kind == kind;
-    height: Theme.chip-height;
-    border-radius: self.height / 2;
-    background: root.checked ? Theme.text : root.hovered ? Theme.border : Theme.selected;
     clicked => { Library.pick-kind(root.checked ? Kind.all : kind); }
-    HorizontalLayout {
-        padding-left: Theme.gap-medium;
-        padding-right: Theme.gap-medium;
-        Label { text: root.text; font-size: Theme.text-small; font-weight: Theme.strong; color: root.checked ? Theme.background : Theme.text; }
-    }
 }
 
 // An arrow at the edge that scrolls to the hidden filters.
@@ -84,6 +74,7 @@ component FilterButton inherits IconButton {
             MenuHeading { text: "Sort by"; }
             MenuItem { text: "Spotify's order"; choice: true; checked: Library.sort == Sort.spotify; clicked => { Library.pick-sort(Sort.spotify); } }
             MenuItem { text: "A to Z"; choice: true; checked: Library.sort == Sort.name; clicked => { Library.pick-sort(Sort.name); } }
+            MenuItem { text: "Your own order"; choice: true; checked: Library.sort == Sort.own; clicked => { Library.pick-sort(Sort.own); } }
             MenuHeading { text: "Show"; }
             for choice in [
                 { text: "Playlists", kind: Kind.playlists },
@@ -102,6 +93,12 @@ component FilterButton inherits IconButton {
 
 component LibraryRow inherits ListRow {
     in property <CardRow> card;
+    property <bool> target: Drag.library-target == self.index;
+    drag-uri: card.movable ? card.uri : "";
+    origin: Origin.library;
+    background: target ? Theme.accent.with-alpha(22%) : self.lit ? Theme.selected : transparent;
+    border-width: self.ring || target ? 2px : 0px;
+    border-color: target ? Theme.accent-text : Theme.ring;
     HorizontalLayout {
         padding-left: Theme.gap-small;
         padding-right: Theme.gap;
@@ -117,13 +114,28 @@ component LibraryRow inherits ListRow {
             Detail { text: card.detail; }
         }
         if card.playing: PlayingMark { }
-        if card.is-liked-songs && !card.playing: Icon { source: Icons.pin; size: 15px; tone: Theme.muted; }
+        if (card.is-liked-songs || card.pinned) && !card.playing: Icon { source: Icons.pin; size: 15px; tone: Theme.muted; }
     }
 }
 
 export component LibraryColumn inherits Rectangle {
     property <bool> searching: Library.text != "";
     property <length> tray-room: tray.settled-height + 2 * Theme.gap;
+    property <bool> dragging: Drag.active;
+    changed dragging => {
+        if (dragging) {
+            Drag.library = { x: self.absolute-position.x, y: keys.absolute-position.y, width: self.width, height: keys.height - Theme.tray-tab - 2 * Theme.gap };
+        } else if (Drag.origin == Origin.library) {
+            keys.take-focus(false);
+        }
+    }
+    Timer {
+        interval: 16ms;
+        running: Drag.push(Drag.library) != 0px && !Burrow.near;
+        triggered => {
+            Library.scroll = clamp(Library.scroll + Drag.push(Drag.library), min(0px, view.visible-height - view.content-height), 0px);
+        }
+    }
     background: Theme.surface;
 
     VerticalLayout {
@@ -178,10 +190,14 @@ export component LibraryColumn inherits Rectangle {
             selected <=> Library.selected;
             activate(index) => { Library.activate(index); }
             near-end => { Library.need-more(); }
+            can-shift: true;
+            shift(index, by) => { Library.shift(index, by); }
+            menu-asked(index) => { Menu.ask-item(Library.rows[index].uri); }
             scroll <=> view.content-y;
             view-height: view.visible-height - root.tray-room;
 
             view := ScrollView {
+                content-y <=> Library.scroll;
                 // Puts the scroll bar at the column's edge.
                 width: parent.width + Theme.gap;
                 bar-end: root.tray-room;
@@ -199,7 +215,7 @@ export component LibraryColumn inherits Rectangle {
                     width: view.visible-width - Theme.gap;
                     card: Library.rows[self.at];
                     index: self.at;
-                    label: self.card.name + ", " + self.card.detail + (self.card.playing ? ", playing" : "");
+                    label: self.card.name + ", " + self.card.detail + (self.card.pinned ? ", pinned" : "") + (self.card.playing ? ", playing" : "");
                     selected: keys.selected == self.at;
                     lit: self.card.open;
                     ring: keys.ring && keys.selected == self.at;
@@ -210,6 +226,16 @@ export component LibraryColumn inherits Rectangle {
                     }
                     activated => { }
                     accessible-action-default => { Library.activate(self.at); }
+                    menu-asked => {
+                        keys.selected = self.at;
+                        keys.take-focus(false);
+                        Menu.ask-item(self.card.uri);
+                    }
+                }
+                if Drag.library-line >= 0: DropLine {
+                    x: 0px;
+                    y: Drag.library-line * Theme.row-height - self.height / 2;
+                    width: view.visible-width - Theme.gap;
                 }
                 HorizontalLayout {
                     x: 0px;

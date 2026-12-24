@@ -1,85 +1,218 @@
-//! Handles the artist page.
+//! Handles the artist page and the lists of all releases.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use slint::{ComponentHandle, ModelRc, Timer};
+use slint::{ComponentHandle, ModelRc, Timer, VecModel};
 use spowify_core::error::Result;
-use spowify_core::spotify::{ArtistDetail, Card, Page, PlayRequest};
+use spowify_core::model::Track;
+use spowify_core::spotify::{
+    ArtistDetail, ArtistFacts, Card, Page, PlayRequest, Release, ReleaseGroup,
+};
 
-use super::Ui;
 use super::shared::{Shared, kind_and_year};
+use super::{Place, Ui};
 use crate::backend::Command;
 use crate::controller::Request;
 use crate::covers::Shape;
-use crate::format::releases;
+use crate::format::{albums, clock, singles_and_eps};
 use crate::library::Pager;
 use crate::models::Rows;
 use crate::recent::Recent;
-use crate::{AppWindow, Artist, CardRow};
+use crate::{AppWindow, Artist, CardRow, ReleaseKind, Releases, SongRow};
 
-/// An artist page that was open before.
-struct Kept {
-    card: Option<Rc<Card>>,
-    albums: Vec<Rc<Card>>,
+/// The groups of the discography, in the order of their tabs.
+const DISCOGRAPHY: [ReleaseGroup; 3] = [
+    ReleaseGroup::Albums,
+    ReleaseGroup::Singles,
+    ReleaseGroup::Compilations,
+];
+
+/// The loaded releases of one group.
+struct Shelf {
     pages: Pager,
+    releases: Vec<Rc<Release>>,
+    /// The epoch of the request that checks for new releases.
+    checking: Option<u32>,
+}
+
+impl Shelf {
+    /// Puts new releases in front of the loaded ones.
+    fn add_new(&mut self, newest: Vec<Release>) {
+        for release in newest.into_iter().rev() {
+            let known = |other: &Rc<Release>| other.album.uri == release.album.uri;
+            if !self.releases.iter().any(known) {
+                self.releases.insert(0, Rc::new(release));
+                self.pages.inserted_at_start();
+            }
+        }
+    }
+}
+
+/// Everything that has loaded about an artist.
+struct Profile {
+    id: String,
+    card: Option<Rc<Card>>,
+    /// The epoch of the request for the card, until it is answered.
+    asked: Option<u32>,
+    failed: bool,
+    facts: Option<ArtistFacts>,
+    /// `None` until the songs have loaded.
+    songs: Option<Vec<Rc<Track>>>,
+    top_songs: Option<Vec<Rc<Track>>>,
+    shelves: [Shelf; 4],
+    /// The tab the user chose in the discography.
+    tab: Option<ReleaseGroup>,
     scroll: f32,
 }
 
+impl Profile {
+    fn shelf(&self, group: ReleaseGroup) -> &Shelf {
+        &self.shelves[group as usize]
+    }
+
+    fn shelf_mut(&mut self, group: ReleaseGroup) -> &mut Shelf {
+        &mut self.shelves[group as usize]
+    }
+
+    /// Allows failed releases to load again.
+    fn retry(&mut self) {
+        for shelf in &mut self.shelves {
+            shelf.pages.retry();
+        }
+    }
+
+    /// Lists the tabs that have something to show.
+    fn tabs(&self) -> Vec<ReleaseGroup> {
+        let has_some = |group: &ReleaseGroup| {
+            let shelf = self.shelf(*group);
+            !shelf.releases.is_empty() || shelf.pages.has_failed()
+        };
+        DISCOGRAPHY.into_iter().filter(has_some).collect()
+    }
+
+    /// Returns the open tab, which is the first one until the user picks another.
+    fn open_tab(&self) -> ReleaseGroup {
+        let tabs = self.tabs();
+        let chosen = self.tab.filter(|tab| tabs.contains(tab));
+        chosen
+            .or_else(|| tabs.first().copied())
+            .unwrap_or(ReleaseGroup::Albums)
+    }
+
+    /// Lists the known facts in one line. `place` counts from 0.
+    fn facts_line(&self, place: Option<usize>) -> String {
+        let total = |group| match self.shelf(group).pages.total() {
+            0 => None,
+            total => Some(total),
+        };
+        let first_year = self.facts.as_ref().and_then(|f| f.first_year.as_ref());
+        let facts = [
+            total(ReleaseGroup::Albums).map(albums),
+            total(ReleaseGroup::Singles).map(singles_and_eps),
+            first_year.map(|year| format!("Active since {year}")),
+            place.map(|place| format!("#{} in your top artists", place + 1)),
+        ];
+        let known: Vec<_> = facts.into_iter().flatten().collect();
+        known.join(" \u{b7} ")
+    }
+}
+
 pub struct ArtistState {
-    id: RefCell<Option<String>>,
-    card: RefCell<Option<Rc<Card>>>,
-    pages: RefCell<Pager>,
-    recent: RefCell<Recent<String, Kept>>,
-    /// The epoch of the request that checks for new albums.
-    checking: Cell<Option<u32>>,
+    open: RefCell<Option<Profile>>,
+    recent: RefCell<Recent<String, Profile>>,
     /// The last epoch used, shared by all artists.
     epoch: Cell<u32>,
     /// Shows the placeholders if the artist takes long.
     slow: Timer,
-    pub albums: Rc<Rows<Card, CardRow>>,
+    songs: Rc<Rows<Track, SongRow>>,
+    top_songs: Rc<Rows<Track, SongRow>>,
+    discography: Rc<Rows<Release, CardRow>>,
+    appears_on: Rc<Rows<Release, CardRow>>,
+    /// The group on the page with all releases.
+    all_of: Cell<Option<ReleaseGroup>>,
+    all: Rc<Rows<Release, CardRow>>,
+    by_name: Cell<bool>,
 }
 
 impl ArtistState {
     pub fn new(shared: &Rc<Shared>) -> Self {
-        let shared = Rc::clone(shared);
+        let songs = || {
+            let shared = Rc::clone(shared);
+            Rc::new(Rows::new(move |track: &Track| {
+                shared.song_row(track, clock(track.duration_ms))
+            }))
+        };
+        let releases = |detail: fn(&Shared, &Card) -> String| {
+            let shared = Rc::clone(shared);
+            Rc::new(Rows::new(move |release: &Release| CardRow {
+                detail: detail(&shared, &release.album).into(),
+                ..shared.card_row(&release.album, |sizes| sizes.card)
+            }))
+        };
         Self {
-            id: RefCell::default(),
-            card: RefCell::default(),
-            pages: RefCell::default(),
+            open: RefCell::default(),
             recent: RefCell::default(),
-            checking: Cell::new(None),
             epoch: Cell::new(0),
             slow: Timer::default(),
-            albums: Rc::new(Rows::new(move |card: &Card| CardRow {
-                detail: kind_and_year(card).into(),
-                ..shared.card_row(card, |sizes| sizes.card)
-            })),
+            songs: songs(),
+            top_songs: songs(),
+            discography: releases(|_, card| kind_and_year(card)),
+            appears_on: releases(Shared::card_detail),
+            all_of: Cell::new(None),
+            all: releases(|_, card| kind_and_year(card)),
+            by_name: Cell::new(false),
         }
     }
 
-    /// Finds the open artist or one of their albums.
+    /// Finds the open artist or one of the releases.
     pub fn card(&self, uri: &str) -> Option<Rc<Card>> {
-        let artist = self.card.borrow();
-        let albums = self.albums.items();
-        artist
-            .iter()
-            .chain(albums.iter())
-            .find(|card| card.uri == uri)
-            .cloned()
+        let open = self.open.borrow();
+        let profile = open.as_ref()?;
+        let artist = profile.card.as_ref().filter(|card| card.uri == uri);
+        artist.cloned().or_else(|| {
+            let mut releases = profile.shelves.iter().flat_map(|shelf| &shelf.releases);
+            let release = releases.find(|release| release.album.uri == uri)?;
+            Some(Rc::new(release.album.clone()))
+        })
+    }
+
+    pub fn track(&self, uri: &str) -> Option<Track> {
+        let find = |rows: &Rows<Track, SongRow>| {
+            let songs = rows.items();
+            let song = songs.iter().find(|song| song.uri == uri);
+            song.map(|song| Track::clone(song))
+        };
+        find(&self.songs).or_else(|| find(&self.top_songs))
+    }
+
+    pub fn refresh_songs(&self, matches: impl Fn(&Track) -> bool) {
+        self.songs.refresh(&matches);
+        self.top_songs.refresh(&matches);
+    }
+
+    pub fn refresh_cards(&self, matches: impl Fn(&Card) -> bool) {
+        for rows in [&self.discography, &self.appears_on, &self.all] {
+            rows.refresh(|release| matches(&release.album));
+        }
+    }
+
+    fn id(&self) -> Option<String> {
+        let open = self.open.borrow();
+        open.as_ref().map(|profile| profile.id.clone())
     }
 
     fn uri(&self) -> Option<String> {
-        let id = self.id.borrow();
-        id.as_ref().map(|id| format!("spotify:artist:{id}"))
+        self.id().map(|id| format!("spotify:artist:{id}"))
     }
 
     /// Forgets the open artist and the ones before.
     pub fn clear(&self) {
-        self.id.take();
+        self.open.take();
         self.recent.borrow_mut().clear();
         self.slow.stop();
-        self.open(self.blank(None));
+        self.all_of.set(None);
+        self.show();
     }
 
     fn next_epoch(&self) -> u32 {
@@ -87,64 +220,121 @@ impl ArtistState {
         self.epoch.get()
     }
 
-    fn blank(&self, card: Option<Rc<Card>>) -> Kept {
-        Kept {
+    fn blank(&self, id: String, card: Option<Rc<Card>>) -> Profile {
+        Profile {
+            id,
             card,
-            albums: Vec::new(),
-            pages: Pager::starting_at(self.next_epoch()),
+            asked: None,
+            failed: false,
+            facts: None,
+            songs: None,
+            top_songs: None,
+            shelves: std::array::from_fn(|_| Shelf {
+                pages: Pager::starting_at(self.next_epoch()),
+                releases: Vec::new(),
+                checking: None,
+            }),
+            tab: None,
             scroll: 0.0,
         }
     }
 
-    fn open(&self, page: Kept) {
-        *self.card.borrow_mut() = page.card;
-        *self.pages.borrow_mut() = page.pages;
-        self.checking.set(None);
-        self.albums.show(page.albums);
-    }
-
     /// Remembers the open artist before another one takes their place.
     fn keep(&self, scroll: f32) {
-        let Some(id) = self.id.take() else { return };
-        let mut pages = self.pages.take();
-        if !pages.has_loaded() {
-            return;
+        if let Some(profile) = self.open.take()
+            && profile.card.is_some()
+        {
+            let profile = Profile {
+                scroll,
+                asked: None,
+                ..profile
+            };
+            let id = profile.id.clone();
+            self.recent.borrow_mut().put(id, profile);
         }
-        pages.interrupt(self.next_epoch());
-        let page = Kept {
-            card: self.card.take(),
-            albums: self.albums.items().clone(),
-            pages,
-            scroll,
-        };
-        self.recent.borrow_mut().put(id, page);
     }
 
-    /// Puts new albums in front of the loaded ones.
-    fn add_new_albums(&self, newest: Vec<Card>) {
-        let mut albums = self.albums.items().clone();
-        let known = albums.len();
-        for card in newest.into_iter().rev() {
-            if !albums.iter().any(|album| album.uri == card.uri) {
-                albums.insert(0, Rc::new(card));
-                self.pages.borrow_mut().inserted_at_start();
-            }
+    /// Changes an artist who is open or was open lately. Returns false for anyone else.
+    fn change(&self, id: &str, change: impl FnOnce(&mut Profile)) -> bool {
+        let mut open = self.open.borrow_mut();
+        let mut recent = self.recent.borrow_mut();
+        let profile = match open.as_mut().filter(|profile| profile.id == id) {
+            Some(profile) => Some(profile),
+            None => recent.get_mut(&id.to_owned()),
+        };
+        let found = profile.is_some();
+        if let Some(profile) = profile {
+            change(profile);
         }
-        if albums.len() > known {
-            self.albums.show(albums);
+        found
+    }
+
+    /// Fills the lists with what is known about the open artist.
+    fn show(&self) {
+        let open = self.open.borrow();
+        let profile = open.as_ref();
+        let songs = |songs: Option<&Vec<Rc<Track>>>| songs.cloned().unwrap_or_default();
+        self.songs
+            .show(songs(profile.and_then(|p| p.songs.as_ref())));
+        self.top_songs
+            .show(songs(profile.and_then(|p| p.top_songs.as_ref())));
+        let releases = |group: Option<ReleaseGroup>| {
+            let shelf = profile.zip(group).map(|(p, group)| p.shelf(group));
+            shelf.map_or_else(Vec::new, |shelf| shelf.releases.clone())
+        };
+        self.discography
+            .show(releases(profile.map(Profile::open_tab)));
+        self.appears_on
+            .show(releases(Some(ReleaseGroup::AppearsOn)));
+
+        let mut all = releases(self.all_of.get());
+        let is_complete = profile
+            .zip(self.all_of.get())
+            .is_some_and(|(profile, group)| !profile.shelf(group).pages.has_more());
+        if is_complete {
+            sort(&mut all, self.by_name.get());
         }
+        self.all.show(all);
+    }
+}
+
+/// Sorts by name, or by date with the newest first.
+fn sort(releases: &mut [Rc<Release>], by_name: bool) {
+    if by_name {
+        releases.sort_by_cached_key(|release| release.album.name.to_lowercase());
+    } else {
+        releases.sort_by(|a, b| b.date.cmp(&a.date));
+    }
+}
+
+fn kind_of(group: ReleaseGroup) -> ReleaseKind {
+    match group {
+        ReleaseGroup::Albums => ReleaseKind::Albums,
+        ReleaseGroup::Singles => ReleaseKind::Singles,
+        ReleaseGroup::Compilations => ReleaseKind::Compilations,
+        ReleaseGroup::AppearsOn => ReleaseKind::AppearsOn,
+    }
+}
+
+fn group_of(kind: ReleaseKind) -> ReleaseGroup {
+    match kind {
+        ReleaseKind::Albums => ReleaseGroup::Albums,
+        ReleaseKind::Singles => ReleaseGroup::Singles,
+        ReleaseKind::Compilations => ReleaseGroup::Compilations,
+        ReleaseKind::AppearsOn => ReleaseGroup::AppearsOn,
     }
 }
 
 impl Ui {
     pub(super) fn connect_artist(self: &Rc<Self>, window: &AppWindow) {
         let artist = window.global::<Artist>();
-        artist.set_albums(ModelRc::from(Rc::clone(&self.artist.albums)));
-        artist.on_need_more(self.on(|ui| ui.load_artist()));
-        artist.on_retry(self.on(|ui| {
-            ui.artist.pages.borrow_mut().retry();
-            ui.load_artist();
-        }));
+        let state = &self.artist;
+        artist.set_songs(ModelRc::from(Rc::clone(&state.songs)));
+        artist.set_top_songs(ModelRc::from(Rc::clone(&state.top_songs)));
+        artist.set_discography(ModelRc::from(Rc::clone(&state.discography)));
+        artist.set_appears_on(ModelRc::from(Rc::clone(&state.appears_on)));
+        artist.on_need_more(self.on_value(|ui, kind| ui.load_releases(group_of(kind))));
+        artist.on_retry(self.on(|ui| ui.retry_artist()));
         artist.on_play(self.on(|ui| {
             let Some(uri) = ui.artist.uri() else { return };
             if ui.shared.is_playing_from(&uri) {
@@ -155,16 +345,59 @@ impl Ui {
                 offset_uri: None,
             });
         }));
+        artist.on_play_song(self.on_index(|ui, index| {
+            if let Some(track) = ui.artist.songs.get(index) {
+                ui.play_in_album(&track, None);
+            }
+        }));
+        artist.on_play_top_song(self.on_index(|ui, index| {
+            if let Some(track) = ui.artist.top_songs.get(index) {
+                ui.play_in_album(&track, None);
+            }
+        }));
         artist.on_open_in_spotify(self.on(|ui| {
             if let Some(uri) = ui.artist.uri() {
                 ui.run(Command::OpenInSpotify(uri));
             }
         }));
+        artist.on_open_liked(self.on(|ui| {
+            if let Some(id) = ui.artist.id() {
+                ui.open_page(Place::LikedBy(id));
+            }
+        }));
+        artist.on_pick_kind(self.on_value(|ui, kind| {
+            if let Some(profile) = &mut *ui.artist.open.borrow_mut() {
+                profile.tab = Some(group_of(kind));
+            }
+            ui.show_artist_page();
+        }));
+        artist.on_show_all(self.on_value(|ui, kind| {
+            if let Some(id) = ui.artist.id() {
+                ui.open_page(Place::Releases(id, group_of(kind)));
+            }
+        }));
+        self.connect_releases(window);
+    }
+
+    fn connect_releases(self: &Rc<Self>, window: &AppWindow) {
+        let page = window.global::<Releases>();
+        page.set_cards(ModelRc::from(Rc::clone(&self.artist.all)));
+        page.on_need_more(self.on(|ui| {
+            if let Some(group) = ui.artist.all_of.get() {
+                ui.load_releases(group);
+            }
+        }));
+        page.on_retry(self.on(|ui| ui.retry_artist()));
+        page.on_sort(self.on_value(|ui, by_name| {
+            ui.artist.by_name.set(by_name);
+            ui.show_artist_page();
+            ui.load_rest_to_sort();
+        }));
     }
 
     /// Shows an artist, at once if they were open lately.
     pub(super) fn show_artist(&self, id: String) {
-        if self.artist.id.borrow().as_ref() == Some(&id) {
+        if self.artist.id().as_ref() == Some(&id) {
             return self.check_artist();
         }
         let uri = format!("spotify:artist:{id}");
@@ -172,10 +405,9 @@ impl Ui {
         self.with_window(|window| self.artist.keep(window.global::<Artist>().get_scroll()));
         let known = self.artist.recent.borrow_mut().take(&id);
         let was_open = known.is_some();
-        let page = known.unwrap_or_else(|| self.artist.blank(card));
-        *self.artist.id.borrow_mut() = Some(id);
-        self.with_window(|window| window.global::<Artist>().set_scroll(page.scroll));
-        self.artist.open(page);
+        let profile = known.unwrap_or_else(|| self.artist.blank(id, card));
+        self.with_window(|window| window.global::<Artist>().set_scroll(profile.scroll));
+        self.artist.open.replace(Some(profile));
         self.check_saved(std::iter::once(uri.as_str()));
         if was_open {
             self.artist.slow.stop();
@@ -189,112 +421,303 @@ impl Ui {
         self.show_artist_page();
     }
 
-    /// Loads the artist again to see whether there is anything new.
+    /// Loads what is missing and looks for new releases.
     fn check_artist(&self) {
-        let Some(id) = self.artist.id.borrow().clone() else {
+        if let Some(profile) = &mut *self.artist.open.borrow_mut() {
+            profile.retry();
+        }
+        self.load_artist();
+        let Some(id) = self.artist.id().filter(|_| self.is_signed_in()) else {
             return;
         };
-        let loaded = self.artist.pages.borrow().has_loaded();
-        if self.is_signed_in() && loaded && self.artist.checking.get().is_none() {
+        for group in DISCOGRAPHY {
             let epoch = self.artist.next_epoch();
-            self.artist.checking.set(Some(epoch));
-            self.send(Request::Artist { id, epoch });
+            let mut asks = false;
+            self.artist.change(&id, |profile| {
+                let shelf = profile.shelf_mut(group);
+                asks = shelf.pages.has_loaded() && shelf.checking.is_none();
+                if asks {
+                    shelf.checking = Some(epoch);
+                }
+            });
+            if asks {
+                self.send(Request::Releases {
+                    id: id.clone(),
+                    group,
+                    offset: 0,
+                    epoch,
+                });
+            }
         }
     }
 
+    /// Loads the parts of the open artist that haven't loaded yet.
     fn load_artist(&self) {
+        let Some(id) = self.artist.id().filter(|_| self.is_signed_in()) else {
+            return;
+        };
+        let epoch = self.artist.next_epoch();
+        let (mut needs_card, mut needs_top) = (false, false);
+        self.artist.change(&id, |profile| {
+            // Without songs, the card is loaded again to know the name to search for.
+            needs_card = profile.asked.is_none() && profile.songs.is_none();
+            if needs_card {
+                profile.asked = Some(epoch);
+                profile.failed = false;
+            }
+            needs_top = profile.top_songs.is_none();
+        });
+        if needs_card {
+            self.send(Request::Artist {
+                id: id.clone(),
+                epoch,
+            });
+        }
+        if needs_top {
+            self.send(Request::TopSongsBy(id));
+        }
+        self.load_top_artists();
+        for group in DISCOGRAPHY {
+            let mut has_loaded = false;
+            if let Some(profile) = &*self.artist.open.borrow() {
+                has_loaded = profile.shelf(group).pages.has_loaded();
+            }
+            if !has_loaded {
+                self.load_releases(group);
+            }
+        }
+    }
+
+    fn retry_artist(&self) {
+        if let Some(profile) = &mut *self.artist.open.borrow_mut() {
+            profile.retry();
+        }
+        self.load_artist();
+        let tab = {
+            let open = self.artist.open.borrow();
+            open.as_ref().map(Profile::open_tab)
+        };
+        if let Some(group) = self.artist.all_of.get().or(tab) {
+            self.load_releases(group);
+        }
+        self.show_artist_page();
+    }
+
+    /// Loads the next releases of a group.
+    fn load_releases(&self, group: ReleaseGroup) {
         if !self.is_signed_in() {
             return;
         }
-        let Some(id) = self.artist.id.borrow().clone() else {
+        let (id, request) = {
+            let mut open = self.artist.open.borrow_mut();
+            let Some(profile) = &mut *open else { return };
+            let request = profile.shelf_mut(group).pages.request();
+            (profile.id.clone(), request)
+        };
+        let Some((offset, epoch)) = request else {
             return;
         };
-        let Some((offset, epoch)) = self.artist.pages.borrow_mut().request() else {
-            return;
-        };
-        self.send(if offset == 0 {
-            Request::Artist { id, epoch }
-        } else {
-            Request::ArtistAlbums { id, offset, epoch }
+        self.send(Request::Releases {
+            id,
+            group,
+            offset,
+            epoch,
         });
         self.show_artist_page();
     }
 
     pub(super) fn artist_arrived(&self, epoch: u32, detail: Result<Box<ArtistDetail>>) {
-        if self.artist.checking.get() == Some(epoch) {
-            self.artist.checking.set(None);
-            // The albums on show can still be used.
-            if let Ok(detail) = detail {
-                *self.artist.card.borrow_mut() = Some(Rc::new(detail.card));
-                self.artist.add_new_albums(detail.albums.items);
-                self.show_artist_page();
-            }
-            return;
-        }
-        if !self.artist.pages.borrow().is_current(epoch) {
-            return;
-        }
-        let page = detail.map(|detail| {
-            *self.artist.card.borrow_mut() = Some(Rc::new(detail.card));
-            detail.albums
-        });
-        self.artist_albums_arrived(epoch, page);
-    }
-
-    pub(super) fn artist_albums_arrived(&self, epoch: u32, page: Result<Page<Card>>) {
-        let Some(cards) = self.artist.pages.borrow_mut().accept(epoch, page) else {
-            return;
+        let id = match &detail {
+            Ok(detail) => Some(detail.card.id.clone()),
+            Err(_) => self.artist.id(),
         };
-        self.artist.slow.stop();
-        match cards {
-            Ok(cards) => {
-                let mut albums = self.artist.albums.items().clone();
-                albums.extend(cards.into_iter().map(Rc::new));
-                self.artist.albums.show(albums);
+        let Some(id) = id else { return };
+        let mut has_name = None;
+        let mut error = None;
+        self.artist.change(&id, |profile| {
+            if profile.asked != Some(epoch) {
+                return;
             }
-            Err(error) => self.show_error(&error.message),
+            profile.asked = None;
+            match detail {
+                Ok(detail) => {
+                    has_name = Some(detail.card.name.clone());
+                    profile.card = Some(Rc::new(detail.card));
+                }
+                Err(failure) => {
+                    profile.failed = true;
+                    error = Some(failure);
+                }
+            }
+        });
+        if let Some(name) = has_name {
+            self.artist.slow.stop();
+            self.send(Request::ArtistSongs { id, name });
+        }
+        if let Some(error) = error {
+            self.artist.slow.stop();
+            self.show_error(&error.message);
         }
         self.show_artist_page();
     }
 
-    pub(super) fn show_artist_page(&self) {
-        let name = self
+    /// Leaves the songs out after an error, until the artist is opened again.
+    pub(super) fn artist_songs_arrived(&self, id: &str, songs: Result<Vec<Track>>) {
+        let Ok(songs) = songs else { return };
+        self.check_saved(songs.iter().map(|song| song.uri.as_str()));
+        let songs = songs.into_iter().map(Rc::new).collect();
+        if self
             .artist
-            .card
-            .borrow()
-            .as_ref()
-            .map(|card| (&card.name).into());
-        let pages = self.artist.pages.borrow();
-        let summary = match pages.total() {
-            0 => String::new(),
-            total => releases(total),
+            .change(id, |profile| profile.songs = Some(songs))
+        {
+            self.show_artist_page();
+        }
+    }
+
+    pub(super) fn top_songs_by_arrived(&self, id: &str, songs: Result<Vec<Track>>) {
+        let Ok(songs) = songs else { return };
+        self.check_saved(songs.iter().map(|song| song.uri.as_str()));
+        let songs = songs.into_iter().map(Rc::new).collect();
+        if self.artist.change(id, |p| p.top_songs = Some(songs)) {
+            self.show_artist_page();
+        }
+    }
+
+    pub(super) fn releases_arrived(
+        &self,
+        id: &str,
+        group: ReleaseGroup,
+        epoch: u32,
+        page: Result<Page<Release>>,
+    ) {
+        let mut needs_facts = false;
+        let found = self.artist.change(id, |profile| {
+            let shelf = profile.shelf_mut(group);
+            if shelf.checking == Some(epoch) {
+                shelf.checking = None;
+                // The releases on show can still be used after an error.
+                if let Ok(page) = page {
+                    shelf.add_new(page.items);
+                }
+            } else if let Some(Ok(releases)) = shelf.pages.accept(epoch, page) {
+                shelf.releases.extend(releases.into_iter().map(Rc::new));
+            }
+            // The facts use the same first pages, which are in the cache by then.
+            let mut counted = [ReleaseGroup::Albums, ReleaseGroup::Singles].into_iter();
+            needs_facts = profile.facts.is_none()
+                && counted.all(|group| profile.shelf(group).pages.has_loaded());
+        });
+        if !found {
+            return;
+        }
+        if needs_facts {
+            self.send(Request::ArtistFacts(id.to_owned()));
+        }
+        self.show_artist_page();
+        self.load_rest_to_sort();
+    }
+
+    /// Loads all releases one page at a time, if they are to be sorted by name.
+    fn load_rest_to_sort(&self) {
+        if let Some(group) = self
+            .artist
+            .all_of
+            .get()
+            .filter(|_| self.artist.by_name.get())
+        {
+            self.load_releases(group);
+        }
+    }
+
+    pub(super) fn learn_artist_facts(&self, id: &str, facts: &ArtistFacts) {
+        let facts = Some(facts.clone());
+        if self.artist.change(id, |profile| profile.facts = facts) {
+            self.show_artist_page();
+        }
+    }
+
+    /// Shows every release of one group.
+    pub(super) fn show_all_releases(&self, group: ReleaseGroup) {
+        self.artist.all_of.set(Some(group));
+        self.artist.by_name.set(false);
+        self.load_releases_once(group);
+        self.show_artist_page();
+    }
+
+    fn load_releases_once(&self, group: ReleaseGroup) {
+        let has_loaded = {
+            let open = self.artist.open.borrow();
+            open.as_ref()
+                .is_some_and(|profile| profile.shelf(group).pages.has_loaded())
         };
+        if !has_loaded {
+            self.load_releases(group);
+        }
+    }
+
+    pub(super) fn show_artist_page(&self) {
+        self.artist.show();
+        let open = self.artist.open.borrow();
+        let place = open.as_ref().and_then(|p| self.now.top_place(&p.id));
         self.with_window(|window| {
             let artist = window.global::<Artist>();
+            let card = open.as_ref().and_then(|profile| profile.card.as_ref());
             artist.set_uri(self.artist.uri().unwrap_or_default().into());
-            artist.set_name(name.unwrap_or_default());
-            artist.set_summary(summary.into());
-            artist.set_loading(pages.is_loading());
-            artist.set_failed(pages.has_failed());
+            artist.set_name(card.map(|card| (&card.name).into()).unwrap_or_default());
+            let facts = open.as_ref().map(|profile| profile.facts_line(place));
+            artist.set_facts(facts.unwrap_or_default().into());
+            artist.set_loading(open.as_ref().is_some_and(|p| p.asked.is_some()));
+            artist.set_failed(open.as_ref().is_some_and(|p| p.failed));
+
+            let tabs = open.as_ref().map(Profile::tabs).unwrap_or_default();
+            let kinds: Vec<_> = tabs.into_iter().map(kind_of).collect();
+            artist.set_kinds(ModelRc::new(VecModel::from(kinds)));
+            let tab = open.as_ref().map(Profile::open_tab);
+            artist.set_kind(kind_of(tab.unwrap_or(ReleaseGroup::Albums)));
+            let shelf = open.as_ref().zip(tab).map(|(p, tab)| p.shelf(tab));
+            artist.set_discography_loading(shelf.is_some_and(|s| s.pages.is_loading()));
+            artist.set_discography_failed(shelf.is_some_and(|s| s.pages.has_failed()));
+
+            let page = window.global::<Releases>();
+            let group = self.artist.all_of.get().unwrap_or(ReleaseGroup::Albums);
+            let shelf = open.as_ref().map(|profile| profile.shelf(group));
+            let has_more = shelf.is_some_and(|shelf| shelf.pages.has_more());
+            page.set_kind(kind_of(group));
+            page.set_by_name(self.artist.by_name.get());
+            page.set_sorting(self.artist.by_name.get() && has_more);
+            page.set_loading(shelf.is_some_and(|shelf| shelf.pages.is_loading()));
+            page.set_failed(shelf.is_some_and(|shelf| shelf.pages.has_failed()));
         });
-        drop(pages);
+        drop(open);
         self.show_artist_picture();
+        self.show_artist_liked();
         self.show_followed();
         self.show_artist_playing();
     }
 
     pub(super) fn show_artist_picture(&self) {
-        let card = self.artist.card.borrow();
-        let url = card.as_ref().and_then(|card| card.image_url.as_deref());
-        let offered = card.as_ref().map_or(&[][..], |card| &card.image_sizes);
-        let art = self
-            .shared
-            .art(url, offered, |sizes| sizes.page, Shape::Whole);
+        let open = self.artist.open.borrow();
+        let card = open.as_ref().and_then(|profile| profile.card.as_ref());
+        let url = card.and_then(|card| card.image_url.as_deref());
+        let offered = card.map_or(&[][..], |card| &card.image_sizes);
+        let art = |side| self.shared.art(url, offered, side, Shape::Whole);
+        let large = art(|sizes| sizes.page);
+        let small = art(|sizes| sizes.portrait);
+        let limit = offered.iter().map(|size| size.side).max().unwrap_or(0);
         self.with_window(|window| {
             let artist = window.global::<Artist>();
-            artist.set_picture(art.image);
-            artist.set_tint(art.tint);
+            artist.set_picture(large.image);
+            artist.set_tint(large.tint);
+            artist.set_portrait(small.image);
+            artist.set_picture_limit(limit as f32 / self.shared.sizes.get().scale);
         });
+    }
+
+    /// Shows how many of the artist's songs the user likes, once all are known.
+    pub(super) fn show_artist_liked(&self) {
+        let liked = self.artist.id().and_then(|id| self.liked.count_by(&id));
+        let liked = liked.map_or(-1, |count| i32::try_from(count).unwrap_or(i32::MAX));
+        self.with_window(|window| window.global::<Artist>().set_liked(liked));
     }
 
     pub(super) fn show_followed(&self) {

@@ -2,27 +2,34 @@
 
 mod artist;
 mod burrow;
+mod devices;
 mod dialogs;
+mod discover;
+mod dragging;
+mod editing;
 mod gliding;
 mod home;
 mod library;
 mod liked;
 mod lyrics;
+mod menus;
 mod now;
+mod picture;
 mod player;
 mod saving;
 mod search;
 mod shared;
 mod songs;
+mod toast;
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use spowify_core::error::Result;
 use spowify_core::model::{PlayerState, SoloistStatus, Track};
-use spowify_core::spotify::{Card, Device, Profile};
+use spowify_core::spotify::{Card, Profile, ReleaseGroup};
 use spowify_core::{Preferences, SetupStatus};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -40,17 +47,23 @@ use crate::{
 };
 use artist::ArtistState;
 use burrow::BurrowState;
+use devices::DeviceState;
 use dialogs::DialogState;
+use discover::DiscoverState;
+use dragging::DragState;
 use home::HomeState;
 use library::LibraryState;
 use liked::LikedState;
 use lyrics::LyricsState;
+use menus::MenuState;
 use now::NowState;
+use picture::PictureState;
 use player::QueueState;
 use saving::SavingState;
 use search::SearchState;
 use shared::{Shared, Sizes};
 use songs::SongsState;
+use toast::ToastState;
 
 const DEFAULT_VOLUME: u8 = 50;
 const MESSAGE_LIMIT: usize = 20;
@@ -73,6 +86,10 @@ pub enum Place {
     Album(String),
     /// Holds the artist's id.
     Artist(String),
+    /// Every release of one kind by the artist with this id.
+    Releases(String, ReleaseGroup),
+    /// The user's Liked songs by the artist with this id.
+    LikedBy(String),
     /// Holds the text to search for.
     Search(String),
     Settings,
@@ -80,6 +97,8 @@ pub enum Place {
 }
 
 pub struct Ui {
+    /// Lets timers hold this weakly.
+    myself: Weak<Self>,
     window: slint::Weak<AppWindow>,
     requests: UnboundedSender<Request>,
     shared: Rc<Shared>,
@@ -92,10 +111,16 @@ pub struct Ui {
     now: NowState,
     liked: LikedState,
     home: HomeState,
+    discover: DiscoverState,
     saving: SavingState,
     dialogs: DialogState,
     queue: QueueState,
-    devices: RefCell<Vec<Device>>,
+    devices: DeviceState,
+    drag: DragState,
+    menu: MenuState,
+    toast: ToastState,
+    picture: PictureState,
+    /// What plays, here or on another device.
     player: RefCell<PlayerState>,
     /// True if Liked songs was the last thing played from this app.
     playing_liked_songs: Cell<bool>,
@@ -115,7 +140,8 @@ pub struct Ui {
 impl Ui {
     pub fn new(window: &AppWindow, requests: UnboundedSender<Request>, loader: Loader) -> Rc<Self> {
         let shared = Rc::new(Shared::new(loader, cover_sizes(window)));
-        let ui = Rc::new(Self {
+        let ui = Rc::new_cyclic(|myself| Self {
+            myself: Weak::clone(myself),
             window: window.as_weak(),
             requests,
             places: RefCell::new(History::new(Place::Home)),
@@ -127,11 +153,16 @@ impl Ui {
             now: NowState::new(&shared),
             liked: LikedState::default(),
             home: HomeState::new(&shared),
-            saving: SavingState::default(),
+            discover: DiscoverState::new(&shared),
+            saving: SavingState::new(&shared),
             dialogs: DialogState::new(&shared),
             queue: QueueState::new(&shared),
             shared,
-            devices: RefCell::default(),
+            devices: DeviceState::default(),
+            drag: DragState::default(),
+            menu: MenuState::default(),
+            toast: ToastState::default(),
+            picture: PictureState::default(),
             player: RefCell::default(),
             playing_liked_songs: Cell::new(false),
             volume_before_mute: Cell::new(DEFAULT_VOLUME),
@@ -160,7 +191,7 @@ impl Ui {
             Page::Settings => ui.open_page(Place::Settings),
             Page::About => ui.open_page(Place::About),
             // `open_item` or a search opens these.
-            Page::Songs | Page::Artist | Page::Search => {}
+            Page::Songs | Page::Artist | Page::Releases | Page::Search => {}
         }));
         nav.on_open_item(self.on_value(|ui, uri: SharedString| ui.open_item(&uri)));
         nav.on_play_item(self.on_value(|ui, uri: SharedString| ui.play_item(&uri)));
@@ -230,6 +261,12 @@ impl Ui {
         self.connect_saving(window);
         self.connect_dialogs(window);
         self.connect_player(window);
+        self.connect_devices(window);
+        self.connect_discover(window);
+        self.connect_dragging(window);
+        self.connect_menus(window);
+        self.connect_picture(window);
+        self.connect_toast(window);
         gliding::connect(window);
     }
 
@@ -365,8 +402,9 @@ impl Ui {
         let page = match &place {
             Place::Home => Page::Home,
             Place::Playlists => Page::Playlists,
-            Place::Liked | Place::Playlist(_) | Place::Album(_) => Page::Songs,
+            Place::Liked | Place::LikedBy(_) | Place::Playlist(_) | Place::Album(_) => Page::Songs,
             Place::Artist(_) => Page::Artist,
+            Place::Releases(..) => Page::Releases,
             Place::Search(_) => Page::Search,
             Place::Settings => Page::Settings,
             Place::About => Page::About,
@@ -375,15 +413,25 @@ impl Ui {
             Place::Liked => Some(links::LIKED.to_owned()),
             Place::Playlist(id) => Some(format!("spotify:playlist:{id}")),
             Place::Album(id) => Some(format!("spotify:album:{id}")),
-            Place::Artist(id) => Some(format!("spotify:artist:{id}")),
+            Place::Artist(id) | Place::Releases(id, _) | Place::LikedBy(id) => {
+                Some(format!("spotify:artist:{id}"))
+            }
             _ => None,
         });
         match place {
-            Place::Home => self.load_history(),
+            Place::Home => {
+                self.retry_parts();
+                self.load_history();
+            }
             Place::Liked => self.show_songs_of(Source::Liked),
             Place::Playlist(id) => self.show_songs_of(Source::Playlist(id)),
             Place::Album(id) => self.show_songs_of(Source::Album(id)),
+            Place::LikedBy(id) => self.show_songs_of(Source::LikedBy(id)),
             Place::Artist(id) => self.show_artist(id),
+            Place::Releases(id, group) => {
+                self.show_artist(id);
+                self.show_all_releases(group);
+            }
             Place::Search(text) => self.show_search(text),
             Place::Playlists | Place::Settings | Place::About => {}
         }
@@ -456,6 +504,7 @@ impl Ui {
             return;
         }
         self.with_window(|window| window.global::<Setup>().set_signing_in(false));
+        self.picture_sign_in_ended(&result);
         if let Err(error) = result {
             self.show_error(&error.message);
         }
@@ -474,6 +523,7 @@ impl Ui {
         self.check_saved(self.shared.song.borrow().as_deref().into_iter());
         self.show_now();
         self.count_liked_by_artist();
+        self.follow_after(Duration::ZERO);
     }
 
     fn forget_account(&self) {
@@ -488,7 +538,12 @@ impl Ui {
         self.home.clear();
         self.saving.clear();
         self.dialogs.found.show(Vec::new());
-        self.devices.borrow_mut().clear();
+        self.discover.clear();
+        self.devices.clear();
+        self.menu.clear();
+        self.picture.clear();
+        self.cancel_drag();
+        self.hide_toast();
         self.profile.take();
         self.playing_liked_songs.set(false);
 
@@ -508,6 +563,9 @@ impl Ui {
         self.show_home();
         self.show_songs_page();
         self.show_playing_saved();
+        let here = self.devices.here();
+        self.show_player(here);
+        self.show_devices();
         self.show_player_covers();
         self.show_artist_page();
         self.show_lead();
@@ -532,6 +590,18 @@ impl Ui {
         self.with_window(|window| {
             window.global::<crate::Profile>().set_picture(art.image);
         });
+        self.show_owner_picture();
+    }
+
+    fn profile_picture(&self) -> Image {
+        let mut picture = Image::default();
+        self.with_window(|window| picture = window.global::<crate::Profile>().get_picture());
+        picture
+    }
+
+    fn profile_uri(&self) -> Option<String> {
+        let profile = self.profile.borrow();
+        profile.as_ref().map(|profile| links::user(&profile.id))
     }
 
     fn profile_name(&self) -> String {
@@ -563,12 +633,25 @@ impl Ui {
             Event::TopArtists(artists) => self.top_artists_arrived(artists),
             Event::LikedPage { epoch, page } => self.liked_page_arrived(epoch, page),
             Event::Lyrics { uri, found } => self.lyrics_arrived(uri, found),
-            Event::ArtistAlbums { epoch, page } => self.artist_albums_arrived(epoch, page),
+            Event::ArtistSongs { id, songs } => self.artist_songs_arrived(&id, songs),
+            Event::TopSongsBy { id, songs } => self.top_songs_by_arrived(&id, songs),
+            Event::Releases {
+                id,
+                group,
+                epoch,
+                page,
+            } => self.releases_arrived(&id, group, epoch, page),
             Event::Found {
                 text,
                 epoch,
                 results,
             } => self.search_arrived(text, epoch, results),
+            Event::FoundMore {
+                text,
+                kind,
+                epoch,
+                page,
+            } => self.more_found(&text, kind, epoch, page),
             Event::Saved { uri, saved } => self.saved_changed(uri, saved),
             Event::CheckedSaved { uris, saved } => self.saved_checked(uris, saved),
             Event::Placed {
@@ -590,6 +673,24 @@ impl Ui {
             } => self.playlist_updated(&playlist, &name, &description, result),
             Event::FoundSongs { epoch, songs } => self.songs_found(epoch, songs),
             Event::Devices(devices) => self.devices_arrived(devices),
+            Event::Playback(playback) => self.playback_arrived(playback),
+            Event::SongsEdited { playlist, result } => self.songs_edited(playlist, result),
+            Event::PlaylistEdited {
+                playlist,
+                edit,
+                saved,
+            } => self.playlist_edited(&playlist, &edit, saved),
+            Event::PlaylistRemoved { playlist, result } => {
+                self.playlist_removed(&playlist, result);
+            }
+            Event::CanUploadCovers(allowed) => self.picture_rights_checked(allowed),
+            Event::PictureRead(picture) => self.picture_read(picture),
+            Event::PictureUploaded {
+                playlist,
+                picture,
+                result,
+            } => self.picture_uploaded(&playlist, &picture, result),
+            Event::Home { part, found } => self.home_part_arrived(&part, found),
         }
     }
 
@@ -602,10 +703,12 @@ impl Ui {
         };
         found()
             .or_else(|| self.songs.track(uri))
+            .or_else(|| self.artist.track(uri))
             .or_else(|| self.search.track(uri))
             .or_else(playing)
             .or_else(|| self.queue.track(uri))
             .or_else(|| self.home.track(uri))
+            .or_else(|| self.discover.track(uri))
             .or_else(|| self.burrow.track(uri))
     }
 
@@ -616,14 +719,17 @@ impl Ui {
             .or_else(|| self.search.card(uri))
             .or_else(|| self.artist.card(uri))
             .or_else(|| self.songs.album(uri))
+            .or_else(|| self.discover.card(uri))
     }
 
     /// Redraws matching songs in every list.
     fn refresh_songs(&self, matches: impl Fn(&str) -> bool) {
         self.songs.rows.refresh(|row| matches(&row.track.uri));
-        self.search.songs.refresh(|track| matches(&track.uri));
+        self.artist.refresh_songs(|track| matches(&track.uri));
+        self.search.refresh_songs(|track| matches(&track.uri));
         self.burrow.songs.refresh(|track| matches(&track.uri));
         self.search.offers.refresh(|offer| matches(offer.uri()));
+        self.discover.songs.refresh(|track| matches(&track.uri));
         self.home.heard.refresh(|heard| matches(&heard.track.uri));
         self.home
             .activity
@@ -651,17 +757,21 @@ impl Ui {
     fn refresh_covers(&self, matches: impl Fn(Option<&str>) -> bool + Copy) {
         let of_track = |track: &Track| matches(track.image_url.as_deref());
         self.songs.rows.refresh(|row| of_track(&row.track));
+        self.discover.songs.refresh(|track| of_track(track));
         self.home.heard.refresh(|heard| of_track(&heard.track));
         self.home.activity.refresh(|heard| of_track(&heard.track));
         self.queue.rows.refresh(|next| of_track(&next.track));
         self.dialogs.found.refresh(|track| of_track(track));
-        self.search.songs.refresh(|track| of_track(track));
+        self.artist.refresh_songs(of_track);
+        self.search.refresh_songs(of_track);
         self.burrow.songs.refresh(|track| of_track(track));
         let of_card = |card: &Card| matches(card.image_url.as_deref());
         self.library.refresh(of_card);
         self.home.tiles.refresh(of_card);
+        self.discover.refresh_cards(of_card);
+        self.saving.rows.refresh(|spot| of_card(&spot.card));
         self.search.refresh_cards(of_card);
-        self.artist.albums.refresh(of_card);
+        self.artist.refresh_cards(of_card);
         self.now.more.refresh(of_card);
         self.search
             .offers

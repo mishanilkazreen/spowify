@@ -1,4 +1,4 @@
-//! Handles the dialogs for new playlists, playlist details and adding songs.
+//! Handles the dialogs for playlists.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -30,7 +30,7 @@ pub struct DialogState {
     /// Increases with every search, so that older results are ignored.
     search: Cell<u32>,
     /// The id of the playlist that songs are added to.
-    playlist: Rc<RefCell<String>>,
+    pub playlist: Rc<RefCell<String>>,
     pub found: Rc<Rows<Track, SongRow>>,
 }
 
@@ -57,6 +57,13 @@ impl DialogState {
     }
 }
 
+impl DialogState {
+    fn is_inside(&self, shared: &Shared, uri: &str) -> bool {
+        let playlist = self.playlist.borrow();
+        shared.saved.borrow().is_in_playlist(&playlist, uri)
+    }
+}
+
 impl Ui {
     pub(super) fn connect_dialogs(self: &Rc<Self>, window: &AppWindow) {
         let dialogs = window.global::<Dialogs>();
@@ -70,20 +77,40 @@ impl Ui {
         dialogs.on_add(self.on_index(|ui, index| {
             if let Some(track) = ui.dialogs.found.get(index) {
                 let playlist = ui.dialogs.playlist.borrow().clone();
-                ui.place(playlist, track.uri.clone(), true);
+                let is_duplicate = ui.dialogs.is_inside(&ui.shared, &track.uri);
+                ui.send_place(playlist, track.uri.clone(), true, is_duplicate);
             }
         }));
+        dialogs.on_remove(self.on(|ui| {
+            ui.with_window(|window| window.global::<Dialogs>().set_busy(true));
+            let playlist = ui.dialogs.playlist.borrow().clone();
+            ui.send(Request::RemovePlaylist(playlist));
+        }));
+        dialogs.on_closed(self.on(|ui| ui.picture.clear()));
     }
 
+    /// Opens a dialog about the open playlist.
     pub(super) fn open_dialog(&self, kind: DialogKind, first_songs: FirstSongs) {
-        *self.dialogs.first_songs.borrow_mut() = first_songs;
-        *self.dialogs.playlist.borrow_mut() = self.songs.playlist_id().unwrap_or_default();
-        self.dialogs.search.set(self.dialogs.search.get() + 1);
-        self.dialogs.found.show(Vec::new());
+        let playlist = self.songs.playlist_id().unwrap_or_default();
         let (name, description) = match kind {
             DialogKind::Details => self.songs.details(),
-            DialogKind::NewPlaylist | DialogKind::AddSongs => Default::default(),
+            _ => Default::default(),
         };
+        self.open_playlist_dialog(kind, &playlist, &name, &description);
+        *self.dialogs.first_songs.borrow_mut() = first_songs;
+    }
+
+    pub(super) fn open_playlist_dialog(
+        &self,
+        kind: DialogKind,
+        playlist: &str,
+        name: &str,
+        description: &str,
+    ) {
+        self.dialogs.first_songs.take();
+        *self.dialogs.playlist.borrow_mut() = playlist.to_owned();
+        self.dialogs.search.set(self.dialogs.search.get() + 1);
+        self.dialogs.found.show(Vec::new());
         self.with_window(|window| {
             let dialogs = window.global::<Dialogs>();
             dialogs.set_kind(kind);
@@ -108,15 +135,13 @@ impl Ui {
                     name,
                     description,
                 },
-                DialogKind::NewPlaylist | DialogKind::AddSongs => {
-                    Request::CreatePlaylist { name, description }
-                }
+                _ => Request::CreatePlaylist { name, description },
             });
         });
     }
 
     /// Closes the dialog, or shows the error in it.
-    fn dialog_ended(&self, error: Option<&str>) {
+    pub(super) fn dialog_ended(&self, error: Option<&str>) {
         self.with_window(|window| {
             let dialogs = window.global::<Dialogs>();
             dialogs.set_busy(false);
@@ -137,7 +162,7 @@ impl Ui {
         self.add_playlist(card);
         match self.dialogs.first_songs.take() {
             FirstSongs::Nothing => self.open_page(Place::Playlist(id)),
-            FirstSongs::One(uri) => self.place(id, uri, true),
+            FirstSongs::One(uri) => self.send_place(id, uri, true, false),
             FirstSongs::Burrow => self.fill_playlist(id),
         }
     }

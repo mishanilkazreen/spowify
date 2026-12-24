@@ -1,37 +1,67 @@
-//! Handles Liked songs and the menu for adding songs to playlists.
+//! Handles Liked songs and the popup for adding songs to playlists.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString};
 use spowify_core::error::Result;
 use spowify_core::spotify::Card;
 
 use super::Ui;
 use super::dialogs::FirstSongs;
+use super::shared::Shared;
+use super::toast::Duplicate;
 use crate::backend::Command;
 use crate::controller::{Placed, Request};
+use crate::filters::matches;
 use crate::links;
+use crate::models::Rows;
 use crate::{AppWindow, DialogKind, PlaceRow, Saving};
 
-#[derive(Default)]
+/// Liked songs or a playlist in the save popup.
+#[derive(PartialEq)]
+pub struct Spot {
+    pub card: Rc<Card>,
+    inside: bool,
+    /// True while a change is in progress.
+    busy: bool,
+}
+
 pub struct SavingState {
-    /// The URI of the song the menu is open for.
+    /// The URI of the song the popup is open for.
     uri: RefCell<String>,
-    /// The playlists in the menu, below Liked songs.
-    playlists: RefCell<Vec<Rc<Card>>>,
+    text: RefCell<String>,
+    /// The ticks the user changed, by the URI of Liked songs or the playlist.
+    changes: RefCell<HashMap<String, bool>>,
     /// Playlist ids and song URIs with a change in progress.
     busy: RefCell<HashSet<(String, String)>>,
-    rows: Rc<VecModel<PlaceRow>>,
+    pub rows: Rc<Rows<Spot, PlaceRow>>,
 }
 
 impl SavingState {
+    pub fn new(shared: &Rc<Shared>) -> Self {
+        let shared = Rc::clone(shared);
+        Self {
+            uri: RefCell::default(),
+            text: RefCell::default(),
+            changes: RefCell::default(),
+            busy: RefCell::default(),
+            rows: Rc::new(Rows::new(move |spot: &Spot| PlaceRow {
+                name: (&spot.card.name).into(),
+                cover: shared.card_art(&spot.card, |sizes| sizes.row).image,
+                is_liked_songs: spot.card.uri == links::LIKED,
+                inside: spot.inside,
+                busy: spot.busy,
+            })),
+        }
+    }
+
     pub fn clear(&self) {
         self.uri.take();
-        self.playlists.take();
+        self.changes.take();
         self.busy.take();
-        self.rows.clear();
+        self.rows.show(Vec::new());
     }
 }
 
@@ -39,26 +69,31 @@ impl Ui {
     pub(super) fn connect_saving(self: &Rc<Self>, window: &AppWindow) {
         let saving = window.global::<Saving>();
         saving.set_rows(ModelRc::from(Rc::clone(&self.saving.rows)));
-        saving.on_like(self.on_value(|ui, uri: SharedString| {
-            ui.run(Command::SetSaved {
-                uri: uri.into(),
-                saved: true,
-            });
-        }));
+        saving.on_like(self.on_value(|ui, uri: SharedString| ui.set_saved(uri.into(), true)));
         saving.on_toggle(self.on_value(|ui, uri: SharedString| ui.toggle_saved(uri.into())));
         let ui = Rc::clone(self);
         saving.on_open(move |uri, title| ui.open_save_menu(uri.into(), title));
         saving.on_pick(self.on_index(|ui, index| ui.pick_place(index)));
+        saving.on_search(self.on_value(|ui, text: SharedString| {
+            ui.saving.text.replace(text.into());
+            ui.show_save_menu();
+            ui.with_window(|window| window.global::<Saving>().set_selected(0));
+        }));
+        saving.on_done(self.on(|ui| ui.apply_ticks()));
         saving.on_new_playlist(self.on(|ui| {
             let uri = ui.saving.uri.borrow().clone();
             ui.open_dialog(DialogKind::NewPlaylist, FirstSongs::One(uri));
         }));
     }
 
+    pub(super) fn set_saved(&self, uri: String, saved: bool) {
+        self.run(Command::SetSaved { uri, saved });
+    }
+
     /// Saves an album or follows an artist, or the opposite.
-    fn toggle_saved(&self, uri: String) {
+    pub(super) fn toggle_saved(&self, uri: String) {
         if let Some(saved) = self.shared.saved.borrow().is_liked(&uri) {
-            self.run(Command::SetSaved { uri, saved: !saved });
+            self.set_saved(uri, !saved);
         }
     }
 
@@ -131,18 +166,18 @@ impl Ui {
         self.show_save_menu();
     }
 
-    fn open_save_menu(&self, uri: String, title: SharedString) {
-        self.with_window(|window| {
-            let saving = window.global::<Saving>();
-            saving.set_uri((&uri).into());
-            saving.set_in_burrow(self.burrow.holds(&uri));
-            saving.set_title(title);
-            saving.set_note(SharedString::default());
-            saving.set_selected(0);
-        });
+    pub(super) fn open_save_menu(&self, uri: String, title: SharedString) {
         *self.saving.uri.borrow_mut() = uri;
+        self.saving.text.take();
+        self.saving.changes.take();
         self.load_all_playlists();
         self.show_save_menu();
+        self.with_window(|window| {
+            let saving = window.global::<Saving>();
+            saving.set_title(title);
+            saving.set_selected(0);
+            saving.set_opened(saving.get_opened() + 1);
+        });
     }
 
     fn is_inside(&self, playlist: &str, uri: &str) -> bool {
@@ -150,60 +185,79 @@ impl Ui {
             || (self.songs.playlist_id().as_deref() == Some(playlist) && self.songs.holds(uri))
     }
 
-    /// Updates the save menu, which only ticks playlists known to hold the song.
+    /// Returns whether Liked songs or a playlist is known to hold a song.
+    fn is_ticked(&self, card: &Card, uri: &str) -> bool {
+        if card.uri == links::LIKED {
+            return self.shared.saved.borrow().is_liked(uri) == Some(true);
+        }
+        self.is_inside(&card.id, uri)
+    }
+
+    /// Updates the save popup, which only ticks playlists known to hold the song.
     pub(super) fn show_save_menu(&self) {
         let uri = self.saving.uri.borrow();
         if uri.is_empty() {
             return;
         }
-        let mut playlists = self.library.playlists();
-        playlists.retain(|card| card.editable);
-        let liked = PlaceRow {
-            name: "Liked songs".into(),
-            inside: self.shared.saved.borrow().is_liked(&uri) == Some(true),
-            busy: false,
-        };
+        let text = self.saving.text.borrow();
         let busy = self.saving.busy.borrow();
-        let rows: Vec<_> = std::iter::once(liked)
-            .chain(playlists.iter().map(|card| PlaceRow {
-                name: (&card.name).into(),
-                inside: self.is_inside(&card.id, &uri),
-                busy: busy.contains(&(card.id.clone(), uri.clone())),
-            }))
-            .collect();
-        *self.saving.playlists.borrow_mut() = playlists;
+        let changes = self.saving.changes.borrow();
+        let playlists = self.library.playlists();
+        let rows = std::iter::once(self.library.liked_songs())
+            .chain(playlists.into_iter().filter(|card| card.editable))
+            .filter(|card| matches(&card.name, &text))
+            .map(|card| {
+                let changed = changes.get(&card.uri).copied();
+                Rc::new(Spot {
+                    inside: changed.unwrap_or_else(|| self.is_ticked(&card, &uri)),
+                    busy: busy.contains(&(card.id.clone(), uri.clone())),
+                    card,
+                })
+            });
+        self.saving.rows.update(rows.collect());
+        self.with_window(|window| {
+            let saving = window.global::<Saving>();
+            saving.set_has_changes(!changes.is_empty());
+        });
+    }
 
-        // Updating rows in place keeps the scroll position.
-        let shown = &self.saving.rows;
-        if shown.row_count() != rows.len() {
-            shown.set_vec(rows);
+    fn pick_place(&self, index: i32) {
+        let Some(spot) = self.saving.rows.get(index) else {
             return;
+        };
+        let uri = self.saving.uri.borrow().clone();
+        let inside = !spot.inside;
+        {
+            let mut changes = self.saving.changes.borrow_mut();
+            if inside == self.is_ticked(&spot.card, &uri) {
+                changes.remove(&spot.card.uri);
+            } else {
+                changes.insert(spot.card.uri.clone(), inside);
+            }
         }
-        for (index, row) in rows.into_iter().enumerate() {
-            if shown.row_data(index).as_ref() != Some(&row) {
-                shown.set_row_data(index, row);
+        self.show_save_menu();
+    }
+
+    /// Sends the changed ticks of the popup.
+    fn apply_ticks(&self) {
+        let uri = self.saving.uri.borrow().clone();
+        for (place, inside) in self.saving.changes.take() {
+            match place.strip_prefix("spotify:playlist:") {
+                Some(playlist) => self.send_place(playlist.to_owned(), uri.clone(), inside, false),
+                None => self.set_saved(uri.clone(), inside),
             }
         }
     }
 
-    fn pick_place(&self, index: i32) {
-        let uri = self.saving.uri.borrow().clone();
-        self.show_save_note(SharedString::default());
-        if index == 0 {
-            let saved = self.shared.saved.borrow().is_liked(&uri) != Some(true);
-            return self.run(Command::SetSaved { uri, saved });
-        }
-        let playlist = usize::try_from(index - 1)
-            .ok()
-            .and_then(|index| Some(self.saving.playlists.borrow().get(index)?.id.clone()));
-        if let Some(playlist) = playlist {
-            let inside = !self.is_inside(&playlist, &uri);
-            self.place(playlist, uri, inside);
-        }
+    /// Adds a song that a playlist already has.
+    pub(super) fn place_again(&self, playlist: String, uri: String) {
+        self.send_place(playlist, uri, true, true);
     }
 
     /// Adds a song to a playlist or removes it, unless that is already in progress.
-    pub(super) fn place(&self, playlist: String, uri: String, inside: bool) {
+    ///
+    /// Without `anyway`, a song that is already there isn't added again.
+    pub(super) fn send_place(&self, playlist: String, uri: String, inside: bool, anyway: bool) {
         let change = (playlist.clone(), uri.clone());
         if !self.saving.busy.borrow_mut().insert(change) {
             return;
@@ -212,6 +266,7 @@ impl Ui {
             playlist,
             uri,
             inside,
+            anyway,
         });
         self.show_save_menu();
     }
@@ -227,9 +282,8 @@ impl Ui {
                     .saved
                     .borrow_mut()
                     .set_in_playlist(&playlist, &uri, inside);
-                if outcome == Placed::AlreadyThere {
-                    self.note_already_there(&playlist);
-                } else {
+                self.say_placed(&playlist, &uri, outcome);
+                if outcome != Placed::AlreadyThere {
                     self.playlist_songs_changed(&playlist, &uri, inside);
                     self.change_playlist(&playlist, |card| {
                         card.song_count = card.song_count.map(|count| {
@@ -248,14 +302,26 @@ impl Ui {
         self.refresh_found_songs();
     }
 
-    fn note_already_there(&self, playlist: &str) {
-        if let Some(card) = self.library.playlist(playlist) {
-            self.show_save_note(format!("It was already in {}.", card.name).into());
+    fn say_placed(&self, playlist: &str, uri: &str, outcome: Placed) {
+        let Some(card) = self.library.playlist(playlist) else {
+            return;
+        };
+        let name = &card.name;
+        match outcome {
+            Placed::Added => self.toast(&format!("Added to {name}")),
+            Placed::Removed => self.toast(&format!("Removed from {name}")),
+            Placed::AlreadyThere => {
+                let song = self.find_track(uri);
+                let song = song.map_or_else(|| "This song".to_owned(), |track| track.name);
+                self.offer_duplicate(
+                    &format!("{song} is already in {name}"),
+                    Duplicate {
+                        playlist: playlist.to_owned(),
+                        uri: uri.to_owned(),
+                    },
+                );
+            }
         }
-    }
-
-    fn show_save_note(&self, note: SharedString) {
-        self.with_window(|window| window.global::<Saving>().set_note(note));
     }
 
     pub(super) fn show_liked_count(&self, count: u32) {

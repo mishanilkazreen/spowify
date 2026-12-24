@@ -1,7 +1,7 @@
 // Basic controls with keyboard and screen reader support.
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CardRow, Gliding, Held, NameLink, Nav, Playback, Saved, Saving } from "state.slint";
+import { CardRow, Gliding, Held, Menu, NameLink, Nav, Playback, Saved, Saving } from "state.slint";
 
 export component Label inherits Text {
     color: Theme.text;
@@ -29,6 +29,39 @@ export component Icon inherits Image {
 }
 
 // The base of every button.
+// Shows a short text near the pointer.
+component Tip inherits Rectangle {
+    in property <string> text;
+    Tooltip {
+        card := Rectangle {
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.gap-small;
+            // Measures the text on one line.
+            line := Text {
+                x: 0px;
+                y: 0px;
+                visible: false;
+                text: root.text;
+                font-size: Theme.text-small;
+            }
+            HorizontalLayout {
+                padding: Theme.gap-small;
+                padding-left: Theme.gap;
+                padding-right: Theme.gap;
+                words := Text {
+                    width: ceil(min(line.preferred-width, Theme.tip-most) / 1px) * 1px;
+                    text: root.text;
+                    color: Theme.text;
+                    font-size: Theme.text-small;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
 export component Press inherits Rectangle {
     in property <string> label;
     in property <string> tip;
@@ -40,7 +73,7 @@ export component Press inherits Rectangle {
     callback clicked();
     // Called when the button gets focus with the Tab key.
     callback tabbed-to();
-    // Called for a right-click or the menu key.
+    // Called for a right-click or the menu key. `Menu.at` is where the menu goes.
     callback menu-asked();
 
     // True while the button has the focus because of the keyboard.
@@ -71,7 +104,11 @@ export component Press inherits Rectangle {
         enabled: root.enabled;
         clicked => { scope.focus(); root.clicked(); }
         pointer-event(event) => {
-            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) { root.menu-asked(); }
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                Menu.at = { x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y };
+                Menu.by-keyboard = false;
+                root.menu-asked();
+            }
         }
         scope := FocusScope {
             enabled: root.enabled;
@@ -93,6 +130,8 @@ export component Press inherits Rectangle {
                     return accept;
                 }
                 if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) {
+                    Menu.at = { x: root.absolute-position.x, y: root.absolute-position.y + root.height };
+                    Menu.by-keyboard = true;
                     root.menu-asked();
                     return accept;
                 }
@@ -106,20 +145,7 @@ export component Press inherits Rectangle {
         border-color: Theme.ring;
         border-radius: root.border-radius;
     }
-    if root.tip != "" && root.enabled: Tooltip {
-        Rectangle {
-            background: Theme.raised;
-            border-width: 1px;
-            border-color: Theme.border;
-            border-radius: Theme.gap-small;
-            HorizontalLayout {
-                padding: Theme.gap-small;
-                padding-left: Theme.gap;
-                padding-right: Theme.gap;
-                Label { text: root.tip; font-size: Theme.text-small; }
-            }
-        }
-    }
+    if root.tip != "" && root.enabled: Tip { text: root.tip; }
 }
 
 // A button with text and an optional icon.
@@ -240,17 +266,47 @@ export component ArtistLinks inherits Rectangle {
 }
 
 // Follows or unfollows an artist.
-export component FollowButton inherits Button {
+export component FollowButton inherits Press {
     in property <string> uri;
     in property <string> name;
     in property <Saved> followed;
-    outlined: true;
-    // Fits both texts.
-    min-width: 96px;
+    property <bool> following: followed == Saved.yes;
+    property <bool> pointed: root.hovered || root.ring;
+    label: (following ? "Unfollow " : "Follow ") + name;
     enabled: followed == Saved.yes || followed == Saved.no;
-    text: followed == Saved.yes ? "Following" : "Follow";
-    label: (followed == Saved.yes ? "Unfollow " : "Follow ") + name;
+    // Fits every text, so that the button keeps its width.
+    width: 96px;
+    height: Theme.control-height;
+    border-radius: self.height / 2;
+    border-width: 1px;
+    border-color: pointed ? Theme.text : following ? Theme.border : Theme.muted;
+    background: pointed ? Theme.text.with-alpha(10%) : transparent;
     clicked => { Saving.toggle(uri); }
+    Label {
+        width: 100%;
+        height: 100%;
+        text: !root.following ? "Follow" : root.pointed ? "Unfollow" : "Following";
+        color: root.following && !root.pointed ? Theme.muted : Theme.text;
+        font-size: Theme.text-small;
+        font-weight: Theme.bold;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// A choice in a row of filters or tabs.
+export component Pill inherits Press {
+    in property <string> text;
+    label: text;
+    checkable: true;
+    height: Theme.chip-height;
+    border-radius: self.height / 2;
+    background: root.checked ? Theme.text : root.hovered ? Theme.border : Theme.selected;
+    HorizontalLayout {
+        padding-left: Theme.gap-medium;
+        padding-right: Theme.gap-medium;
+        Label { text: root.text; font-size: Theme.text-small; font-weight: Theme.strong; color: root.checked ? Theme.background : Theme.text; accessible-role: none; }
+    }
 }
 
 export component IconButton inherits Press {
@@ -320,6 +376,31 @@ export component PlayButton inherits Press {
         source: root.playing ? Icons.pause : Icons.play;
         size: root.size * 0.46;
         tone: Theme.on-accent;
+    }
+}
+
+// Stays at the top of a page after its heading has scrolled away.
+export component SlimHead inherits Rectangle {
+    in property <color> tint;
+    in property <string> title;
+    in property <bool> playing;
+    callback play();
+    height: Theme.slim-height;
+    background: tint;
+    // Keeps the pointer from what is behind.
+    TouchArea { }
+    HorizontalLayout {
+        padding-left: Theme.gap-large;
+        padding-right: Theme.gap-large;
+        spacing: Theme.gap-medium;
+        cross-axis-alignment: center;
+        PlayButton {
+            size: Theme.play-small;
+            playing: root.playing;
+            label: (root.playing ? "Pause " : "Play ") + root.title;
+            clicked => { root.play(); }
+        }
+        Label { text: root.title; font-size: Theme.text-title; font-weight: Theme.bold; horizontal-stretch: 1; }
     }
 }
 
@@ -510,6 +591,18 @@ export component LikedCover inherits Rectangle {
         size: root.side * 0.46;
         tone: white;
     }
+}
+
+// The mark for what is saved, on songs and in the save popup.
+export component SavedTick inherits Rectangle {
+    in property <length> size: Theme.icon-size;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: Theme.accent-text;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    Icon { source: Icons.check; size: root.size * 0.7; tone: Theme.surface; }
 }
 
 // Holds the place of something that is still loading.

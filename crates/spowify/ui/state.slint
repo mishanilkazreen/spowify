@@ -37,12 +37,21 @@ export struct CardRow {
     // True while its page is open.
     open: bool,
     is-liked-songs: bool,
+    // True for playlists, which the user can arrange.
+    movable: bool,
+    // True if the user pinned the playlist to the top.
+    pinned: bool,
+    // True if songs can be dropped here.
+    takes-songs: bool,
 }
+
+export enum DeviceKind { computer, phone, tablet, speaker, tv, car, console, watch, other }
 
 export struct DeviceRow {
     name: string,
-    active: bool,
+    kind: DeviceKind,
     usable: bool,
+    this-app: bool,
 }
 
 export struct MessageRow {
@@ -63,12 +72,12 @@ export enum SoloistStage {
 }
 
 // `about` is the end of the settings.
-export enum Page { home, playlists, songs, artist, search, settings, about }
+export enum Page { home, playlists, songs, artist, releases, search, settings, about }
 
 export enum Repeat { off, all, one }
 
 // What the right panel shows.
-export enum Side { closed, now-playing, coming-up, activity }
+export enum Side { closed, now-playing, coming-up, activity, connect }
 
 export global Nav {
     in property <Page> page: home;
@@ -171,8 +180,8 @@ export global Profile {
 }
 
 export enum Kind { all, playlists, albums, artists, mine }
-// `spotify` keeps Spotify's order.
-export enum Sort { spotify, name }
+// `spotify` keeps Spotify's order, and `own` the one the user made.
+export enum Sort { spotify, name, own }
 
 export global Library {
     in property <[CardRow]> rows;
@@ -182,8 +191,11 @@ export global Library {
     in property <Kind> kind: all;
     in property <Sort> sort: spotify;
     in property <string> text;
+    in-out property <length> scroll;
 
     callback activate(int);
+    // Moves a playlist up or down by one.
+    callback shift(int, int);
     callback need-more();
     callback retry();
     callback pick-kind(Kind);
@@ -196,7 +208,35 @@ export global Playlists {
     callback need-more();
 }
 
+// A part of Home that loads by itself. `gone` parts are empty or failed.
+export enum PartState { waiting, ready, gone }
+
+// More by an artist the user listens to.
+export struct BecauseRow {
+    name: string,
+    uri: string,
+    albums: [CardRow],
+    playlists: [CardRow],
+}
+
+// How far back the top songs go.
+export enum Span { month, half-year, year }
+
 export global Home {
+    // By part: top songs, top artists, releases, new albums, followed artists, then three artists.
+    in property <[PartState]> parts;
+    in property <Span> span: month;
+    in property <[SongRow]> top-songs;
+    in property <[CardRow]> top-artists;
+    in property <[CardRow]> releases;
+    in property <[CardRow]> new-albums;
+    in property <[CardRow]> followed;
+    in property <[BecauseRow]> because;
+    // Called when a part comes near the view.
+    callback need(int);
+    callback pick-span(Span);
+    callback play-top(int);
+
     in property <bool> can-carry-on;
     in property <string> carry-title;
     in property <string> carry-detail;
@@ -225,10 +265,22 @@ export global Songs {
     in property <string> description;
     in property <string> owner;
     in property <string> owner-initial;
+    // The user's own picture, or blank for other people.
+    in property <image> owner-picture;
+    // Blank if the owner's profile is unknown.
+    in property <string> owner-uri;
+    // True if the user can change the playlist's picture.
+    in property <bool> owned;
+    // True while songs can be moved.
+    in property <bool> can-move;
+    // Set this to select a row and scroll to it.
+    in-out property <int> shown-row: -1;
     in property <string> summary;
     in property <image> cover;
     in property <Tint> tint;
     in property <bool> is-liked-songs;
+    // True for the user's Liked songs by one artist.
+    in property <bool> liked-by-artist;
     in property <bool> is-album;
     // The album's artists.
     in property <[NameLink]> artists;
@@ -255,34 +307,73 @@ export global Songs {
     in property <bool> slow;
 
     callback activate(int);
+    // Moves a song up or down by one.
+    callback shift(int, int);
     callback need-more();
     callback retry();
-    callback reload();
     callback play();
     callback open-in-spotify();
+    callback open-owner();
+    callback change-picture();
     callback pick-order(Order);
     callback search(string);
-    // Returns the row of the playing song, or -1.
-    callback current-row() -> int;
 }
+
+// The kinds of releases that have their own list.
+export enum ReleaseKind { albums, singles, compilations, appears-on }
 
 export global Artist {
     in property <string> uri;
     in property <string> name;
-    in property <string> summary;
+    // What is known about the artist, such as the number of albums.
+    in property <string> facts;
     in property <image> picture;
+    // The largest size that Spotify has the picture in, or 0 if it isn't known.
+    in property <length> picture-limit;
+    in property <image> portrait;
     in property <Tint> tint;
     in property <Saved> followed;
     in property <bool> playing;
-    in property <[CardRow]> albums;
     in-out property <length> scroll;
     // True once the page has been loading for a while.
     in property <bool> slow;
     in property <bool> loading;
     in property <bool> failed;
 
+    in property <[SongRow]> songs;
+    in property <[SongRow]> top-songs;
+    // The number of Liked songs by the artist, or -1 if it isn't known.
+    in property <int> liked: -1;
+
+    // The kinds in the discography that have releases.
+    in property <[ReleaseKind]> kinds;
+    in property <ReleaseKind> kind;
+    in property <[CardRow]> discography;
+    in property <bool> discography-loading;
+    in property <bool> discography-failed;
+    in property <[CardRow]> appears-on;
+
     callback play();
+    callback play-song(int);
+    callback play-top-song(int);
     callback open-in-spotify();
+    callback open-liked();
+    callback pick-kind(ReleaseKind);
+    callback show-all(ReleaseKind);
+    callback need-more(ReleaseKind);
+    callback retry();
+}
+
+// The page with every release of one kind by the open artist.
+export global Releases {
+    in property <ReleaseKind> kind;
+    in property <[CardRow]> cards;
+    in property <bool> by-name;
+    // True while the rest loads, before the releases can be sorted.
+    in property <bool> sorting;
+    in property <bool> loading;
+    in property <bool> failed;
+    callback sort(bool);
     callback need-more();
     callback retry();
 }
@@ -304,7 +395,20 @@ export struct Suggestion {
 }
 
 // The search field at the top and the results page.
+// What the results page shows.
+export enum Finding { all, songs, artists, albums, playlists }
+
 export global Search {
+    in property <Finding> finding;
+    // The full list of songs or cards for one kind of result.
+    in property <[SongRow]> all-songs;
+    in property <[CardRow]> all-cards;
+    in property <bool> loading-more;
+    in property <bool> more-failed;
+    callback pick-finding(Finding);
+    callback need-more();
+    callback play-found(int);
+
     in-out property <string> text;
     in property <string> prompt;
     // True while the field has keyboard focus.
@@ -406,8 +510,22 @@ export global Lyrics {
 
 // Helps the lines of artist names that move because they don't fit.
 export global Gliding {
-    // True while a line moves.
-    in-out property <bool> busy;
+    // How far each line has to move to show its last names.
+    in-out property <length> bar-end;
+    in-out property <length> panel-end;
+    out property <length> longest: max(bar-end, Nav.side == Side.now-playing ? panel-end : 0px);
+    // The distance in one second.
+    out property <length> speed: 30px;
+    // True while the lines take part in rounds.
+    in-out property <bool> running;
+    // True while the lines are at their last names or on the way there.
+    in-out property <bool> out;
+    // How long the longest line moves.
+    in-out property <duration> leg;
+    // Increases when all lines start to move.
+    in-out property <int> legs;
+    // Increases when all lines go back to the start.
+    in-out property <int> resets;
     // Makes a list for the start of each name.
     pure callback places(int) -> [length];
     // Returns the start of the name that is nearest to a position.
@@ -460,26 +578,137 @@ export global Activity {
 
 export struct PlaceRow {
     name: string,
+    cover: image,
+    is-liked-songs: bool,
     inside: bool,
     busy: bool,
 }
 
-// The menu for saving a song to Liked songs and playlists.
+// A rectangle in the window.
+export struct Area {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+// The popup for saving a song to Liked songs and playlists.
 export global Saving {
     in property <string> title;
     in property <[PlaceRow]> rows;
-    // A short message shown instead of the title.
-    in property <string> note;
     in-out property <int> selected: 0;
-    in property <string> uri;
-    in property <bool> in-burrow;
+    // True once a tick was changed.
+    in property <bool> has-changes;
+    // Increases to open the popup.
+    in property <int> opened;
+    // The button that the popup opens beside.
+    in-out property <Area> beside;
 
     callback like(string);
     // Saves or removes an album, or follows or unfollows an artist.
     callback toggle(string);
     callback open(string, string);
+    // Changes a tick. Nothing is sent before `done`.
     callback pick(int);
+    callback search(string);
+    callback done();
     callback new-playlist();
+}
+
+export enum MenuAction {
+    play, pause, pin, unpin, move-up, move-down, make-public, make-private,
+    let-others-add, stop-others-adding, picture, details, copy-link,
+    remove-playlist, find-playing, reload,
+    like, unlike, add-to-playlist, put-in-burrow, take-out-of-burrow, artist, album, remove-song,
+}
+
+export struct MenuEntry {
+    action: MenuAction,
+    text: string,
+}
+
+// The list that a song or playlist is in.
+export enum Origin { other, page, library }
+
+// The menu for a playlist or a song.
+export global Menu {
+    in property <[MenuEntry]> entries;
+    // Increases to open the menu.
+    in property <int> opened;
+    in-out property <Point> at;
+    in-out property <bool> by-keyboard;
+    // Asks for the menu of a playlist, album or artist.
+    callback ask-item(string);
+    // Asks for the menu of the open page.
+    callback ask-page();
+    // Asks for the menu of a song by its URI and its row.
+    callback ask-song(string, int, Origin);
+    callback pick(int);
+}
+
+// A short message above the player bar.
+export global Toast {
+    in property <string> text;
+    in property <string> action;
+    callback act();
+    callback dismiss();
+}
+
+// Copies text to the clipboard.
+export global Clipboard {
+    in property <string> text;
+    // Increases to copy the text.
+    in property <int> copied;
+}
+
+// What is dragged, and where it can be dropped.
+export global Drag {
+    // The row under the pointer.
+    in-out property <string> ready;
+    in-out property <int> ready-index: -1;
+    in-out property <Origin> ready-origin;
+
+    // True while a playlist is dragged.
+    in property <bool> playlist;
+    out property <bool> active: playlist || Burrow.dragging;
+    // The dragged row and the list it is from.
+    in property <int> from: -1;
+    in property <Origin> origin;
+
+    pure function covers(area: Area) -> bool {
+        !Burrow.over && Burrow.pointer.x >= area.x && Burrow.pointer.x < area.x + area.width && Burrow.pointer.y >= area.y && Burrow.pointer.y < area.y + area.height
+    }
+
+    // The visible part of the open page.
+    in-out property <Area> songs;
+    // The height above the page's first row.
+    in-out property <length> songs-head;
+    property <int> song-gap: clamp(round((Burrow.pointer.y - songs.y - songs-head - Songs.scroll) / Theme.song-height), 0, Songs.rows.length);
+    // The row that the song would go before, or -1.
+    out property <int> song-line: Burrow.dragging && origin == Origin.page && Songs.can-move && covers(songs) && song-gap != from && song-gap != from + 1 ? song-gap : -1;
+
+    // The visible part of the library's rows.
+    in-out property <Area> library;
+    property <float> library-row: (Burrow.pointer.y - library.y - Library.scroll) / Theme.row-height;
+    // The playlist that the song would be added to, or -1.
+    out property <int> library-target: Burrow.dragging && covers(library) && library-row >= 0 && library-row < Library.rows.length && Library.rows[floor(library-row)].takes-songs ? floor(library-row) : -1;
+    // The row that the playlist would go before, or -1.
+    out property <int> library-line: playlist && covers(library) ? clamp(round(library-row), 0, Library.rows.length) : -1;
+
+    // Returns how far a list should scroll per step while the pointer is near its top or bottom.
+    public pure function push(area: Area) -> length {
+        if (!active || area.height <= 0px || Burrow.pointer.x < area.x || Burrow.pointer.x > area.x + area.width) {
+            return 0px;
+        }
+        let above = area.y + 48px - Burrow.pointer.y;
+        let below = Burrow.pointer.y - area.y - area.height + 48px;
+        above > 0px ? min(above, 60px) / 4 : below > 0px ? -min(below, 60px) / 4 : 0px
+    }
+
+    // Starts dragging the row under the pointer.
+    callback start();
+    callback drop();
+    callback cancel();
 }
 
 // A tray for songs, kept in memory.
@@ -492,7 +721,7 @@ export global Burrow {
     in property <bool> dragging;
     // True if the dragged song is already in the tray.
     in property <bool> duplicate;
-    // The dragged song, for the card that follows the pointer.
+    // The dragged song or playlist, for the card that follows the pointer.
     in property <SongRow> dragged;
     // Where the pointer and the tray are in the window.
     in-out property <Point> pointer;
@@ -504,10 +733,6 @@ export global Burrow {
     out property <bool> over: dragging && away-x <= 0px && away-y <= 0px;
     out property <bool> near: dragging && away-x < 90px && away-y < 90px;
 
-    // Starts dragging a song, or stops if the URI is empty.
-    callback drag(string);
-    // Puts the dragged song in if it is over the tray.
-    callback drop();
     // Puts a song in, or takes it out if it is already there.
     callback toggle(string);
     callback remove(int);
@@ -515,7 +740,10 @@ export global Burrow {
     callback make-playlist();
 }
 
-export enum DialogKind { new-playlist, details, add-songs }
+export enum DialogKind { new-playlist, details, add-songs, picture, remove }
+
+// How far the change of a playlist's picture is.
+export enum PictureStep { checking, needs-sign-in, choosing, ready }
 
 export global Dialogs {
     in property <DialogKind> kind;
@@ -529,6 +757,13 @@ export global Dialogs {
     in property <string> description;
     in property <[SongRow]> found;
     in property <string> found-note;
+    in property <PictureStep> step;
+    in property <image> picture;
+    callback choose-picture();
+    callback use-picture();
+    callback sign-in-again();
+    callback remove();
+    callback closed();
 
     callback open(DialogKind);
     callback submit(string, string);
@@ -537,10 +772,22 @@ export global Dialogs {
 }
 
 export global Devices {
+    // The devices that aren't playing.
     in property <[DeviceRow]> rows;
+    in property <bool> has-current;
+    in property <DeviceRow> current;
+    in property <bool> can-set-volume;
     in property <bool> loading;
-    callback refresh();
+    // The other device that is playing, or empty.
+    in property <string> elsewhere;
+    in property <DeviceKind> elsewhere-kind;
+    // Called when the panel opens or closes.
+    callback watch(bool);
+    // Called when the user comes back to the window.
+    callback back-in-window();
     callback choose(int);
+    callback missing-help();
+    callback supported-help();
 }
 
 export global Notice {

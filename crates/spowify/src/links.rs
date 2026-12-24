@@ -1,7 +1,25 @@
 //! Works with Spotify URIs and web links.
 
+use crate::backend::HelpPage;
+
 /// Our own URI for Liked songs, because the Web API has none.
 pub const LIKED: &str = "spotify:collection";
+
+/// The start of our own URIs for Liked songs by one artist.
+const LIKED_BY: &str = "liked-by:";
+
+pub fn liked_by(artist_id: &str) -> String {
+    format!("{LIKED_BY}{artist_id}")
+}
+
+/// Checks for a list that Spotify can't play as a whole.
+pub fn is_own_list(uri: &str) -> bool {
+    uri == LIKED || uri.starts_with(LIKED_BY)
+}
+
+pub fn user(id: &str) -> String {
+    format!("spotify:user:{id}")
+}
 
 /// Returns the Spotify web page for a URI, or `None` if it has none.
 pub fn web_address(uri: &str) -> Option<String> {
@@ -14,6 +32,15 @@ pub fn web_address(uri: &str) -> Option<String> {
     let safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
     let whole = parts.next().is_none() && !id.is_empty() && id.chars().all(safe);
     (whole && known.contains(&kind)).then(|| format!("https://open.spotify.com/{kind}/{id}"))
+}
+
+pub fn help_address(page: HelpPage) -> &'static str {
+    match page {
+        HelpPage::MissingDevice => "https://support.spotify.com/article/spotify-connect/",
+        HelpPage::SupportedDevices => {
+            "https://support.spotify.com/article/supported-devices-for-spotify/"
+        }
+    }
 }
 
 /// Checks for Liked songs, which the player calls `spotify:user:<id>:collection`.

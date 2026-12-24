@@ -1,39 +1,55 @@
-import { Burrow } from "state.slint";
+// Dragging songs and playlists. `DragArea` can't hide the pointer.
+import { Burrow, Drag, Lyrics, Origin } from "state.slint";
 
-// Lets the song inside be dragged. `DragArea` can't hide the pointer.
-export component SongDrag inherits TouchArea {
+// A row that can be dragged.
+export component Draggable inherits TouchArea {
+    // Nothing is dragged while this is empty.
     in property <string> uri;
-    mouse-cursor: Burrow.dragging ? none : default;
-    enabled: uri != "";
-
-    function follow() {
-        Burrow.pointer = {
-            x: swipe.absolute-position.x + swipe.current-position.x,
-            y: swipe.absolute-position.y + swipe.current-position.y,
-        };
+    in property <int> index: -1;
+    in property <Origin> origin;
+    // Stays set while the button is held, even if the pointer leaves the row.
+    property <string> spot: (self.has-hover || self.pressed) && uri != "" ? index + " " + uri : "";
+    changed spot => {
+        if (spot != "") {
+            Drag.ready = uri;
+            Drag.ready-index = index;
+            Drag.ready-origin = origin;
+        } else if (Drag.ready-index == index && Drag.ready-origin == origin) {
+            Drag.ready = "";
+        }
     }
+}
+
+// Follows drags in the whole window, because Slint loses a drag that leaves its row at once.
+export component DragLayer inherits TouchArea {
+    enabled: (Drag.ready != "" || Drag.active) && !Lyrics.open;
+    mouse-cursor: Drag.active ? none : default;
 
     swipe := SwipeGestureHandler {
-        // True while the song is dragged.
         property <bool> taken;
-        enabled: root.uri != "";
+        enabled: root.enabled;
         handle-swipe-left: true;
         handle-swipe-right: true;
         handle-swipe-up: true;
         handle-swipe-down: true;
         moved => {
-            root.follow();
-            if (self.swiping && !self.taken) {
-                self.taken = true;
-                Burrow.drag(root.uri);
+            if (self.swiping) {
+                Burrow.pointer = self.current-position;
+                if (!self.taken) {
+                    self.taken = true;
+                    Drag.start();
+                }
             }
         }
         swiped => {
             self.taken = false;
-            root.follow();
-            Burrow.drop();
+            Burrow.pointer = self.current-position;
+            Drag.drop();
         }
-        cancelled => { self.taken = false; }
+        cancelled => {
+            self.taken = false;
+            Drag.cancel();
+        }
         @children
     }
 }

@@ -14,13 +14,15 @@ use spowify_core::model::{
     NamedRef, PlaybackStatus, PlayerState, Queue, QueueEntry, QueueSource, SoloistStatus, Track,
 };
 use spowify_core::spotify::{
-    AlbumDetail, AlbumKind, ArtistDetail, ArtistFacts, Card, CardKind, Device, HeardTrack, Page,
-    PlayRequest, PlaylistAbout, PlaylistDetail, Profile, Release, SearchResults, TrackRow,
+    AlbumDetail, AlbumKind, ArtistDetail, ArtistFacts, Card, CardKind, ConnectDevice, HeardTrack,
+    Page, PlayRequest, Playback, PlaylistAbout, PlaylistCover, PlaylistDetail, PlaylistEdit,
+    PlaylistSettings, Profile, Release, ReleaseGroup, RemoteCommand, SearchKind, SearchResults,
+    TimeRange, TrackRow,
 };
-use spowify_core::{Preferences, SetupStatus};
+use spowify_core::{PlaylistLayout, Preferences, SetupStatus};
 use tokio::sync::watch;
 
-use crate::backend::{Backend, Command};
+use crate::backend::{Backend, Command, SongEdit};
 use crate::covers::Fetch;
 use crate::format::now_ms;
 
@@ -139,6 +141,8 @@ pub fn playlist(n: u32) -> Card {
         artists: Vec::new(),
         playlist: Some(PlaylistAbout {
             owner: owner(n).into(),
+            owner_id: owner(n).to_lowercase(),
+            collaborative: false,
             description: "Windows open, something on the stove.".into(),
             public: n % 3 == 1,
             snapshot_id: "v1".into(),
@@ -191,9 +195,9 @@ pub fn artist(n: usize) -> Card {
         kind: CardKind::Artist,
         id: format!("r{n}"),
         uri: format!("spotify:artist:r{n}"),
-        name: ARTISTS[n].into(),
+        name: ARTISTS.get(n).copied().unwrap_or("New Here").into(),
         subtitle: "Artist".into(),
-        image_url: Some(format!("https://covers.invalid/{}", 110 + n)),
+        image_url: (n < ARTISTS.len()).then(|| format!("https://covers.invalid/{}", 110 + n)),
         image_sizes: Vec::new(),
         editable: false,
         owned: false,
@@ -222,24 +226,19 @@ pub fn artist_detail(n: usize) -> ArtistDetail {
 }
 
 pub fn artist_facts(n: usize) -> ArtistFacts {
-    let theirs: Vec<Card> = (0..ALBUMS_MADE)
-        .filter(|album| artist_of(*album) == n)
-        .map(album)
-        .collect();
-    let singles = theirs
-        .iter()
-        .filter(|card| card.album_kind == Some(AlbumKind::Single))
-        .count();
-    let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
-    let newest = theirs.iter().max_by_key(|card| card.release_year.clone());
+    let albums = all_releases(n, ReleaseGroup::Albums);
+    let singles = all_releases(n, ReleaseGroup::Singles);
+    let count = |cards: &[Card]| u32::try_from(cards.len()).unwrap_or(u32::MAX);
+    let theirs = || albums.iter().chain(&singles);
+    let newest = theirs().max_by_key(|card| card.release_year.clone());
     ArtistFacts {
-        albums: count(theirs.len() - singles),
-        singles_and_eps: count(singles),
+        albums: count(&albums),
+        singles_and_eps: count(&singles),
         latest: newest.map(|album| Release {
             album: album.clone(),
             date: album.release_year.clone(),
         }),
-        first_year: theirs.iter().filter_map(|c| c.release_year.clone()).min(),
+        first_year: theirs().filter_map(|c| c.release_year.clone()).min(),
     }
 }
 
@@ -249,6 +248,58 @@ fn albums_by(artist: usize, offset: u32) -> Page<Card> {
         .collect();
     let total = u32::try_from(theirs.len()).unwrap_or(u32::MAX);
     page(offset, total, |at| album(theirs[at as usize]))
+}
+
+/// How many singles and guest songs the first artist has.
+const MANY: u32 = 64;
+
+/// Returns every release of an artist. The first artist has many, and those without a name in
+/// [`ARTISTS`] have one single.
+fn all_releases(artist: usize, group: ReleaseGroup) -> Vec<Card> {
+    let single = |n| Card {
+        album_kind: Some(AlbumKind::Single),
+        ..album(n)
+    };
+    let is_known = artist < ARTISTS.len();
+    match group {
+        ReleaseGroup::Singles if !is_known => vec![single(210)],
+        _ if !is_known => Vec::new(),
+        ReleaseGroup::Singles if artist == 0 => (100..100 + MANY).map(single).collect(),
+        ReleaseGroup::AppearsOn if artist == 0 => (300..300 + MANY).map(album).collect(),
+        ReleaseGroup::AppearsOn => (artist_of(1)..7).map(|n| album(n as u32)).collect(),
+        ReleaseGroup::Compilations if artist == 0 => (200..202)
+            .map(|n| Card {
+                album_kind: Some(AlbumKind::Compilation),
+                ..album(n)
+            })
+            .collect(),
+        ReleaseGroup::Compilations => Vec::new(),
+        ReleaseGroup::Albums | ReleaseGroup::Singles => {
+            let wants_single = group == ReleaseGroup::Singles;
+            (0..ALBUMS_MADE)
+                .filter(|n| artist_of(*n) == artist)
+                .map(album)
+                .filter(|card| (card.album_kind == Some(AlbumKind::Single)) == wants_single)
+                .collect()
+        }
+    }
+}
+
+pub fn releases_by(artist: usize, group: ReleaseGroup, offset: u32) -> Page<Release> {
+    let all = all_releases(artist, group);
+    let total = u32::try_from(all.len()).unwrap_or(u32::MAX);
+    let end = offset + 10;
+    let some = all.into_iter().skip(offset as usize).take(10);
+    Page {
+        items: some
+            .map(|album| Release {
+                date: album.release_year.clone(),
+                album,
+            })
+            .collect(),
+        total,
+        next_offset: (end < total).then_some(end),
+    }
 }
 
 /// Reads the number from a made-up id such as `a12`.
@@ -306,13 +357,28 @@ fn encode(picture: &RgbImage) -> Vec<u8> {
 /// Draws a made-up cover, sometimes wide or tall.
 pub struct Covers;
 
+/// Reads two colours from a name such as `ffffff-102030`.
+fn two_colours(name: &str) -> Option<[Rgb<u8>; 2]> {
+    let (ground, disc) = name.split_once('-')?;
+    let colour = |hex| {
+        let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+        Some(Rgb([r, g, b]))
+    };
+    Some([colour(ground)?, colour(disc)?])
+}
+
 impl Fetch for Covers {
     async fn fetch(&self, url: &str) -> std::result::Result<Vec<u8>, String> {
-        let number = url.rsplit('/').next().and_then(|n| n.parse().ok());
+        let name = url.rsplit('/').next().unwrap_or_default();
+        let chosen = two_colours(name);
+        let number = chosen.map(|_| 0).or_else(|| name.parse().ok());
         let n: u32 = number.ok_or("no such cover")?;
         let shade = |step: u32| u8::try_from(50 + (n * step) % 170).unwrap_or(u8::MAX);
-        let ground = Rgb([shade(53), shade(97), shade(151)]);
-        let disc = Rgb([shade(29), shade(71), shade(113)]);
+        let made_up = [
+            Rgb([shade(53), shade(97), shade(151)]),
+            Rgb([shade(29), shade(71), shade(113)]),
+        ];
+        let [ground, disc] = chosen.unwrap_or(made_up);
         let (width, height) = match n % 7 {
             3 => (300, 200),
             4 => (200, 300),
@@ -344,7 +410,45 @@ pub struct Mock {
     /// Song numbers by playlist id.
     contents: Mutex<HashMap<String, Vec<u32>>>,
     playing: Mutex<Playing>,
+    /// What plays on another device.
+    elsewhere: Mutex<Option<Playback>>,
     fail_songs: AtomicBool,
+    /// Makes the next change to a playlist fail.
+    refuses: AtomicBool,
+}
+
+fn device(id: &str, name: &str, kind: &str) -> ConnectDevice {
+    ConnectDevice {
+        id: Some(id.into()),
+        name: name.into(),
+        kind: kind.into(),
+        active: false,
+        restricted: false,
+        private_session: false,
+        volume: Some(40),
+        supports_volume: true,
+        is_this_app: false,
+    }
+}
+
+/// Lists the made-up devices, with this app first.
+pub fn devices() -> Vec<ConnectDevice> {
+    vec![
+        ConnectDevice {
+            is_this_app: true,
+            ..device("here", DEVICE_NAME, "Computer")
+        },
+        device("kitchen", "Kitchen speaker", "Speaker"),
+        ConnectDevice {
+            supports_volume: false,
+            volume: None,
+            ..device("phone", "Robin's phone", "Smartphone")
+        },
+        ConnectDevice {
+            restricted: true,
+            ..device("tv", "Living room TV", "TV")
+        },
+    ]
 }
 
 impl Mock {
@@ -384,7 +488,9 @@ impl Mock {
                     .collect(),
             ),
             playing: Mutex::default(),
+            elsewhere: Mutex::default(),
             fail_songs: AtomicBool::new(scenario == Scenario::Error),
+            refuses: AtomicBool::new(false),
         };
         if signed_in {
             mock.play_context(&playlist(0).uri, None);
@@ -396,6 +502,67 @@ impl Mock {
             });
         }
         mock
+    }
+
+    #[cfg(test)]
+    #[cfg(test)]
+    pub fn refuse_next_edit(&self) {
+        self.refuses.store(true, Ordering::SeqCst);
+    }
+
+    /// Returns everything whose name contains the text.
+    fn found(&self, text: &str) -> SearchResults {
+        let text = text.trim().to_lowercase();
+        let matches = |name: &str| name.to_lowercase().contains(&text);
+        let cards = |cards: &mut dyn Iterator<Item = Card>| {
+            cards.filter(|card| matches(&card.name)).collect()
+        };
+        SearchResults {
+            tracks: (0..SONGS)
+                .map(|n| track_row(n).track)
+                .filter(|song| matches(&song.name))
+                .collect(),
+            albums: cards(&mut (0..ALBUMS_MADE).map(album)),
+            artists: cards(&mut (0..ARTISTS.len()).map(artist)),
+            playlists: cards(&mut lock(&self.playlists).clone().into_iter()),
+        }
+    }
+
+    fn check_refusal(&self) -> Result<()> {
+        if self.refuses.swap(false, Ordering::SeqCst) {
+            return Err(AppError::new(
+                ErrorKind::Network,
+                "Spotify didn't accept the change.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn move_playback(&self, to: ConnectDevice) {
+        let state = self.player.borrow().clone();
+        self.change_player(|state| {
+            state.active = to.is_this_app;
+            if !to.is_this_app {
+                state.status = PlaybackStatus::Paused;
+            }
+        });
+        *lock(&self.elsewhere) = (!to.is_this_app).then(|| Playback {
+            state: PlayerState {
+                volume: to.volume.unwrap_or(state.volume),
+                active: false,
+                ..state
+            },
+            device: ConnectDevice { active: true, ..to },
+        });
+    }
+
+    fn change_elsewhere(&self, change: impl FnOnce(&mut Playback)) {
+        if let Some(playback) = &mut *lock(&self.elsewhere) {
+            let now = now_ms();
+            playback.state.position_ms = crate::format::position_ms(&playback.state, now);
+            playback.state.position_at = now;
+            change(playback);
+        }
     }
 
     fn play_context(&self, uri: &str, offset_uri: Option<&str>) {
@@ -522,6 +689,10 @@ impl Backend for Mock {
         Preferences::default()
     }
 
+    async fn playlist_layout(&self) -> PlaylistLayout {
+        PlaylistLayout::default()
+    }
+
     async fn profile(&self) -> Result<Profile> {
         Ok(Profile {
             id: "robin".into(),
@@ -602,6 +773,58 @@ impl Backend for Mock {
         Ok(songs.is_some_and(|songs| songs.iter().any(|n| Some(*n) == number(uri))))
     }
 
+    async fn edit_songs(&self, playlist: &str, edit: &SongEdit) -> Result<u32> {
+        self.check_refusal()?;
+        self.change_playlist(playlist, |_, songs| match edit {
+            SongEdit::Move(change) => {
+                let (from, to) = (change.first as usize, change.insert_before as usize);
+                let song = songs.remove(from);
+                songs.insert(if from < to { to - 1 } else { to }, song);
+            }
+            SongEdit::Remove { position, .. } => {
+                songs.remove(*position as usize);
+            }
+        });
+        Ok(0)
+    }
+
+    async fn edit_playlist(
+        &self,
+        id: &str,
+        edit: &PlaylistEdit,
+    ) -> Result<Option<PlaylistSettings>> {
+        self.check_refusal()?;
+        self.change_playlist(id, |card, _| {
+            if let Some(name) = &edit.name {
+                card.name.clone_from(name);
+            }
+            let Some(about) = &mut card.playlist else {
+                return;
+            };
+            if let Some(description) = &edit.description {
+                about.description.clone_from(description);
+            }
+            about.public = edit.public.unwrap_or(about.public);
+            about.collaborative = edit.collaborative.unwrap_or(about.collaborative);
+            about.public &= !about.collaborative;
+        });
+        let card = self.find_playlist(id)?;
+        Ok(card.playlist.map(|about| PlaylistSettings {
+            name: card.name,
+            description: about.description,
+            public: about.public,
+            collaborative: about.collaborative,
+        }))
+    }
+
+    async fn can_upload_covers(&self) -> Result<bool> {
+        Ok(true)
+    }
+
+    async fn upload_cover(&self, _playlist: &str, _cover: &PlaylistCover) -> Result<()> {
+        self.check_refusal()
+    }
+
     async fn create_playlist(&self, name: &str, _description: &str) -> Result<Card> {
         let mut playlists = lock(&self.playlists);
         let n = u32::try_from(playlists.len()).unwrap_or(u32::MAX);
@@ -620,25 +843,50 @@ impl Backend for Mock {
     }
 
     async fn search(&self, text: &str) -> Result<SearchResults> {
-        let text = text.trim().to_lowercase();
-        let matches = |name: &str| name.to_lowercase().contains(&text);
-        let playlists = lock(&self.playlists).clone();
-        let cards = |cards: &mut dyn Iterator<Item = Card>| {
-            cards
-                .filter(|card| matches(&card.name))
-                .take(FOUND)
-                .collect()
+        let mut found = self.found(text);
+        found.tracks.truncate(FOUND);
+        found.albums.truncate(FOUND);
+        found.artists.truncate(FOUND);
+        found.playlists.truncate(FOUND);
+        Ok(found)
+    }
+
+    async fn search_more(
+        &self,
+        text: &str,
+        kind: SearchKind,
+        offset: u32,
+    ) -> Result<(SearchResults, Option<u32>)> {
+        let all = self.found(text);
+        let start = offset as usize;
+        fn part<T>(items: Vec<T>, start: usize) -> (Vec<T>, bool) {
+            let more = items.len() > start + FOUND;
+            (items.into_iter().skip(start).take(FOUND).collect(), more)
+        }
+        let mut results = SearchResults::default();
+        let more = match kind {
+            SearchKind::Songs => {
+                let (tracks, more) = part(all.tracks, start);
+                results.tracks = tracks;
+                more
+            }
+            SearchKind::Artists => {
+                let (artists, more) = part(all.artists, start);
+                results.artists = artists;
+                more
+            }
+            SearchKind::Albums => {
+                let (albums, more) = part(all.albums, start);
+                results.albums = albums;
+                more
+            }
+            SearchKind::Playlists => {
+                let (playlists, more) = part(all.playlists, start);
+                results.playlists = playlists;
+                more
+            }
         };
-        Ok(SearchResults {
-            tracks: (0..SONGS)
-                .map(|n| track_row(n).track)
-                .filter(|song| matches(&song.name))
-                .take(FOUND)
-                .collect(),
-            albums: cards(&mut (0..ALBUMS_MADE).map(album)),
-            artists: cards(&mut (0..ARTISTS.len()).map(artist)),
-            playlists: cards(&mut playlists.into_iter()),
-        })
+        Ok((results, more.then_some(offset + 10)))
     }
 
     async fn album(&self, id: &str) -> Result<AlbumDetail> {
@@ -664,9 +912,24 @@ impl Backend for Mock {
         Ok(artist_detail(n as usize))
     }
 
-    async fn artist_albums(&self, id: &str, offset: u32) -> Result<Page<Card>> {
+    async fn artist_releases(
+        &self,
+        id: &str,
+        group: ReleaseGroup,
+        offset: u32,
+    ) -> Result<Page<Release>> {
         let n = made_up(id, 'r')?;
-        Ok(albums_by(n as usize, offset))
+        Ok(releases_by(n as usize, group, offset))
+    }
+
+    async fn artist_songs(&self, id: &str, name: &str) -> Result<Vec<Track>> {
+        let theirs = (0..SONGS)
+            .map(|n| track_row(n).track)
+            .filter(|song| song.artists.iter().any(|a| a.id.as_deref() == Some(id)));
+        Ok(theirs
+            .filter(|song| song.artists.iter().any(|a| a.name == name))
+            .take(FOUND)
+            .collect())
     }
 
     async fn artist_facts(&self, id: &str) -> Result<ArtistFacts> {
@@ -678,24 +941,61 @@ impl Backend for Mock {
         Ok((0..ARTISTS.len()).rev().map(artist).collect())
     }
 
+    async fn top_tracks(&self, range: TimeRange) -> Result<Vec<Track>> {
+        let first = match range {
+            TimeRange::Month => 3,
+            TimeRange::HalfYear => 40,
+            TimeRange::Year => 90,
+        };
+        Ok((first..first + 20).map(|n| track_row(n).track).collect())
+    }
+
+    async fn recent_releases(&self) -> Result<Vec<Release>> {
+        let release = |n| Release {
+            album: album(n),
+            date: Some(format!("2026-12-{:02}", 20 - n)),
+        };
+        Ok((2..14).map(release).collect())
+    }
+
+    async fn new_albums(&self) -> Result<Vec<Card>> {
+        Ok((14..ALBUMS_MADE).map(album).collect())
+    }
+
+    async fn more_by(&self, artist_id: &str) -> Result<Vec<Card>> {
+        let n = made_up(artist_id, 'r')?;
+        Ok(albums_by(n as usize, 0).items)
+    }
+
+    async fn artist_playlists(&self, name: &str) -> Result<Vec<Card>> {
+        let first = u32::try_from(name.len()).unwrap_or(0) % 10;
+        let named = |n| Card {
+            name: format!("{name} mix {}", n - first + 1),
+            ..playlist(n)
+        };
+        Ok((first..first + 7).map(named).collect())
+    }
+
     async fn check_saved(&self, uris: &[String]) -> Result<Vec<bool>> {
         let saved = lock(&self.saved);
         Ok(uris.iter().map(|uri| saved.contains(uri)).collect())
     }
 
-    async fn devices(&self) -> Result<Vec<Device>> {
-        let device = |id: &str, name: &str, active| Device {
-            id: Some(id.into()),
-            name: name.into(),
-            kind: "Computer".into(),
-            active,
-            restricted: false,
-            is_this_app: name == DEVICE_NAME,
-        };
-        Ok(vec![
-            device("here", DEVICE_NAME, true),
-            device("kitchen", "Kitchen speaker", false),
-        ])
+    async fn devices(&self) -> Result<Vec<ConnectDevice>> {
+        let elsewhere = lock(&self.elsewhere);
+        let active = elsewhere.as_ref().map(|playback| &playback.device);
+        let mut devices = devices();
+        for device in &mut devices {
+            device.active = match active {
+                Some(active) => active.id == device.id,
+                None => device.is_this_app && self.player.borrow().active,
+            };
+        }
+        Ok(devices)
+    }
+
+    async fn playback(&self) -> Result<Option<Playback>> {
+        Ok(lock(&self.elsewhere).clone())
     }
 
     async fn run(&self, command: Command) -> Result<()> {
@@ -761,7 +1061,45 @@ impl Backend for Mock {
                     about.description = description;
                 }
             }),
-            Command::Transfer(_) | Command::OpenInSpotify(_) | Command::SavePreferences(_) => {}
+            Command::RemovePlaylist(id) => {
+                self.check_refusal()?;
+                lock(&self.playlists).retain(|card| card.id != id);
+            }
+            Command::Transfer(device) => self.move_playback(device),
+            Command::Remote { command, .. } => self.change_elsewhere(|playback| {
+                let state = &mut playback.state;
+                match command {
+                    RemoteCommand::Resume => state.status = PlaybackStatus::Playing,
+                    RemoteCommand::Pause => state.status = PlaybackStatus::Paused,
+                    RemoteCommand::Next | RemoteCommand::Previous => {
+                        state.track = Some(track_row(31).track);
+                        state.position_ms = 0;
+                    }
+                    RemoteCommand::Seek(position_ms) => state.position_ms = position_ms,
+                    RemoteCommand::Shuffle(enabled) => state.shuffle = enabled,
+                    RemoteCommand::Repeat(mode) => state.repeat = mode,
+                }
+            }),
+            Command::RemoteVolume { volume, .. } => self.change_elsewhere(|playback| {
+                playback.device.volume = Some(volume);
+                playback.state.volume = volume;
+            }),
+            Command::PlayOn { request, .. } => {
+                let uri = match &request {
+                    PlayRequest::Tracks { uris, start_index } => uris.get(*start_index),
+                    PlayRequest::Context { offset_uri, .. } => offset_uri.as_ref(),
+                };
+                let song = uri.and_then(|uri| number(uri)).unwrap_or(0);
+                self.change_elsewhere(|playback| {
+                    playback.state.track = Some(track_row(song).track);
+                    playback.state.status = PlaybackStatus::Playing;
+                    playback.state.position_ms = 0;
+                });
+            }
+            Command::OpenInSpotify(_)
+            | Command::OpenHelp(_)
+            | Command::SavePreferences(_)
+            | Command::SavePlaylistLayout(_) => {}
         }
         Ok(())
     }

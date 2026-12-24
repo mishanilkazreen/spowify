@@ -1,10 +1,10 @@
 // The results of a search on Spotify.
-import { ScrollView } from "scroll.slint";
+import { ListView, ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
-import { Button, Cover, Detail, Label, Press } from "controls.slint";
-import { CardShelf } from "cards.slint";
-import { SongGrid } from "song_row.slint";
-import { Search } from "state.slint";
+import { Button, Cover, Detail, Label, Pill, Press } from "controls.slint";
+import { CardGrid, CardShelf } from "cards.slint";
+import { CompactSong, SongGrid } from "song_row.slint";
+import { Finding, Search } from "state.slint";
 
 component Heading inherits Label {
     height: 36px;
@@ -35,7 +35,56 @@ component BestMatch inherits Press {
     }
 }
 
-export component SearchPage inherits Rectangle {
+component Filters inherits HorizontalLayout {
+    padding-left: Theme.gap-large;
+    padding-top: Theme.gap-medium;
+    spacing: 6px;
+    alignment: start;
+    accessible-role: groupbox;
+    accessible-label: "What to show";
+    for finding[i] in [Finding.all, Finding.songs, Finding.artists, Finding.albums, Finding.playlists]: Pill {
+        text: ["All", "Songs", "Artists", "Albums", "Playlists"][i];
+        label: "Show " + ["all results", "only songs", "only artists", "only albums", "only playlists"][i];
+        checked: Search.finding == finding;
+        clicked => { Search.pick-finding(finding); }
+    }
+}
+
+component Notes inherits VerticalLayout {
+    spacing: Theme.gap;
+    if Search.note != "": Detail { text: Search.note; font-size: Theme.text-size; }
+    if Search.failed || Search.more-failed: HorizontalLayout {
+        alignment: start;
+        Button { text: Search.failed ? "Try searching again" : "Try loading more"; clicked => { Search.retry(); } }
+    }
+}
+
+// Every song that matches, or as many as Spotify gives.
+component SongList inherits ListView {
+    in property <string> topic: Search.text;
+    changed topic => { self.content-y = 0px; }
+    accessible-role: list;
+    accessible-label: "Songs";
+    changed content-y => { self.check-end(); }
+    changed content-height => { self.check-end(); }
+    function check-end() {
+        if (-self.content-y + 2 * self.visible-height > self.content-height) { Search.need-more(); }
+    }
+    init => { self.check-end(); }
+    for song[i] in Search.all-songs: Rectangle {
+        height: Theme.row-height;
+        CompactSong {
+            x: 0px;
+            width: parent.width - Theme.gap-large;
+            song: song;
+            index: i;
+            can-play: true;
+            play => { Search.play-found(i); }
+        }
+    }
+}
+
+component Mixed inherits Rectangle {
     scroll := ScrollView {
         property <string> searched: Search.text;
         changed searched => { self.content-y = 0px; }
@@ -47,11 +96,7 @@ export component SearchPage inherits Rectangle {
             padding-top: Theme.gap-medium;
             spacing: Theme.gap-section;
             alignment: start;
-            if Search.note != "": Detail { text: Search.note; font-size: Theme.text-size; }
-            if Search.failed: HorizontalLayout {
-                alignment: start;
-                Button { text: "Try searching again"; clicked => { Search.retry(); } }
-            }
+            if Search.note != "" || Search.failed: Notes { }
             if Search.has-best: VerticalLayout {
                 spacing: 6px;
                 Heading { text: "Best match"; }
@@ -65,6 +110,24 @@ export component SearchPage inherits Rectangle {
             if Search.artists.length > 0: CardShelf { topic: Search.text; title: "Artists"; kind: "artists"; cards: Search.artists; }
             if Search.albums.length > 0: CardShelf { topic: Search.text; title: "Albums"; kind: "albums"; cards: Search.albums; }
             if Search.playlists.length > 0: CardShelf { topic: Search.text; title: "Playlists"; kind: "playlists"; cards: Search.playlists; }
+        }
+    }
+}
+
+export component SearchPage inherits VerticalLayout {
+    Filters { }
+    if Search.finding == Finding.all: Mixed { }
+    if Search.finding != Finding.all: VerticalLayout {
+        padding-left: Theme.gap-large;
+        padding-top: Theme.gap-large;
+        spacing: Theme.gap-medium;
+        if Search.note != "" || Search.failed || Search.more-failed: Notes { }
+        if Search.finding == Finding.songs: SongList { }
+        if Search.finding != Finding.songs: CardGrid {
+            topic: Search.text + self.label;
+            label: Search.finding == Finding.artists ? "Artists" : Search.finding == Finding.albums ? "Albums" : "Playlists";
+            cards: Search.all-cards;
+            near-end => { Search.need-more(); }
         }
     }
 }

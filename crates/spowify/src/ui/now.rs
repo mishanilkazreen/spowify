@@ -60,6 +60,13 @@ impl NowState {
         }
     }
 
+    /// Returns an artist's place among those the user plays most, counted from 0.
+    pub fn top_place(&self, id: &str) -> Option<usize> {
+        let top = self.top.borrow();
+        let mut ids = top.iter().flatten();
+        ids.position(|other| other == id)
+    }
+
     pub fn clear(&self) {
         self.leads.borrow_mut().clear();
         self.asked.take();
@@ -130,16 +137,21 @@ impl Ui {
         };
         self.now.leads.borrow_mut().put(id.clone(), lead);
         self.send(Request::ArtistFacts(id));
+        self.load_top_artists();
+        self.show_lead();
+    }
+
+    pub(super) fn load_top_artists(&self) {
         if self.now.top.borrow().is_none() {
             *self.now.top.borrow_mut() = Some(Vec::new());
             self.send(Request::TopArtists);
         }
-        self.show_lead();
     }
 
     /// Adds the numbers about an artist.
     pub(super) fn artist_facts_arrived(&self, id: &str, facts: Result<ArtistFacts>) {
         let Ok(facts) = facts else { return };
+        self.learn_artist_facts(id, &facts);
         if let Some(lead) = self.now.leads.borrow_mut().get_mut(&id.to_owned()) {
             lead.facts = Some(Rc::new(facts));
         }
@@ -151,6 +163,7 @@ impl Ui {
         let ids = artists.into_iter().map(|card| card.id).collect();
         *self.now.top.borrow_mut() = Some(ids);
         self.show_stats();
+        self.show_artist_page();
     }
 
     /// Shows the first artist of the playing song and their other albums.
@@ -197,11 +210,7 @@ impl Ui {
             let mut leads = self.now.leads.borrow_mut();
             leads.get_mut(&id).and_then(|lead| lead.facts.clone())
         };
-        let place = {
-            let top = self.now.top.borrow();
-            let mut ids = top.iter().flatten();
-            ids.position(|other| *other == id)
-        };
+        let place = self.now.top_place(&id);
         let stats = stats(facts.as_deref(), self.liked.count_by(&id), place);
         self.with_window(|window| {
             let cards = window.global::<NowCards>();

@@ -1,7 +1,6 @@
-//! Counts the user's Liked songs by artist, slowly and in memory.
+//! Finds the user's Liked songs by an artist, by loading the whole list slowly into memory.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -22,8 +21,8 @@ const MAX_ERRORS: u32 = 5;
 
 #[derive(Default)]
 pub struct LikedState {
-    /// The artist ids of each song, by the song's URI.
-    songs: RefCell<HashMap<String, Vec<String>>>,
+    /// Newest first.
+    songs: RefCell<Vec<Rc<TrackRow>>>,
     /// The length of the list, to notice songs that were added or removed elsewhere.
     total: Cell<Option<u32>>,
     next_offset: Cell<u32>,
@@ -37,10 +36,15 @@ impl LikedState {
     /// Counts an artist's Liked songs. Returns `None` until all of them are known.
     pub fn count_by(&self, artist_id: &str) -> Option<usize> {
         let songs = self.songs.borrow();
-        let by_artist = |ids: &&Vec<String>| ids.iter().any(|id| id == artist_id);
-        self.is_complete
-            .get()
-            .then(|| songs.values().filter(by_artist).count())
+        let is_known = self.is_complete.get();
+        is_known.then(|| songs.iter().filter(|row| is_by(row, artist_id)).count())
+    }
+
+    /// Lists an artist's Liked songs. Returns `None` until all of them are known.
+    pub fn songs_by(&self, artist_id: &str) -> Option<Vec<Rc<TrackRow>>> {
+        let songs = self.songs.borrow();
+        let theirs = songs.iter().filter(|row| is_by(row, artist_id));
+        self.is_complete.get().then(|| theirs.cloned().collect())
     }
 
     fn start_over(&self) {
@@ -56,6 +60,11 @@ impl LikedState {
         self.start_over();
         self.errors.set(0);
     }
+}
+
+fn is_by(row: &TrackRow, artist_id: &str) -> bool {
+    let mut artists = row.track.artists.iter();
+    artists.any(|artist| artist.id.as_deref() == Some(artist_id))
 }
 
 impl Ui {
@@ -98,10 +107,7 @@ impl Ui {
         liked
             .songs
             .borrow_mut()
-            .extend(page.items.into_iter().map(|row| {
-                let artists = row.track.artists.into_iter();
-                (row.track.uri, artists.filter_map(|a| a.id).collect())
-            }));
+            .extend(page.items.into_iter().map(Rc::new));
         match page.next_offset {
             Some(offset) => {
                 liked.next_offset.set(offset);
@@ -110,6 +116,7 @@ impl Ui {
             None => {
                 liked.is_complete.set(true);
                 self.show_stats();
+                self.show_artist_liked();
             }
         }
     }
@@ -126,14 +133,19 @@ impl Ui {
             return;
         }
         if !is_liked {
-            liked.songs.borrow_mut().remove(uri);
+            liked.songs.borrow_mut().retain(|row| row.track.uri != uri);
         } else if let Some(track) = self.find_track(uri) {
-            let artists = track.artists.into_iter().filter_map(|a| a.id).collect();
-            liked.songs.borrow_mut().insert(uri.to_owned(), artists);
+            let row = TrackRow {
+                track,
+                added_at: None,
+                position: 0,
+            };
+            liked.songs.borrow_mut().insert(0, Rc::new(row));
         } else {
             liked.start_over();
             self.load_liked_after(PAUSE);
         }
         self.show_stats();
+        self.show_artist_liked();
     }
 }

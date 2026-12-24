@@ -4,72 +4,107 @@ import { ArtistLinks } from "controls.slint";
 import { MotionCheck } from "motion.slint";
 import { Frame, Gliding, Playback } from "state.slint";
 
-// Moves to the last names and back, resting at both ends.
-export component ScrollingArtists inherits Rectangle {
-    in property <color> tone: Theme.muted;
-    in property <length> font-size: Theme.text-small;
-    // True if another visible line of names takes turns with this one.
-    in property <bool> shared;
-
-    property <bool> overflows: names.width > self.width;
-    property <length> end: Gliding.last-stop(names.starts, names.width, self.width);
-    property <length> scrolled;
-    property <duration> travel;
-    animate scrolled { duration: root.travel; easing: root.settling ? ease-out : linear; }
-    // True for the short move to the nearest name.
-    property <bool> settling;
-    property <bool> away;
-    // True while this line has the turn.
-    property <bool> has-turn;
+// Starts every line at the same time: to the last names, a rest, back, and a rest.
+export component GlideClock inherits Rectangle {
     // True if the system asks for less motion.
     property <bool> still;
     property <bool> active: Frame.active;
     changed active => { still = false; }
+    property <bool> wanted: active && !still && Playback.has-track && Gliding.longest > 0px;
+    changed wanted => { reset(); }
+    property <string> song: Playback.uri + Playback.artist;
+    changed song => {
+        reset();
+        rest.restart();
+    }
+    function reset() {
+        Gliding.running = wanted;
+        Gliding.out = false;
+        Gliding.leg = 0s;
+        Gliding.resets += 1;
+    }
+    width: 0px;
+    height: 0px;
+    motion := MotionCheck { }
+    rest := Timer {
+        interval: Gliding.leg + 2s;
+        running: root.wanted;
+        triggered => {
+            if (motion.is-reduced()) {
+                root.still = true;
+                return;
+            }
+            Gliding.out = !Gliding.out;
+            Gliding.leg = Gliding.longest / Gliding.speed * 1s;
+            Gliding.legs += 1;
+        }
+    }
+}
+
+// Moves with the other lines while `GlideClock` runs. The pointer or the focus stops only this one.
+export component ScrollingArtists inherits Rectangle {
+    in property <color> tone: Theme.muted;
+    in property <length> font-size: Theme.text-small;
+    // True for the line in the side panel, false for the one in the player bar.
+    in property <bool> in-panel;
+
+    // How far the line has to move to show the last names, or 0 if all fit.
+    property <length> end: names.width > self.width ? Gliding.last-stop(names.starts, names.width, self.width) : 0px;
+    property <length> scrolled;
+    property <duration> travel;
+    animate scrolled { duration: root.travel; easing: root.settling ? ease-out : linear; }
+    // True for the short move to a name.
+    property <bool> settling;
+    // False until the next round after the line was stopped.
+    property <bool> joined;
     property <bool> watched: area.has-hover || names.focused >= 0;
-    property <bool> moves: overflows && active && Playback.playing && !still && !watched;
-    changed moves => {
-        if (!moves) { stop(); }
+
+    function report() {
+        if (in-panel) {
+            Gliding.panel-end = end;
+        } else {
+            Gliding.bar-end = end;
+        }
+    }
+    init => { report(); }
+    changed end => {
+        report();
+        go-home();
     }
     changed watched => {
-        if (!moves) { stop(); }
-    }
-    property <string> all: Playback.artist;
-    changed all => { stop(); }
-
-    function give-turn() {
-        if (has-turn) {
-            has-turn = false;
-            Gliding.busy = false;
+        if (watched) {
+            settle(names.focused >= 0 ? min(end, names.focused-x) : min(end, Gliding.nearest(names.starts, scrolled)));
+        } else if (!Gliding.running) {
+            go-home();
         }
     }
-    function stop() {
-        give-turn();
+    property <length> focused-x: names.focused-x;
+    changed focused-x => {
+        if (names.focused >= 0) { settle(min(end, focused-x)); }
+    }
+    property <int> resets: Gliding.resets;
+    changed resets => { go-home(); }
+    property <int> legs: Gliding.legs;
+    changed legs => {
+        if (watched) {
+            return;
+        }
+        if (Gliding.out) { joined = true; }
+        if (joined) {
+            let to = Gliding.out ? end : 0px;
+            settling = false;
+            travel = abs((to - scrolled) / Gliding.speed) * 1s;
+            scrolled = to;
+        }
+    }
+    function settle(at: length) {
+        joined = false;
         settling = true;
         travel = 350ms;
-        away = false;
-        scrolled = names.focused >= 0 ? min(end, names.focused-x) : area.has-hover ? min(end, Gliding.nearest(names.starts, scrolled)) : 0px;
+        scrolled = at;
     }
-    function glide(to: length) {
-        settling = false;
-        // 30 pixels per second.
-        travel = abs((to - scrolled) / 30px) * 1s;
-        scrolled = to;
-    }
-    function next() {
-        if (motion.is-reduced()) {
-            still = true;
-        } else if (away) {
-            away = false;
-            glide(0px);
-        } else if (has-turn) {
-            give-turn();
-            travel = 0ms;
-        } else if (!shared || !Gliding.busy) {
-            has-turn = true;
-            Gliding.busy = true;
-            away = true;
-            glide(end);
-        }
+    function go-home() {
+        settle(names.focused >= 0 ? min(end, names.focused-x) : 0px);
     }
 
     min-width: 0px;
@@ -80,7 +115,6 @@ export component ScrollingArtists inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: Playback.artist;
 
-    motion := MotionCheck { }
     area := TouchArea {
         x: -root.scrolled;
         width: names.width;
@@ -90,11 +124,5 @@ export component ScrollingArtists inherits Rectangle {
             tone: root.tone;
             font-size: root.font-size;
         }
-    }
-    Timer {
-        // Rests for 2 seconds after each move.
-        interval: root.travel + 2s;
-        running: root.moves;
-        triggered => { root.next(); }
     }
 }

@@ -1,12 +1,11 @@
 // The player bar at the bottom.
-import { ListView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Cover, Detail, ExplicitMark, IconButton, Label, Line, PageLink, PlayButton, Press, Slider } from "controls.slint";
+import { Cover, Detail, Icon, ExplicitMark, IconButton, Label, Line, PageLink, PlayButton, Press, Slider } from "controls.slint";
 import { ScrollingArtists } from "names.slint";
-import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
+import { DeviceIcon } from "connect.slint";
 import { SaveButton } from "saving.slint";
-import { Devices, Held, Lyrics, Nav, Playback, Repeat, Side } from "state.slint";
+import { Devices, Lyrics, Nav, Playback, Repeat, Side } from "state.slint";
 
 component Song inherits HorizontalLayout {
     spacing: Theme.gap-medium;
@@ -39,7 +38,7 @@ component Song inherits HorizontalLayout {
             spacing: 6px;
             cross-axis-alignment: center;
             if Playback.explicit: ExplicitMark { }
-            ScrollingArtists { max-width: Theme.artists-width; shared: Nav.side == Side.now-playing; }
+            ScrollingArtists { max-width: Theme.artists-width; }
         }
     }
     if Playback.has-track: SaveButton { uri: Playback.uri; title: Playback.title; saved: Playback.saved; }
@@ -95,54 +94,11 @@ component Transport inherits VerticalLayout {
     }
 }
 
-component DeviceButton inherits IconButton {
-    icon: Icons.devices;
-    size: 17px;
-    label: "Devices";
-    clicked => {
-        Devices.refresh();
-        popup.show();
-    }
-
-    property <bool> menu-open: popup.is-open;
-    changed menu-open => { Held.menu = menu-open; }
-    popup := PopupWindow {
-        x: (root.width - self.width) / 2;
-        y: -self.height - Theme.gap-medium;
-        width: Theme.menu-width;
-        height: 166px;
-        close-policy: close-on-click-outside;
-        MenuFrame {
-            MenuHeading { text: Devices.loading ? "Looking for devices..." : Devices.rows.length == 0 ? "No devices found" : "Play on"; }
-            ListView {
-                height: 3 * Theme.menu-row-height;
-                for device[i] in Devices.rows: MenuItem {
-                    text: device.name;
-                    label: device.name + (device.active ? ", playing" : "");
-                    choice: true;
-                    checked: device.active;
-                    enabled: device.usable;
-                    clicked => { popup.close(); Devices.choose(i); }
-                }
-            }
-        }
-    }
-}
-
 component Output inherits HorizontalLayout {
     alignment: end;
     spacing: Theme.gap-tiny;
     cross-axis-alignment: center;
 
-    IconButton {
-        icon: self.checked ? Icons.panel-hide : Icons.panel-show;
-        size: 17px;
-        label: "Now playing panel";
-        tip: "Now playing";
-        checkable: true;
-        checked: Nav.side == Side.now-playing;
-        clicked => { Nav.toggle-side(Side.now-playing); }
-    }
     IconButton {
         icon: Icons.queue;
         size: 17px;
@@ -152,7 +108,14 @@ component Output inherits HorizontalLayout {
         checked: Nav.side == Side.coming-up;
         clicked => { Nav.toggle-side(Side.coming-up); }
     }
-    DeviceButton { }
+    IconButton {
+        icon: Icons.devices;
+        size: 17px;
+        label: "Connect to a device";
+        checkable: true;
+        checked: Nav.side == Side.connect || Devices.elsewhere != "";
+        clicked => { Nav.toggle-side(Side.connect); }
+    }
     IconButton {
         icon: Playback.muted ? Icons.muted : Icons.volume;
         size: 17px;
@@ -178,7 +141,27 @@ export component Player inherits Rectangle {
     height: Theme.player-height;
 
     Line { y: 0px; }
-    Song { x: Theme.gap-medium; width: root.side; }
-    Transport { x: (root.width - self.width) / 2; width: root.middle; }
-    Output { x: root.width - self.width - Theme.gap-medium; width: root.side; }
+    controls := Rectangle {
+        y: 0px;
+        height: Theme.controls-height;
+        Song { x: Theme.gap-medium; width: root.side; }
+        Transport { x: (parent.width - self.width) / 2; width: root.middle; }
+        Output { x: parent.width - self.width - Theme.gap-medium; width: root.side; }
+    }
+    if Theme.elsewhere: elsewhere := Press {
+        y: Theme.controls-height;
+        height: Theme.elsewhere-height;
+        background: elsewhere.hovered ? Theme.accent.brighter(10%) : Theme.accent;
+        label: "Playing on " + Devices.elsewhere;
+        clicked => { Lyrics.open = false; Nav.side = Side.connect; }
+        HorizontalLayout {
+            padding-left: Theme.gap-large;
+            padding-right: Theme.gap-large;
+            spacing: Theme.gap;
+            alignment: end;
+            cross-axis-alignment: center;
+            DeviceIcon { kind: Devices.elsewhere-kind; size: 15px; tone: Theme.on-accent; }
+            Label { text: "Playing on " + Devices.elsewhere; color: Theme.on-accent; font-size: Theme.text-small; font-weight: Theme.strong; }
+        }
+    }
 }

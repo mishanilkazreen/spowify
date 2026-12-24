@@ -41,6 +41,23 @@ impl Pager {
         }
     }
 
+    /// Makes a list whose items before `offset` are known.
+    pub fn continuing(epoch: u32, offset: u32) -> Self {
+        Self {
+            next: Some(offset),
+            ..Self::starting_at(epoch)
+        }
+    }
+
+    /// Makes a list that has loaded everything.
+    pub fn complete(epoch: u32, total: u32) -> Self {
+        Self {
+            next: None,
+            total,
+            ..Self::starting_at(epoch)
+        }
+    }
+
     /// Ignores the page that is loading and allows a failed one again.
     pub fn interrupt(&mut self, epoch: u32) {
         self.epoch = epoch;

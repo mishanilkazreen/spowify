@@ -1,21 +1,44 @@
-// The save button on songs and its menu.
+// The save button on songs and its popup.
 import { ListView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Detail, Icon, Label, Press } from "controls.slint";
-import { MenuFrame, MenuHeading, MenuItem, TickBox } from "menu.slint";
+import { Button, Cover, Detail, Icon, Label, LikedCover, Line, Press, SavedTick } from "controls.slint";
+import { MenuFrame, MenuItem } from "menu.slint";
+import { Field } from "field.slint";
 import { KeyList, ListRow } from "list.slint";
-import { Burrow, Held, Saved, Saving } from "state.slint";
+import { Area, Held, Saved, Saving } from "state.slint";
 
-component SaveMenu inherits MenuFrame {
+component SavePopup inherits MenuFrame {
     callback done();
-    property <int> shown-rows: min(Saving.rows.length, 6);
+    fades: false;
 
-    MenuHeading { text: Saving.note != "" ? Saving.note : "Save " + Saving.title + " to"; }
+    HorizontalLayout {
+        height: 30px;
+        padding-left: 10px;
+        padding-right: 10px;
+        Label { text: "Save " + Saving.title; font-weight: Theme.bold; }
+    }
+    VerticalLayout {
+        padding: Theme.gap-small;
+        words := Field {
+            height: Theme.pill-height;
+            icon: Icons.search;
+            placeholder: "Find a playlist";
+            edited(text) => { Saving.search(text); }
+            accepted => { if (Saving.rows.length > 0) { Saving.pick(0); } }
+            down-pressed => { keys.take-focus(true); }
+        }
+    }
+    MenuItem {
+        text: "New playlist";
+        icon: Icons.plus;
+        clicked => { root.done(); Saving.new-playlist(); }
+    }
+    Line { }
     keys := KeyList {
-        height: root.shown-rows * Theme.menu-row-height;
+        // The frame's other parts have fixed heights.
+        height: root.height - 2 * Theme.gap - 30px - Theme.pill-height - 2 * Theme.gap-small - Theme.menu-row-height - 2px - Theme.pill-height - Theme.gap;
         label: "Where " + Saving.title + " is saved";
-        row-height: Theme.menu-row-height;
         count: Saving.rows.length;
         selected <=> Saving.selected;
         activate(index) => { Saving.pick(index); }
@@ -23,9 +46,8 @@ component SaveMenu inherits MenuFrame {
         view-height: list.visible-height;
         list := ListView {
             for row[i] in Saving.rows: ListRow {
-                height: Theme.menu-row-height;
                 index: i;
-                label: row.inside ? row.name + ", saved here. Remove" : "Add to " + row.name;
+                label: row.name + (row.inside ? ", saved here" : ", not saved here");
                 lit: false;
                 ring: keys.ring && keys.selected == i;
                 selected: keys.selected == i;
@@ -33,37 +55,56 @@ component SaveMenu inherits MenuFrame {
                 activated => { }
                 accessible-action-default => { Saving.pick(i); }
                 HorizontalLayout {
-                    padding-left: 10px;
+                    padding-left: Theme.gap-small;
                     // Clears the scroll bar.
                     padding-right: 18px;
-                    spacing: Theme.gap;
+                    spacing: 10px;
                     cross-axis-alignment: center;
-                    opacity: row.busy ? 0.5 : 1;
-                    Label { text: row.name; horizontal-stretch: 1; }
-                    if row.inside: TickBox { ticked: true; }
-                    if !row.inside: Icon { source: Icons.plus; tone: Theme.muted; }
+                    if row.is-liked-songs: LikedCover { side: Theme.cover-row; }
+                    if !row.is-liked-songs: Cover { side: Theme.cover-row; source: row.cover; }
+                    Label { text: row.name; horizontal-stretch: 1; font-weight: Theme.strong; opacity: row.busy ? 0.5 : 1; }
+                    if row.inside: SavedTick { }
+                    if !row.inside: Icon { source: Icons.add; tone: Theme.muted; }
                 }
             }
         }
+        if Saving.rows.length == 0: Detail { y: Theme.gap; height: 20px; text: "No playlist matches."; horizontal-alignment: center; }
     }
-    VerticalLayout {
-        padding-top: 6px;
-        padding-bottom: 6px;
-        Rectangle { height: 1px; background: Theme.border; }
+    Line { }
+    HorizontalLayout {
+        padding-top: Theme.gap;
+        spacing: Theme.gap;
+        alignment: end;
+        Button { text: "Cancel"; clicked => { root.done(); } }
+        Button { text: "Done"; primary: true; clicked => { root.done(); if (Saving.has-changes) { Saving.done(); } } }
     }
-    MenuItem {
-        text: "New playlist";
-        icon: Icons.plus;
-        clicked => { root.done(); Saving.new-playlist(); }
+    init => { words.take-focus(); }
+}
+
+// Opens the popup above the button and to its right, or where it fits.
+export component SaveHost inherits Rectangle {
+    property <int> opened: Saving.opened;
+    changed opened => { popup.show(); }
+    property <Area> beside: Saving.beside;
+    property <length> gap: Theme.gap;
+    property <length> tall: min(Theme.save-height, root.height - 2 * gap);
+    property <length> above: beside.y - tall - Theme.gap-small;
+    property <length> below: beside.y + beside.height + Theme.gap-small;
+    // True if there is only room at the button's side.
+    property <bool> aside: above < gap && below + tall > root.height - gap;
+    property <length> right: aside ? beside.x + beside.width + Theme.gap-small : beside.x;
+    property <length> left: (aside ? beside.x - Theme.gap-small : beside.x + beside.width) - Theme.save-width;
+
+    property <bool> menu-open: popup.is-open;
+    changed menu-open => { Held.menu = menu-open; }
+    popup := PopupWindow {
+        x: max(root.gap, root.right + Theme.save-width > root.width - root.gap ? root.left : root.right);
+        y: root.above >= root.gap ? root.above : root.aside ? clamp(root.beside.y - root.tall / 2, root.gap, root.height - root.tall - root.gap) : root.below;
+        width: Theme.save-width;
+        height: root.tall;
+        close-policy: close-on-click-outside;
+        SavePopup { height: root.tall; done => { popup.close(); } }
     }
-    MenuItem {
-        text: (Saving.in-burrow ? "Take out of the " : "Put in the ") + Burrow.name;
-        icon: Icons.tray;
-        clicked => { root.done(); Burrow.toggle(Saving.uri); }
-    }
-    // True if the menu was opened with the keyboard.
-    in property <bool> by-keyboard;
-    init => { keys.take-focus(by-keyboard); }
 }
 
 export component SaveButton inherits Press {
@@ -81,41 +122,25 @@ export component SaveButton inherits Press {
     tip: saved == Saved.yes ? "Change where it's saved" : "Add to Liked songs. Right-click for more";
     label: saved == Saved.yes ? "Change where " + title + " is saved" : "Add " + title + " to Liked songs";
 
-    function open-menu() {
+    function choose() {
+        Saving.beside = { x: self.absolute-position.x, y: self.absolute-position.y, width: self.width, height: self.height };
         Saving.open(uri, title);
-        popup.show();
     }
-    menu-asked => { open-menu(); }
+    menu-asked => { choose(); }
     clicked => {
         if (saved == Saved.yes) {
-            open-menu();
+            choose();
         } else {
             Saving.like(uri);
         }
     }
 
-    if root.saved == Saved.yes: Rectangle {
-        width: root.size;
-        height: root.size;
-        border-radius: self.width / 2;
-        background: Theme.accent-text;
-        Icon { source: Icons.check; size: root.size * 0.7; tone: Theme.surface; }
-    }
+    if root.saved == Saved.yes: SavedTick { size: root.size; }
     if root.saved != Saved.yes: Icon {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         source: Icons.add;
         size: root.size;
         tone: root.hovered ? Theme.text : Theme.muted;
-    }
-
-    property <bool> menu-open: popup.is-open;
-    changed menu-open => { Held.menu = menu-open; }
-    popup := PopupWindow {
-        x: root.width - self.width;
-        y: root.height + Theme.gap-small;
-        width: Theme.menu-width;
-        close-policy: close-on-click-outside;
-        SaveMenu { by-keyboard: root.ring; done => { popup.close(); } }
     }
 }

@@ -49,6 +49,27 @@ impl<T: 'static, R: 'static> Rows<T, R> {
         }
     }
 
+    /// Replaces the items, and only redraws the changed rows if their number stays the same.
+    pub fn update(&self, items: Vec<Rc<T>>)
+    where
+        T: PartialEq,
+    {
+        if items.len() != self.items.borrow().len() {
+            return self.show(items);
+        }
+        let changed: Vec<usize> = {
+            let shown = self.items.borrow();
+            let pairs = shown.iter().zip(&items).enumerate();
+            pairs
+                .filter_map(|(index, (old, new))| (old != new).then_some(index))
+                .collect()
+        };
+        *self.items.borrow_mut() = items;
+        for index in changed {
+            self.notify.row_changed(index);
+        }
+    }
+
     /// Redraws the rows whose item matches.
     pub fn refresh(&self, matches: impl Fn(&T) -> bool) {
         let changed: Vec<usize> = self

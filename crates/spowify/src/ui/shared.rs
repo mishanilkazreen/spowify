@@ -1,12 +1,13 @@
 //! Holds what every list needs for its rows: covers, the playing song and saved songs.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use slint::{Image, ModelRc, SharedString};
 use spowify_core::model::{ImageSize, NamedRef, Track};
 use spowify_core::spotify::{AlbumKind, Card, CardKind};
 
-use crate::covers::{ByteCache, CoverKey, Job, Loader, Picture, Shape};
+use crate::covers::{ByteCache, CoverKey, Job, Loader, Picture, Shape, decode};
 use crate::format::songs;
 use crate::links;
 use crate::playlist_art;
@@ -32,9 +33,18 @@ impl Art {
             tint: picture.tint.map_or_else(Tint::default, |tint| Tint {
                 dark: tint.dark,
                 light: tint.light,
+                dark_first: tint.dark_pair[0],
+                dark_second: tint.dark_pair[1],
+                light_first: tint.light_pair[0],
+                light_second: tint.light_pair[1],
             }),
             failed: false,
         }
+    }
+
+    /// Returns true while no picture has loaded.
+    pub fn is_waiting(&self) -> bool {
+        !self.failed && self.image.size().width == 0
     }
 
     fn failed() -> Self {
@@ -82,6 +92,18 @@ impl CoverShelf {
         art
     }
 
+    /// Returns a picture made from a file in memory.
+    fn decoded(&self, key: CoverKey, file: &[u8]) -> Option<Art> {
+        if let Some(art) = self.loaded.borrow_mut().get(&key) {
+            return Some(art.clone());
+        }
+        let pixels = decode(file, key.side, key.shape)?;
+        let bytes = pixels.as_bytes().len();
+        let art = Art::new(pixels.into());
+        self.loaded.borrow_mut().insert(key, art.clone(), bytes);
+        Some(art)
+    }
+
     fn store(&self, key: CoverKey, picture: Option<Picture>) {
         let bytes = picture.as_ref().map_or(0, |p| p.pixels.as_bytes().len());
         let art = picture.map_or_else(Art::failed, Art::new);
@@ -111,6 +133,8 @@ pub struct Sizes {
 
 pub struct Shared {
     covers: CoverShelf,
+    /// The JPEG files of playlist pictures that the user changed, by the playlist's URI.
+    changed_pictures: RefCell<HashMap<String, (u32, Vec<u8>)>>,
     pub saved: RefCell<SavedSongs>,
     pub sizes: Cell<Sizes>,
     /// The URI of the playing song.
@@ -129,6 +153,7 @@ impl Shared {
                 loaded: RefCell::new(ByteCache::new(COVER_BYTES, COVER_ENTRIES)),
                 loader,
             },
+            changed_pictures: RefCell::default(),
             saved: RefCell::default(),
             sizes: Cell::new(sizes),
             song: RefCell::default(),
@@ -159,6 +184,9 @@ impl Shared {
         offered: &[ImageSize],
         side: fn(&Sizes) -> f32,
     ) -> Art {
+        if let Some(art) = self.changed_picture(uri, side) {
+            return art;
+        }
         if url.is_some() {
             let art = self.art(url, offered, side, Shape::Square);
             if !art.failed {
@@ -166,6 +194,20 @@ impl Shared {
             }
         }
         self.covers.drawn(uri, self.pixels(side))
+    }
+
+    /// Uses a new playlist picture before Spotify has it.
+    pub fn change_picture(&self, uri: &str, jpeg: &[u8]) {
+        let mut pictures = self.changed_pictures.borrow_mut();
+        let version = pictures.get(uri).map_or(0, |(version, _)| version + 1);
+        pictures.insert(uri.to_owned(), (version, jpeg.to_owned()));
+    }
+
+    fn changed_picture(&self, uri: &str, side: fn(&Sizes) -> f32) -> Option<Art> {
+        let pictures = self.changed_pictures.borrow();
+        let (version, jpeg) = pictures.get(uri)?;
+        let key = self.cover_key(&format!("changed:{version}:{uri}"), side, Shape::Square);
+        self.covers.decoded(key, jpeg)
     }
 
     /// Returns the picture of a playlist, album or artist.
@@ -267,6 +309,7 @@ impl Shared {
             playing: self.is_playing_from(&card.uri),
             open: self.page.borrow().as_deref() == Some(card.uri.as_str()),
             is_liked_songs,
+            ..CardRow::default()
         }
     }
 
@@ -284,6 +327,7 @@ impl Shared {
     pub fn clear(&self) {
         self.covers.loader.drop_waiting();
         self.covers.loaded.borrow_mut().clear();
+        self.changed_pictures.borrow_mut().clear();
         self.saved.borrow_mut().clear();
         self.liked_count.set(None);
         *self.page.borrow_mut() = None;

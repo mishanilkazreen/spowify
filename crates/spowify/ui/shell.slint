@@ -2,14 +2,18 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Cover, Detail, Icon, IconButton, Label, Press } from "controls.slint";
+import { Copier, MenuHost, ToastCard } from "context.slint";
+import { DragLayer } from "drag.slint";
+import { SaveHost } from "saving.slint";
 import { LyricsView } from "lyrics.slint";
-import { Burrow, ColumnWidths, Frame, Held, Lyrics, Nav, Notice, Page, Search, Side } from "state.slint";
+import { Burrow, ColumnWidths, Devices, Drag, Frame, Held, Library, Lyrics, Nav, Notice, Origin, Page, Search, Side, Toast } from "state.slint";
 import { Suggestions } from "suggestions.slint";
 import { TopBar } from "topbar.slint";
 import { LibraryColumn } from "library.slint";
 import { Content } from "content.slint";
 import { SidePanel } from "side.slint";
 import { Player } from "player.slint";
+import { GlideClock } from "names.slint";
 import { DialogHost } from "dialogs.slint";
 
 component ErrorBar inherits Rectangle {
@@ -128,20 +132,20 @@ component ColumnEdge inherits Rectangle {
     }
 }
 
-// Follows the pointer while a song is dragged.
+// Follows the pointer while a song or playlist is dragged.
 component DragCard inherits Rectangle {
     // Escape only arrives where the keyboard focus is.
-    if Burrow.dragging: FocusScope {
+    if Drag.active: FocusScope {
         init => { self.focus(); }
         key-pressed(event) => {
             if (event.text == Key.Escape) {
-                Burrow.drag("");
+                Drag.cancel();
                 return accept;
             }
             reject
         }
     }
-    if Burrow.dragging: card := Rectangle {
+    if Drag.active: card := Rectangle {
         x: Burrow.pointer.x - self.width / 2;
         y: Burrow.pointer.y - self.height / 2;
         // Leaves the Burrow visible.
@@ -166,7 +170,7 @@ component DragCard inherits Rectangle {
                 alignment: center;
                 spacing: 1px;
                 Label { text: Burrow.dragged.title; font-weight: Theme.strong; }
-                Detail { text: Burrow.dragged.artist; }
+                Detail { text: Drag.library-target >= 0 ? "Add to " + Library.rows[Drag.library-target].name : Burrow.dragged.artist; }
             }
         }
     }
@@ -284,48 +288,64 @@ export component Shell inherits FocusScope {
         }
     }
 
+    property <bool> active: Frame.active && !Frame.minimized;
+    changed active => { if (active) { Devices.back-in-window(); } }
+    property <bool> dragging: Drag.active;
+    changed dragging => { if (!dragging && Drag.origin == Origin.other) { columns.focus-content(); } }
+
     pointer := TouchArea {
         enabled: Lyrics.open;
         property <length> at: self.mouse-x + self.mouse-y * 10000;
         changed at => { root.wake(); }
 
-        // Keeps the bars first for the Tab key, so `z` puts them over the lyrics.
-        top := TopBar {
-            y: -self.height * root.away;
-            z: Lyrics.open ? 1 : 0;
-            into-page => { columns.focus-content(); }
-        }
-        VerticalLayout {
-            y: Theme.top-height;
-            height: root.height - Theme.top-height - Theme.player-height;
-            visible: !Lyrics.open;
-            if Notice.error != "": ErrorBar { }
-            columns := Columns { }
-        }
-        if Lyrics.open: LyricsView { away: root.away; }
-        Player { y: root.height - self.height * (1 - root.away); }
+        DragLayer {
+            // Keeps the bars first for the Tab key, so `z` puts them over the lyrics.
+            top := TopBar {
+                y: -self.height * root.away;
+                z: Lyrics.open ? 1 : 0;
+                into-page => { columns.focus-content(); }
+            }
+            VerticalLayout {
+                y: Theme.top-height;
+                height: root.height - Theme.top-height - Theme.player-height;
+                visible: !Lyrics.open;
+                if Notice.error != "": ErrorBar { }
+                columns := Columns { }
+            }
+            if Lyrics.open: LyricsView { away: root.away; }
+            Player { y: root.height - self.height * (1 - root.away); }
 
-        property <bool> typing: Search.typing;
-        changed typing => {
-            if (!typing && !suggestions.hovered) { Search.suggesting = false; }
-        }
-        if Search.showing-suggestions: TouchArea {
-            y: Theme.top-height;
-            height: root.height - self.y;
-            clicked => { Search.suggesting = false; }
-        }
-        suggestions := Rectangle {
-            property <bool> hovered;
-            x: top.field-x;
-            y: Theme.top-height;
-            width: top.field-width;
-            height: root.height - self.y;
-            if Search.showing-suggestions: Suggestions {
-                y: 0px;
-                changed hovered => { suggestions.hovered = self.hovered; }
+            property <bool> typing: Search.typing;
+            changed typing => {
+                if (!typing && !suggestions.hovered) { Search.suggesting = false; }
+            }
+            if Search.showing-suggestions: TouchArea {
+                y: Theme.top-height;
+                height: root.height - self.y;
+                clicked => { Search.suggesting = false; }
+            }
+            suggestions := Rectangle {
+                property <bool> hovered;
+                x: top.field-x;
+                y: Theme.top-height;
+                width: top.field-width;
+                height: root.height - self.y;
+                if Search.showing-suggestions: Suggestions {
+                    y: 0px;
+                    changed hovered => { suggestions.hovered = self.hovered; }
+                }
             }
         }
+        if Toast.text != "": ToastCard {
+            room: root.width - 2 * Theme.gap-large;
+            x: (parent.width - self.width) / 2;
+            y: root.height - Theme.player-height - self.height - Theme.gap-medium;
+        }
+        SaveHost { }
+        MenuHost { }
         DialogHost { }
         DragCard { }
+        Copier { }
+        GlideClock { }
     }
 }

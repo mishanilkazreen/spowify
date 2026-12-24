@@ -2,8 +2,8 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ArtistLinks, Cover, Detail, ExplicitMark, Icon, Label, Press, SongPlay } from "controls.slint";
 import { SaveButton } from "saving.slint";
-import { SongDrag } from "drag.slint";
-import { Saved, SongRow } from "state.slint";
+import { Draggable } from "drag.slint";
+import { Menu, Origin, Saved, SongRow } from "state.slint";
 
 // A song's title and artists, with the explicit mark.
 export component SongNames inherits VerticalLayout {
@@ -35,37 +35,44 @@ export component CompactSong inherits Rectangle {
     accessible-label: song.title + " by " + song.artist + (song.explicit ? ", explicit" : "") + (song.time == "" ? "" : ", " + song.time);
     accessible-item-index: index;
 
-    SongDrag {
+    area := Draggable {
         uri: song.saved == Saved.none ? "" : song.uri;
-        area := TouchArea {
-            property <bool> shows-play: can-play && song.playable && self.has-hover;
-            // Lies below the buttons and links, so that they get their own clicks.
-            if can-play && song.playable: Press {
-                border-radius: Theme.radius;
-                label: "Play " + song.title;
-                background: area.has-hover ? Theme.text.with-alpha(6%) : transparent;
-                clicked => { root.play(); }
+        index: root.index;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                Menu.at = { x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y };
+                Menu.by-keyboard = false;
+                Menu.ask-song(song.uri, root.index, Origin.other);
             }
-            HorizontalLayout {
-                spacing: 10px;
-                cross-axis-alignment: center;
-                Cover { side: Theme.cover-row; source: song.cover; }
-                SongNames { song: root.song; opacity: root.song.playable ? 1 : 0.5; }
-                SaveButton { uri: song.uri; title: song.title; saved: song.saved; }
-                Rectangle {
-                    height: 100%;
-                    min-width: root.time-width;
-                    horizontal-stretch: 0;
-                    HorizontalLayout {
-                        Detail { min-width: root.time-width; text: area.shows-play ? "" : song.time; horizontal-alignment: right; }
-                    }
-                    if area.shows-play: SongPlay {
-                        x: parent.width - self.width;
-                        y: (parent.height - self.height) / 2;
-                        title: song.title;
-                        current: song.current;
-                        play => { root.play(); }
-                    }
+        }
+        property <bool> shows-play: can-play && song.playable && self.has-hover;
+        // Lies below the buttons and links, so that they get their own clicks.
+        if can-play && song.playable: Press {
+            border-radius: Theme.radius;
+            label: "Play " + song.title;
+            background: area.has-hover ? Theme.text.with-alpha(6%) : transparent;
+            clicked => { root.play(); }
+            menu-asked => { Menu.ask-song(song.uri, root.index, Origin.other); }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            cross-axis-alignment: center;
+            Cover { side: Theme.cover-row; source: song.cover; }
+            SongNames { song: root.song; opacity: root.song.playable ? 1 : 0.5; }
+            SaveButton { uri: song.uri; title: song.title; saved: song.saved; }
+            Rectangle {
+                height: 100%;
+                min-width: root.time-width;
+                horizontal-stretch: 0;
+                HorizontalLayout {
+                    Detail { min-width: root.time-width; text: area.shows-play ? "" : song.time; horizontal-alignment: right; }
+                }
+                if area.shows-play: SongPlay {
+                    x: parent.width - self.width;
+                    y: (parent.height - self.height) / 2;
+                    title: song.title;
+                    current: song.current;
+                    play => { root.play(); }
                 }
             }
         }
@@ -77,16 +84,20 @@ export component SongGrid inherits Rectangle {
     in property <string> label;
     in property <[SongRow]> songs;
     callback play(int);
-    property <int> columns: root.width > 580px ? 2 : 1;
+    // The most songs to show.
+    in property <int> most: 1000;
+    in property <bool> single-column;
+    property <int> count: min(most, songs.length);
+    property <int> columns: !single-column && root.width > 580px ? 2 : 1;
     property <length> column-width: (root.width - (columns - 1) * 24px) / columns;
-    height: ceil(songs.length / columns) * Theme.row-height;
+    height: ceil(count / columns) * Theme.row-height;
     accessible-role: list;
     accessible-label: label;
-    for song[i] in songs: CompactSong {
+    for i in root.count: CompactSong {
         x: mod(i, root.columns) * (root.column-width + 24px);
         y: floor(i / root.columns) * Theme.row-height;
         width: root.column-width;
-        song: song;
+        song: root.songs[i];
         index: i;
         can-play: true;
         play => { root.play(i); }

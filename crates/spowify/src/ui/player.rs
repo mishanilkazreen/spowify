@@ -4,22 +4,20 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::{ComponentHandle, Model, ModelRc, SharedString, TimerMode, VecModel};
-use spowify_core::error::Result;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, TimerMode};
 use spowify_core::model::{
     PlaybackStatus, PlayerState, Queue, QueueEntry, QueueSource, RepeatMode, Track,
 };
-use spowify_core::spotify::{Device, PlayRequest};
+use spowify_core::spotify::{PlayRequest, RemoteCommand};
 
 use super::Ui;
 use super::shared::{Shared, artist_links, artists, link};
 use crate::backend::Command;
-use crate::controller::Request;
 use crate::covers::Shape;
 use crate::format::{clock, now_ms, position_ms, start_times, wall_clock};
 use crate::library::play_tracks;
 use crate::models::Rows;
-use crate::{AppWindow, DeviceRow, Devices, NameLink, Playback, Repeat, Saved, SongRow, links};
+use crate::{AppWindow, NameLink, Playback, Repeat, Saved, SongRow, links};
 
 /// How often to update the position while playing.
 const TICK: Duration = Duration::from_millis(500);
@@ -98,22 +96,23 @@ impl Ui {
     pub(super) fn connect_player(self: &Rc<Self>, window: &AppWindow) {
         let playback = window.global::<Playback>();
         playback.on_toggle(self.on(|ui| ui.toggle()));
-        playback.on_next(self.on(|ui| ui.run(Command::Next)));
-        playback.on_previous(self.on(|ui| ui.run(Command::Previous)));
+        playback.on_next(self.on(|ui| ui.control(Command::Next, RemoteCommand::Next)));
+        playback.on_previous(self.on(|ui| {
+            ui.control(Command::Previous, RemoteCommand::Previous);
+        }));
         playback.on_seek(self.on_value(|ui, position: f32| {
-            ui.run(Command::Seek(position.max(0.0) as u64));
+            let position = position.max(0.0) as u64;
+            ui.control(Command::Seek(position), RemoteCommand::Seek(position));
         }));
-        playback.on_set_volume(self.on_value(|ui, volume: f32| {
-            ui.run(Command::Volume(percent(volume)));
-        }));
+        playback.on_set_volume(self.on_value(|ui, volume: f32| ui.set_volume(percent(volume))));
         playback.on_toggle_mute(self.on(|ui| ui.toggle_mute()));
         playback.on_toggle_shuffle(self.on(|ui| {
-            let shuffle = ui.player.borrow().shuffle;
-            ui.run(Command::Shuffle(!shuffle));
+            let shuffle = !ui.player.borrow().shuffle;
+            ui.control(Command::Shuffle(shuffle), RemoteCommand::Shuffle(shuffle));
         }));
         playback.on_cycle_repeat(self.on(|ui| {
             let next = next_repeat(ui.player.borrow().repeat);
-            ui.run(Command::Repeat(next));
+            ui.control(Command::Repeat(next), RemoteCommand::Repeat(next));
         }));
         playback.on_open_in_spotify(self.on(|ui| {
             let uri = ui.shared.song.borrow().clone();
@@ -125,22 +124,14 @@ impl Ui {
         let queue = window.global::<crate::Queue>();
         queue.set_rows(ModelRc::from(Rc::clone(&self.queue.rows)));
         queue.on_play(self.on_index(|ui, index| ui.play_upcoming(index)));
-
-        let devices = window.global::<Devices>();
-        devices.on_refresh(self.on(|ui| ui.load_devices()));
-        devices.on_choose(self.on_index(|ui, index| ui.choose_device(index)));
     }
 
     pub(super) fn is_playing(&self) -> bool {
         is_playing(self.player.borrow().status)
     }
 
-    pub(super) fn play(&self, request: PlayRequest) {
-        self.playing_liked_songs.set(false);
-        self.run(Command::Play(request));
-    }
-
-    pub fn player(self: &Rc<Self>, state: PlayerState) {
+    /// Shows what plays, here or on another device.
+    pub(super) fn show_player(&self, state: PlayerState) {
         let uri = state.track.as_ref().map(|track| track.uri.clone());
         let context = self.context_of(&state);
         let playing = is_playing(state.status);
@@ -157,7 +148,7 @@ impl Ui {
         if !playing {
             self.ticker.stop();
         } else if !self.ticker.running() {
-            let ui = Rc::downgrade(self);
+            let ui = self.myself.clone();
             self.ticker.start(TimerMode::Repeated, TICK, move || {
                 if let Some(ui) = ui.upgrade() {
                     ui.tick();
@@ -206,7 +197,7 @@ impl Ui {
         self.library.refresh(|card| affected(&card.uri));
         self.home.tiles.refresh(|card| affected(&card.uri));
         self.search.refresh_cards(|card| affected(&card.uri));
-        self.artist.albums.refresh(|card| affected(&card.uri));
+        self.artist.refresh_cards(|card| affected(&card.uri));
         self.now.more.refresh(|card| affected(&card.uri));
         self.show_home();
     }
@@ -287,11 +278,15 @@ impl Ui {
         let art = |side| self.shared.art(url, offered, side, Shape::Whole);
         let small = art(|sizes| sizes.bar);
         let large = art(|sizes| sizes.panel);
+        // Keeps the last colours until the new cover has loaded, so that they can blend.
+        let keeps_tint = url.is_some() && large.is_waiting();
         self.with_window(|window| {
             let playback = window.global::<Playback>();
             playback.set_cover(small.image);
             playback.set_large_cover(large.image);
-            playback.set_tint(large.tint);
+            if !keeps_tint {
+                playback.set_tint(large.tint);
+            }
         });
     }
 
@@ -364,64 +359,25 @@ impl Ui {
     }
 
     pub(super) fn toggle(&self) {
-        self.run(if self.is_playing() {
-            Command::Pause
+        if self.is_playing() {
+            self.control(Command::Pause, RemoteCommand::Pause);
         } else {
-            Command::Resume
-        });
+            self.control(Command::Resume, RemoteCommand::Resume);
+        }
     }
 
     fn toggle_mute(&self) {
         let volume = self.player.borrow().volume;
         if volume > 0 {
             self.volume_before_mute.set(volume);
-            self.run(Command::Volume(0));
+            self.set_volume(0);
         } else {
-            self.run(Command::Volume(self.volume_before_mute.get()));
-        }
-    }
-
-    fn load_devices(&self) {
-        if !self.is_signed_in() {
-            return;
-        }
-        self.with_window(|window| window.global::<Devices>().set_loading(true));
-        self.send(Request::Devices);
-    }
-
-    pub(super) fn devices_arrived(&self, devices: Result<Vec<Device>>) {
-        self.with_window(|window| window.global::<Devices>().set_loading(false));
-        let devices = match devices {
-            Ok(devices) => devices,
-            Err(error) => return self.show_error(&error.message),
-        };
-        let rows: Vec<DeviceRow> = devices
-            .iter()
-            .map(|device| DeviceRow {
-                name: (&device.name).into(),
-                active: device.active,
-                usable: device.id.is_some() && !device.restricted,
-            })
-            .collect();
-        self.devices.replace(devices);
-        self.with_window(|window| {
-            window
-                .global::<Devices>()
-                .set_rows(ModelRc::new(VecModel::from(rows)));
-        });
-    }
-
-    fn choose_device(&self, index: i32) {
-        let id = usize::try_from(index)
-            .ok()
-            .and_then(|index| self.devices.borrow().get(index)?.id.clone());
-        if let Some(id) = id {
-            self.run(Command::Transfer(id));
+            self.set_volume(self.volume_before_mute.get());
         }
     }
 }
 
-fn is_playing(status: PlaybackStatus) -> bool {
+pub(super) fn is_playing(status: PlaybackStatus) -> bool {
     matches!(status, PlaybackStatus::Playing | PlaybackStatus::Buffering)
 }
 

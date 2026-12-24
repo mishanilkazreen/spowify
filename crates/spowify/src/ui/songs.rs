@@ -5,11 +5,12 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use spowify_core::error::Result;
 use spowify_core::model::{ImageSize, Track};
 use spowify_core::spotify::{AlbumDetail, Card, Page, PlayRequest, PlaylistDetail, TrackRow};
 
+use super::editing::Edits;
 use super::shared::{Shared, Sizes, album_kind, link};
 use super::{Ui, initial};
 use crate::backend::Command;
@@ -29,14 +30,18 @@ const LOOK_AHEAD_EVERY: Duration = Duration::from_millis(100);
 
 /// The details of the playlist or album, without its songs.
 #[derive(Default)]
-struct About {
-    uri: String,
+pub struct About {
+    pub uri: String,
     title: String,
     description: String,
     owner: String,
+    /// Empty if the owner's profile is unknown.
+    owner_uri: String,
+    /// True if the user made the playlist.
+    owned: bool,
     image_url: Option<String>,
     image_sizes: Vec<ImageSize>,
-    editable: bool,
+    pub editable: bool,
     /// `None` until the playlist has loaded.
     public: Option<bool>,
     song_count: Option<u32>,
@@ -51,23 +56,24 @@ struct About {
 
 /// An opened playlist, album or Liked songs.
 #[derive(Default)]
-struct List {
-    about: About,
+pub struct List {
+    pub about: About,
     /// All loaded songs in their original order.
-    all: Vec<Rc<TrackRow>>,
-    pages: Pager,
-    filter: SongFilter,
+    pub all: Vec<Rc<TrackRow>>,
+    pub pages: Pager,
+    pub filter: SongFilter,
+    pub edits: Edits,
     /// The version of the playlist these songs are from, if known.
     snapshot: String,
     /// The epoch of the request that checks whether the songs have changed.
-    checking: Option<u32>,
+    pub checking: Option<u32>,
     /// The changed songs, until as many have loaded as are on show.
-    newer: Option<Newer>,
+    pub newer: Option<Newer>,
     selected: i32,
     scroll: f32,
 }
 
-struct Newer {
+pub struct Newer {
     all: Vec<Rc<TrackRow>>,
     pages: Pager,
     snapshot: String,
@@ -152,7 +158,7 @@ impl List {
 
 pub struct SongsState {
     source: RefCell<Option<Source>>,
-    list: RefCell<List>,
+    pub list: RefCell<List>,
     /// Pages that were open before, with their songs.
     recent: RefCell<Recent<Source, List>>,
     /// The last epoch used, shared by all lists.
@@ -192,7 +198,7 @@ impl SongsState {
     pub fn playlist_id(&self) -> Option<String> {
         match self.source.borrow().as_ref()? {
             Source::Playlist(id) => Some(id.clone()),
-            Source::Liked | Source::Album(_) => None,
+            Source::Liked | Source::Album(_) | Source::LikedBy(_) => None,
         }
     }
 
@@ -221,7 +227,7 @@ impl SongsState {
         Some(row.track.clone())
     }
 
-    fn show(&self) {
+    pub fn show(&self) {
         let list = self.list.borrow();
         self.rows.show(list.filter.apply(&list.all));
     }
@@ -235,7 +241,7 @@ impl SongsState {
         self.show();
     }
 
-    fn next_epoch(&self) -> u32 {
+    pub fn next_epoch(&self) -> u32 {
         self.epoch.set(self.epoch.get() + 1);
         self.epoch.get()
     }
@@ -269,10 +275,6 @@ impl Ui {
             ui.songs.list.borrow_mut().pages.retry();
             ui.load_songs();
         }));
-        page.on_reload(self.on(|ui| {
-            ui.songs.forget_songs();
-            ui.load_songs();
-        }));
         page.on_play(self.on(|ui| ui.play_page()));
         page.on_open_in_spotify(self.on(|ui| {
             ui.run(Command::OpenInSpotify(ui.songs.uri()));
@@ -283,8 +285,21 @@ impl Ui {
         page.on_search(self.on_value(|ui, text: SharedString| {
             ui.change_song_filter(|filter| filter.text = text.into());
         }));
+        page.on_open_owner(self.on(|ui| {
+            let uri = ui.songs.list.borrow().about.owner_uri.clone();
+            ui.run(Command::OpenInSpotify(uri));
+        }));
+        page.on_change_picture(self.on(|ui| {
+            if let Some(id) = ui.songs.playlist_id() {
+                ui.change_picture(&id);
+            }
+        }));
         let ui = Rc::clone(self);
-        page.on_current_row(move || ui.current_row());
+        page.on_shift(move |index, by| {
+            if let Ok(index) = usize::try_from(index) {
+                ui.shift_song(index, by);
+            }
+        });
         let ui = Rc::downgrade(self);
         page.on_scrolled(move |first, count| {
             let Some(strong) = ui.upgrade() else { return };
@@ -305,10 +320,15 @@ impl Ui {
         self.keep_songs();
         let known = self.songs.recent.borrow_mut().take(&source);
         let was_open = known.is_some();
-        let list = known.unwrap_or_else(|| List {
+        let mut list = known.unwrap_or_else(|| List {
             about: self.about(&source),
             ..self.songs.blank_list()
         });
+        if let Source::LikedBy(id) = &source {
+            list.all = self.liked.songs_by(id).unwrap_or(list.all);
+            let count = u32::try_from(list.all.len()).unwrap_or(u32::MAX);
+            list.pages = Pager::complete(self.songs.next_epoch(), count);
+        }
         if let Source::Album(_) = source {
             self.check_saved(std::iter::once(list.about.uri.as_str()));
         }
@@ -356,6 +376,13 @@ impl Ui {
         self.songs.recent.borrow_mut().put(source, list);
     }
 
+    pub(super) fn reload_songs(&self) {
+        if self.songs.list.borrow().edits.is_empty() {
+            self.songs.forget_songs();
+            self.load_songs();
+        }
+    }
+
     /// Returns what is already known about a page before it loads.
     fn about(&self, source: &Source) -> About {
         let uri = match source {
@@ -364,8 +391,23 @@ impl Ui {
                     uri: links::LIKED.into(),
                     title: "Liked songs".into(),
                     owner: self.profile_name(),
+                    owner_uri: self.profile_uri().unwrap_or_default(),
                     song_count: self.shared.liked_count.get(),
                     ..About::default()
+                };
+            }
+            Source::LikedBy(id) => {
+                let artist = self.find_card(&format!("spotify:artist:{id}"));
+                return About {
+                    uri: links::liked_by(id),
+                    owner: self.profile_name(),
+                    owner_uri: self.profile_uri().unwrap_or_default(),
+                    ..artist.map_or_else(About::default, |card| About {
+                        title: card.name.clone(),
+                        image_url: card.image_url.clone(),
+                        image_sizes: card.image_sizes.clone(),
+                        ..About::default()
+                    })
                 };
             }
             Source::Playlist(id) => format!("spotify:playlist:{id}"),
@@ -437,7 +479,14 @@ impl Ui {
         let Some(source) = self.songs.source() else {
             return;
         };
-        let request = self.songs.list.borrow_mut().pages.request();
+        let request = {
+            let mut list = self.songs.list.borrow_mut();
+            if list.edits.moves_pages() {
+                list.edits.held_page = true;
+                return;
+            }
+            list.pages.request()
+        };
         let Some((offset, epoch)) = request else {
             return;
         };
@@ -458,12 +507,15 @@ impl Ui {
     }
 
     /// Loads the first page again to see whether anything has changed.
-    fn check_songs(&self) {
+    pub(super) fn check_songs(&self) {
         let Some(source) = self.songs.source() else {
             return;
         };
+        if matches!(source, Source::LikedBy(_)) {
+            return;
+        }
         let mut list = self.songs.list.borrow_mut();
-        let busy = list.checking.is_some() || list.newer.is_some();
+        let busy = list.checking.is_some() || list.newer.is_some() || !list.edits.is_empty();
         if !self.is_signed_in() || !list.pages.has_loaded() || busy {
             return;
         }
@@ -576,9 +628,12 @@ impl Ui {
         let mut list = self.songs.list.borrow_mut();
         list.checking = None;
         let Ok((snapshot, page)) = page else {
-            return;
+            drop(list);
+            return self.show_songs_page();
         };
-        if !list.is_same(&snapshot, &page) {
+        if list.is_same(&snapshot, &page) {
+            list.edits.is_stale = false;
+        } else {
             let mut pages = Pager::starting_at(self.songs.next_epoch());
             let request = pages.request();
             list.newer = Some(Newer {
@@ -607,7 +662,9 @@ impl Ui {
             return;
         };
         let Some(Ok(rows)) = newer.pages.accept(epoch, page) else {
+            // Spotify's version is newer than the songs on show.
             list.newer = None;
+            list.edits.is_stale = true;
             return;
         };
         self.learn_saved(&rows);
@@ -621,6 +678,7 @@ impl Ui {
             list.all = newer.all;
             list.pages = newer.pages;
             list.snapshot = newer.snapshot;
+            list.edits.is_stale = false;
         }
         let needs_everything = list.filter.needs_everything();
         drop(open);
@@ -647,6 +705,7 @@ impl Ui {
         let about = &list.about;
         let is_liked = about.uri == links::LIKED;
         let is_album = matches!(*self.songs.source.borrow(), Some(Source::Album(_)));
+        let liked_by_artist = matches!(*self.songs.source.borrow(), Some(Source::LikedBy(_)));
         self.with_window(|window| {
             let page = window.global::<Songs>();
             page.set_title((&about.title).into());
@@ -654,6 +713,7 @@ impl Ui {
                 Some(true) => "Public playlist",
                 Some(false) => "Private playlist",
                 None if is_liked => "Only you can see this",
+                None if liked_by_artist => "Songs you like by",
                 None if is_album => album_kind(about.album.as_ref().and_then(|a| a.album_kind)),
                 None => "Playlist",
             };
@@ -665,8 +725,12 @@ impl Ui {
             page.set_uri((&about.uri).into());
             page.set_artists(ModelRc::new(VecModel::from(about.artists.clone())));
             page.set_is_liked_songs(is_liked);
+            page.set_liked_by_artist(liked_by_artist);
             page.set_is_album(is_album);
             page.set_editable(about.editable);
+            page.set_owned(about.owned);
+            page.set_can_move(list.can_move());
+            page.set_owner_uri((&about.owner_uri).into());
             page.set_opened_blank(about.opened_blank);
             page.set_expected(
                 about
@@ -679,8 +743,23 @@ impl Ui {
         });
         drop(list);
         self.show_page_cover();
+        self.show_owner_picture();
         self.show_page_playing();
         self.show_album_saved();
+    }
+
+    /// Shows the user's picture, because Spotify gives none for other people.
+    pub(super) fn show_owner_picture(&self) {
+        let is_own = {
+            let owner = &self.songs.list.borrow().about.owner_uri;
+            !owner.is_empty() && self.profile_uri().as_ref() == Some(owner)
+        };
+        let picture = if is_own {
+            self.profile_picture()
+        } else {
+            Image::default()
+        };
+        self.with_window(|window| window.global::<Songs>().set_owner_picture(picture));
     }
 
     pub(super) fn show_album_saved(&self) {
@@ -720,22 +799,23 @@ impl Ui {
         self.with_window(|window| window.global::<Songs>().set_playing(playing));
     }
 
-    fn current_row(&self) -> i32 {
+    /// Returns the row of the playing song, if the page has one.
+    pub(super) fn current_row(&self) -> Option<i32> {
         let song = self.shared.song.borrow();
         let rows = self.songs.rows.items();
-        rows.iter()
-            .position(|row| Some(&row.track.uri) == song.as_ref())
-            .and_then(|index| i32::try_from(index).ok())
-            .unwrap_or(-1)
+        let row = rows
+            .iter()
+            .position(|row| Some(&row.track.uri) == song.as_ref())?;
+        i32::try_from(row).ok()
     }
 
-    fn play_page(&self) {
+    pub(super) fn play_page(&self) {
         if self.is_page_playing() {
             return self.toggle();
         }
         let uri = self.songs.uri();
         let changed_order = self.songs.list.borrow().filter.needs_everything();
-        if uri != links::LIKED && !changed_order {
+        if !links::is_own_list(&uri) && !changed_order {
             return self.play(PlayRequest::Context {
                 uri,
                 offset_uri: None,
@@ -751,7 +831,7 @@ impl Ui {
         }
     }
 
-    fn play_song(&self, index: i32) {
+    pub(super) fn play_song(&self, index: i32) {
         let Some(row) = self.songs.rows.get(index) else {
             return;
         };
@@ -761,7 +841,7 @@ impl Ui {
         let uri = self.songs.uri();
         let order = self.songs.list.borrow().filter.order;
         // Playing the playlist itself lets Spotify continue past the loaded songs.
-        if uri != links::LIKED && order == Order::Playlist {
+        if !links::is_own_list(&uri) && order == Order::Playlist {
             return self.play(PlayRequest::Context {
                 uri,
                 offset_uri: Some(row.track.uri.clone()),
@@ -780,7 +860,7 @@ impl Ui {
     }
 
     /// Changes an opened page, whether it is on show or only remembered.
-    fn change_list(&self, source: &Source, change: impl FnOnce(&mut List)) {
+    pub(super) fn change_list(&self, source: &Source, change: impl FnOnce(&mut List)) {
         if self.songs.source().as_ref() == Some(source) {
             change(&mut self.songs.list.borrow_mut());
             self.songs.show();
@@ -825,6 +905,12 @@ impl Ui {
             list.about.description = description.to_owned();
         });
     }
+
+    pub(super) fn show_privacy(&self, id: &str, is_public: bool) {
+        self.change_list(&Source::Playlist(id.to_owned()), |list| {
+            list.about.public = Some(is_public);
+        });
+    }
 }
 
 fn about_album(card: Rc<Card>) -> About {
@@ -840,6 +926,10 @@ fn about_playlist(card: &Card) -> About {
     About {
         description: known.map_or_else(String::new, |about| plain_text(&about.description)),
         owner: known.map_or_else(String::new, |about| about.owner.clone()),
+        owner_uri: known
+            .filter(|about| !about.owner_id.is_empty())
+            .map_or_else(String::new, |about| links::user(&about.owner_id)),
+        owned: card.owned,
         editable: card.editable,
         public: known.map(|about| about.public),
         ..about_card(card)

@@ -1,18 +1,23 @@
 //! Runs the interface's requests on the tokio runtime and sends back the results.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use spowify_core::error::Result;
+use spowify_core::error::{AppError, ErrorKind, Result};
 use spowify_core::lyrics::{Lyrics, Song};
 use spowify_core::model::Track;
 use spowify_core::spotify::{
-    AlbumDetail, ArtistDetail, ArtistFacts, Card, Device, HeardTrack, Page, PlaylistDetail,
-    Profile, SearchResults, TrackRow,
+    AlbumDetail, ArtistDetail, ArtistFacts, Card, ConnectDevice, HeardTrack, Page, Playback,
+    PlaylistCover, PlaylistDetail, PlaylistEdit, PlaylistSettings, Profile, Release, ReleaseGroup,
+    SearchKind, SearchResults, TimeRange, TrackRow,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::backend::{Backend, Command};
+use crate::backend::{Backend, Command, SongEdit};
 use crate::covers::{CoverKey, Picture};
+
+/// The largest picture file to read.
+const MAX_PICTURE_BYTES: u64 = 30 * 1024 * 1024;
 
 /// A list in the user's library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +35,34 @@ pub enum Source {
     Playlist(String),
     /// Holds the album's id.
     Album(String),
+    /// Liked songs by the artist with this id. They are never loaded from here.
+    LikedBy(String),
+}
+
+/// Something that Home loads by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HomePart {
+    TopArtists,
+    TopSongs(TimeRange),
+    Releases,
+    NewAlbums,
+    Followed,
+    /// Loads an artist's albums, and playlists named after them.
+    Because {
+        id: String,
+        name: String,
+    },
+}
+
+/// What [`HomePart`] found.
+pub enum HomeFound {
+    Cards(Vec<Card>),
+    Songs(Vec<Track>),
+    Releases(Vec<Release>),
+    Because {
+        albums: Vec<Card>,
+        playlists: Vec<Card>,
+    },
 }
 
 pub enum Request {
@@ -77,8 +110,16 @@ pub enum Request {
         uri: String,
         song: Song,
     },
-    ArtistAlbums {
+    /// Loads some songs by an artist.
+    ArtistSongs {
         id: String,
+        name: String,
+    },
+    /// Finds an artist's songs among those the user plays most.
+    TopSongsBy(String),
+    Releases {
+        id: String,
+        group: ReleaseGroup,
         offset: u32,
         epoch: u32,
     },
@@ -86,13 +127,40 @@ pub enum Request {
         text: String,
         epoch: u32,
     },
+    /// Loads more results of one kind.
+    SearchMore {
+        text: String,
+        kind: SearchKind,
+        offset: u32,
+        epoch: u32,
+    },
     CheckSaved(Vec<String>),
-    /// Adds a song to a playlist unless it is there, or removes it.
+    /// Adds a song to a playlist, or removes every copy of it.
     Place {
         playlist: String,
         uri: String,
         inside: bool,
+        /// Adds the song even if the playlist already has it.
+        anyway: bool,
     },
+    /// Moves a song within a playlist, or removes one copy of it.
+    EditSongs {
+        playlist: String,
+        edit: SongEdit,
+    },
+    EditPlaylist {
+        playlist: String,
+        edit: PlaylistEdit,
+    },
+    RemovePlaylist(String),
+    CanUploadCovers,
+    /// Reads a picture file and prepares it for Spotify.
+    ReadPicture(PathBuf),
+    UploadPicture {
+        playlist: String,
+        picture: PlaylistCover,
+    },
+    Home(HomePart),
     /// Adds songs to a new playlist, without checking for duplicates.
     Fill {
         playlist: String,
@@ -112,6 +180,8 @@ pub enum Request {
         epoch: u32,
     },
     Devices,
+    /// Loads what plays on any device.
+    Playback,
 }
 
 /// The result of [`Request::Place`].
@@ -166,14 +236,31 @@ pub enum Event {
         uri: String,
         found: Result<Lyrics>,
     },
-    ArtistAlbums {
+    ArtistSongs {
+        id: String,
+        songs: Result<Vec<Track>>,
+    },
+    TopSongsBy {
+        id: String,
+        songs: Result<Vec<Track>>,
+    },
+    Releases {
+        id: String,
+        group: ReleaseGroup,
         epoch: u32,
-        page: Result<Page<Card>>,
+        page: Result<Page<Release>>,
     },
     Found {
         text: String,
         epoch: u32,
         results: Result<Box<SearchResults>>,
+    },
+    FoundMore {
+        text: String,
+        kind: SearchKind,
+        epoch: u32,
+        /// The results and the offset of the next ones.
+        page: Result<(SearchResults, Option<u32>)>,
     },
     Saved {
         uri: String,
@@ -193,6 +280,32 @@ pub enum Event {
         uris: Vec<String>,
         result: Result<()>,
     },
+    SongsEdited {
+        playlist: String,
+        /// How many other copies of a removed song had to be added again.
+        result: Result<u32>,
+    },
+    PlaylistEdited {
+        playlist: String,
+        edit: PlaylistEdit,
+        /// What Spotify saved, if that could be read.
+        saved: Result<Option<PlaylistSettings>>,
+    },
+    PlaylistRemoved {
+        playlist: String,
+        result: Result<()>,
+    },
+    CanUploadCovers(Result<bool>),
+    PictureRead(Result<PlaylistCover>),
+    PictureUploaded {
+        playlist: String,
+        picture: PlaylistCover,
+        result: Result<()>,
+    },
+    Home {
+        part: HomePart,
+        found: Result<HomeFound>,
+    },
     PlaylistCreated(Result<Card>),
     PlaylistUpdated {
         playlist: String,
@@ -204,7 +317,8 @@ pub enum Event {
         epoch: u32,
         songs: Result<Vec<Track>>,
     },
-    Devices(Result<Vec<Device>>),
+    Devices(Result<Vec<ConnectDevice>>),
+    Playback(Result<Option<Box<Playback>>>),
     Cover {
         key: CoverKey,
         picture: Option<Picture>,
@@ -272,6 +386,11 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
                     let page = backend.album_tracks(id, offset).await;
                     page.map(|page| album_rows(page, offset))
                 }
+                Source::LikedBy(_) => Ok(Page {
+                    items: Vec::new(),
+                    total: 0,
+                    next_offset: None,
+                }),
             },
         },
         Request::Playlist { id, epoch } => Event::Playlist {
@@ -303,14 +422,40 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
             found: backend.lyrics(&song).await,
             uri,
         },
-        Request::ArtistAlbums { id, offset, epoch } => Event::ArtistAlbums {
+        Request::ArtistSongs { id, name } => Event::ArtistSongs {
+            songs: backend.artist_songs(&id, &name).await,
+            id,
+        },
+        Request::TopSongsBy(id) => Event::TopSongsBy {
+            songs: top_songs_by(backend, &id).await,
+            id,
+        },
+        Request::Releases {
+            id,
+            group,
+            offset,
             epoch,
-            page: backend.artist_albums(&id, offset).await,
+        } => Event::Releases {
+            page: backend.artist_releases(&id, group, offset).await,
+            id,
+            group,
+            epoch,
         },
         Request::Search { text, epoch } => Event::Found {
             epoch,
             results: backend.search(&text).await.map(Box::new),
             text,
+        },
+        Request::SearchMore {
+            text,
+            kind,
+            offset,
+            epoch,
+        } => Event::FoundMore {
+            page: backend.search_more(&text, kind, offset).await,
+            text,
+            kind,
+            epoch,
         },
         Request::CheckSaved(uris) => Event::CheckedSaved {
             saved: backend.check_saved(&uris).await,
@@ -320,10 +465,35 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
             playlist,
             uri,
             inside,
+            anyway,
         } => Event::Placed {
-            outcome: place(backend, &playlist, &uri, inside).await,
+            outcome: place(backend, &playlist, &uri, inside, anyway).await,
             playlist,
             uri,
+        },
+        Request::EditSongs { playlist, edit } => Event::SongsEdited {
+            result: backend.edit_songs(&playlist, &edit).await,
+            playlist,
+        },
+        Request::EditPlaylist { playlist, edit } => Event::PlaylistEdited {
+            saved: backend.edit_playlist(&playlist, &edit).await,
+            playlist,
+            edit,
+        },
+        Request::RemovePlaylist(playlist) => Event::PlaylistRemoved {
+            result: backend.run(Command::RemovePlaylist(playlist.clone())).await,
+            playlist,
+        },
+        Request::CanUploadCovers => Event::CanUploadCovers(backend.can_upload_covers().await),
+        Request::ReadPicture(path) => Event::PictureRead(read_picture(path).await),
+        Request::UploadPicture { playlist, picture } => Event::PictureUploaded {
+            result: backend.upload_cover(&playlist, &picture).await,
+            playlist,
+            picture,
+        },
+        Request::Home(part) => Event::Home {
+            found: home_part(backend, &part).await,
+            part,
         },
         Request::Fill { playlist, uris } => {
             let command = Command::AddToPlaylist {
@@ -361,7 +531,24 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
             songs: backend.search(&text).await.map(|found| found.tracks),
         },
         Request::Devices => Event::Devices(backend.devices().await),
+        Request::Playback => {
+            Event::Playback(backend.playback().await.map(|found| found.map(Box::new)))
+        }
     })
+}
+
+/// Lists an artist's songs among the user's most played, those of the last weeks first.
+async fn top_songs_by<B: Backend>(backend: &B, id: &str) -> Result<Vec<Track>> {
+    let mut songs: Vec<Track> = Vec::new();
+    for range in [TimeRange::Month, TimeRange::HalfYear, TimeRange::Year] {
+        for song in backend.top_tracks(range).await? {
+            let is_theirs = song.artists.iter().any(|a| a.id.as_deref() == Some(id));
+            if is_theirs && songs.iter().all(|other| other.uri != song.uri) {
+                songs.push(song);
+            }
+        }
+    }
+    Ok(songs)
 }
 
 /// Turns a page of an album into rows like a playlist's.
@@ -395,14 +582,52 @@ async fn library_page<B: Backend>(backend: &B, shelf: Shelf, offset: u32) -> Res
     }
 }
 
-async fn place<B: Backend>(backend: &B, playlist: &str, uri: &str, inside: bool) -> Result<Placed> {
+async fn home_part<B: Backend>(backend: &B, part: &HomePart) -> Result<HomeFound> {
+    Ok(match part {
+        HomePart::TopArtists => HomeFound::Cards(backend.top_artists().await?),
+        HomePart::TopSongs(range) => HomeFound::Songs(backend.top_tracks(*range).await?),
+        HomePart::Releases => HomeFound::Releases(backend.recent_releases().await?),
+        HomePart::NewAlbums => HomeFound::Cards(backend.new_albums().await?),
+        HomePart::Followed => HomeFound::Cards(backend.followed_artists().await?),
+        HomePart::Because { id, name } => {
+            let albums = backend.more_by(id).await;
+            let playlists = backend.artist_playlists(name).await;
+            // One of them is enough for the row.
+            let (albums, playlists) = match (albums, playlists) {
+                (Err(error), Err(_)) => return Err(error),
+                (albums, playlists) => (albums.unwrap_or_default(), playlists.unwrap_or_default()),
+            };
+            HomeFound::Because { albums, playlists }
+        }
+    })
+}
+
+async fn read_picture(path: PathBuf) -> Result<PlaylistCover> {
+    let unreadable = |_| AppError::new(ErrorKind::InvalidInput, "That file can't be read.");
+    let size = tokio::fs::metadata(&path).await.map_err(unreadable)?.len();
+    if size > MAX_PICTURE_BYTES {
+        return Err(AppError::new(
+            ErrorKind::InvalidInput,
+            "That picture is too large. Choose one under 30 MB.",
+        ));
+    }
+    let bytes = tokio::fs::read(&path).await.map_err(unreadable)?;
+    PlaylistCover::from_picture(bytes).await
+}
+
+async fn place<B: Backend>(
+    backend: &B,
+    playlist: &str,
+    uri: &str,
+    inside: bool,
+    anyway: bool,
+) -> Result<Placed> {
     let (playlist, uri) = (playlist.to_owned(), uri.to_owned());
     if !inside {
         let command = Command::RemoveFromPlaylist { playlist, uri };
         return backend.run(command).await.map(|()| Placed::Removed);
     }
-    // Spotify allows duplicates in a playlist, so check first.
-    if backend.playlist_contains(&playlist, &uri).await? {
+    if !anyway && backend.playlist_contains(&playlist, &uri).await? {
         return Ok(Placed::AlreadyThere);
     }
     let command = Command::AddToPlaylist {
@@ -414,7 +639,7 @@ async fn place<B: Backend>(backend: &B, playlist: &str, uri: &str, inside: bool)
 
 #[cfg(test)]
 mod tests {
-    use spowify_core::spotify::PlayRequest;
+    use spowify_core::spotify::{PlayRequest, PlaylistMove};
 
     use super::*;
     use crate::mock::{Mock, Scenario, track_row};
@@ -469,13 +694,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_song_is_only_added_to_a_playlist_once() {
+    async fn a_refused_edit_changes_nothing() {
         let mock = Mock::new(Scenario::Ready);
-        let place = async |inside| {
+        let songs = async || {
+            let page = mock.playlist_tracks("p0", 0).await.expect("songs");
+            let uris = page.items.into_iter().map(|row| row.track.uri);
+            uris.collect::<Vec<_>>()
+        };
+        let before = songs().await;
+        let edit = || Request::EditSongs {
+            playlist: "p0".into(),
+            edit: SongEdit::Move(PlaylistMove {
+                first: 0,
+                count: 1,
+                insert_before: 2,
+            }),
+        };
+
+        mock.refuse_next_edit();
+        let event = handle(&mock, edit()).await;
+        assert!(matches!(
+            event,
+            Some(Event::SongsEdited { result: Err(_), .. })
+        ));
+        assert_eq!(songs().await, before);
+
+        let event = handle(&mock, edit()).await;
+        assert!(matches!(
+            event,
+            Some(Event::SongsEdited { result: Ok(0), .. })
+        ));
+        assert_eq!(songs().await[..2], [before[1].clone(), before[0].clone()]);
+    }
+
+    #[tokio::test]
+    async fn a_song_is_only_added_again_if_the_user_wants_it() {
+        let mock = Mock::new(Scenario::Ready);
+        let place = async |inside, anyway| {
             let request = Request::Place {
                 playlist: "p1".into(),
                 uri: track_row(200).track.uri,
                 inside,
+                anyway,
             };
             match handle(&mock, request).await {
                 Some(Event::Placed { outcome, .. }) => outcome.expect("works"),
@@ -483,9 +743,10 @@ mod tests {
             }
         };
 
-        assert_eq!(place(true).await, Placed::Added);
-        assert_eq!(place(true).await, Placed::AlreadyThere);
-        assert_eq!(place(false).await, Placed::Removed);
-        assert_eq!(place(true).await, Placed::Added);
+        assert_eq!(place(true, false).await, Placed::Added);
+        assert_eq!(place(true, false).await, Placed::AlreadyThere);
+        assert_eq!(place(true, true).await, Placed::Added);
+        assert_eq!(place(false, false).await, Placed::Removed);
+        assert_eq!(place(true, false).await, Placed::Added);
     }
 }

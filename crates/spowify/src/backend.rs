@@ -8,10 +8,11 @@ use spowify_core::lyrics::{Lyrics, LyricsSource, Song};
 use spowify_core::model::{PlayerState, Queue, RepeatMode, Track};
 use spowify_core::player::Player;
 use spowify_core::spotify::{
-    AlbumDetail, ArtistDetail, ArtistFacts, Card, Device, HeardTrack, Page, PlayRequest,
-    PlaylistDetail, Profile, SearchResults, TimeRange, TrackRow,
+    AlbumDetail, ArtistDetail, ArtistFacts, Card, ConnectDevice, HeardTrack, Page, PlayRequest,
+    Playback, PlaylistCover, PlaylistDetail, PlaylistEdit, PlaylistMove, PlaylistSettings, Profile,
+    Release, ReleaseGroup, RemoteCommand, SearchKind, SearchResults, TimeRange, TrackRow,
 };
-use spowify_core::{App, Preferences, SetupStatus};
+use spowify_core::{App, PlaylistLayout, Preferences, SetupStatus};
 use tokio::sync::watch;
 
 use crate::links;
@@ -50,9 +51,46 @@ pub enum Command {
         name: String,
         description: String,
     },
-    Transfer(String),
+    RemovePlaylist(String),
+    /// Moves playback to a device.
+    Transfer(ConnectDevice),
+    /// Controls what plays on another device.
+    Remote {
+        device: String,
+        command: RemoteCommand,
+    },
+    RemoteVolume {
+        device: String,
+        volume: u8,
+    },
+    /// Starts playback on another device.
+    PlayOn {
+        device: String,
+        request: PlayRequest,
+    },
     OpenInSpotify(String),
+    OpenHelp(HelpPage),
     SavePreferences(Preferences),
+    SavePlaylistLayout(PlaylistLayout),
+}
+
+/// A page of Spotify's help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpPage {
+    MissingDevice,
+    SupportedDevices,
+}
+
+/// A change to the order of a playlist's songs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SongEdit {
+    Move(PlaylistMove),
+    /// Removes one copy of a song. `copies` says how many there are, if known.
+    Remove {
+        uri: String,
+        position: u32,
+        copies: Option<u32>,
+    },
 }
 
 pub trait Backend: Send + Sync + 'static {
@@ -62,6 +100,7 @@ pub trait Backend: Send + Sync + 'static {
     fn setup_updates(&self) -> watch::Receiver<Option<SetupStatus>>;
     fn setup_status(&self) -> impl Future<Output = Result<SetupStatus>> + Send;
     fn preferences(&self) -> impl Future<Output = Preferences> + Send;
+    fn playlist_layout(&self) -> impl Future<Output = PlaylistLayout> + Send;
     fn profile(&self) -> impl Future<Output = Result<Profile>> + Send;
     fn history(&self) -> impl Future<Output = Result<Vec<HeardTrack>>> + Send;
     fn playlists(&self, offset: u32) -> impl Future<Output = Result<Page<Card>>> + Send;
@@ -81,6 +120,25 @@ pub trait Backend: Send + Sync + 'static {
         offset: u32,
     ) -> impl Future<Output = Result<Page<TrackRow>>> + Send;
     fn playlist_contains(&self, id: &str, uri: &str) -> impl Future<Output = Result<bool>> + Send;
+    /// Returns how many other copies of a removed song had to be added again.
+    fn edit_songs(
+        &self,
+        playlist: &str,
+        edit: &SongEdit,
+    ) -> impl Future<Output = Result<u32>> + Send;
+    /// Changes a playlist's details and returns what Spotify saved, if that can be read.
+    fn edit_playlist(
+        &self,
+        id: &str,
+        edit: &PlaylistEdit,
+    ) -> impl Future<Output = Result<Option<PlaylistSettings>>> + Send;
+    /// Checks whether the sign-in allows changing playlist pictures.
+    fn can_upload_covers(&self) -> impl Future<Output = Result<bool>> + Send;
+    fn upload_cover(
+        &self,
+        playlist: &str,
+        cover: &PlaylistCover,
+    ) -> impl Future<Output = Result<()>> + Send;
     fn create_playlist(
         &self,
         name: &str,
@@ -88,6 +146,13 @@ pub trait Backend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Card>> + Send;
     /// Finds up to ten songs, artists, albums and playlists each.
     fn search(&self, text: &str) -> impl Future<Output = Result<SearchResults>> + Send;
+    /// Loads more results of one kind and returns them with the offset of the next ones.
+    fn search_more(
+        &self,
+        text: &str,
+        kind: SearchKind,
+        offset: u32,
+    ) -> impl Future<Output = Result<(SearchResults, Option<u32>)>> + Send;
     /// Loads an album and its first page of songs.
     fn album(&self, id: &str) -> impl Future<Output = Result<AlbumDetail>> + Send;
     fn album_tracks(
@@ -97,19 +162,35 @@ pub trait Backend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Page<Track>>> + Send;
     /// Loads an artist and their first page of albums.
     fn artist(&self, id: &str) -> impl Future<Output = Result<ArtistDetail>> + Send;
-    fn artist_albums(
+    fn artist_releases(
         &self,
         id: &str,
+        group: ReleaseGroup,
         offset: u32,
-    ) -> impl Future<Output = Result<Page<Card>>> + Send;
+    ) -> impl Future<Output = Result<Page<Release>>> + Send;
+    /// Finds up to ten songs by an artist.
+    fn artist_songs(&self, id: &str, name: &str)
+    -> impl Future<Output = Result<Vec<Track>>> + Send;
     /// Counts an artist's releases and finds the latest and the oldest.
     fn artist_facts(&self, id: &str) -> impl Future<Output = Result<ArtistFacts>> + Send;
     /// Loads up to 50 artists the user plays most.
     fn top_artists(&self) -> impl Future<Output = Result<Vec<Card>>> + Send;
+    /// Loads up to 50 songs the user plays most.
+    fn top_tracks(&self, range: TimeRange) -> impl Future<Output = Result<Vec<Track>>> + Send;
+    /// Loads new albums and singles by artists the user likes, newest first.
+    fn recent_releases(&self) -> impl Future<Output = Result<Vec<Release>>> + Send;
+    fn new_albums(&self) -> impl Future<Output = Result<Vec<Card>>> + Send;
+    /// Loads an artist's albums while nothing else is loading.
+    fn more_by(&self, artist_id: &str) -> impl Future<Output = Result<Vec<Card>>> + Send;
+    /// Finds playlists named after an artist.
+    fn artist_playlists(&self, name: &str) -> impl Future<Output = Result<Vec<Card>>> + Send;
     /// Checks whether each item is saved or followed, in the same order.
     fn check_saved(&self, uris: &[String]) -> impl Future<Output = Result<Vec<bool>>> + Send;
     fn lyrics(&self, song: &Song) -> impl Future<Output = Result<Lyrics>> + Send;
-    fn devices(&self) -> impl Future<Output = Result<Vec<Device>>> + Send;
+    /// Loads the devices, including this one.
+    fn devices(&self) -> impl Future<Output = Result<Vec<ConnectDevice>>> + Send;
+    /// Loads what plays on any device.
+    fn playback(&self) -> impl Future<Output = Result<Option<Playback>>> + Send;
     fn run(&self, command: Command) -> impl Future<Output = Result<()>> + Send;
 }
 
@@ -140,6 +221,10 @@ impl Backend for Live {
 
     async fn preferences(&self) -> Preferences {
         self.0.preferences().await
+    }
+
+    async fn playlist_layout(&self) -> PlaylistLayout {
+        self.0.playlist_layout().await
     }
 
     async fn profile(&self) -> Result<Profile> {
@@ -182,12 +267,52 @@ impl Backend for Live {
         self.0.spotify.playlist_contains(id, uri).await
     }
 
+    async fn edit_songs(&self, playlist: &str, edit: &SongEdit) -> Result<u32> {
+        let spotify = &self.0.spotify;
+        match edit {
+            SongEdit::Move(change) => {
+                spotify.move_playlist_tracks(playlist, *change).await?;
+                Ok(0)
+            }
+            SongEdit::Remove {
+                uri,
+                position,
+                copies,
+            } => spotify.remove_copy(playlist, uri, *position, *copies).await,
+        }
+    }
+
+    async fn edit_playlist(
+        &self,
+        id: &str,
+        edit: &PlaylistEdit,
+    ) -> Result<Option<PlaylistSettings>> {
+        self.0.spotify.edit_playlist(id, edit).await
+    }
+
+    async fn can_upload_covers(&self) -> Result<bool> {
+        self.0.spotify.can_upload_covers().await
+    }
+
+    async fn upload_cover(&self, playlist: &str, cover: &PlaylistCover) -> Result<()> {
+        self.0.spotify.upload_playlist_cover(playlist, cover).await
+    }
+
     async fn create_playlist(&self, name: &str, description: &str) -> Result<Card> {
         self.0.spotify.create_playlist(name, description).await
     }
 
     async fn search(&self, text: &str) -> Result<SearchResults> {
         self.0.spotify.search(text).await
+    }
+
+    async fn search_more(
+        &self,
+        text: &str,
+        kind: SearchKind,
+        offset: u32,
+    ) -> Result<(SearchResults, Option<u32>)> {
+        self.0.spotify.search_more(text, kind, offset).await
     }
 
     async fn album(&self, id: &str) -> Result<AlbumDetail> {
@@ -202,8 +327,17 @@ impl Backend for Live {
         self.0.spotify.artist(id).await
     }
 
-    async fn artist_albums(&self, id: &str, offset: u32) -> Result<Page<Card>> {
-        self.0.spotify.artist_albums(id, offset).await
+    async fn artist_releases(
+        &self,
+        id: &str,
+        group: ReleaseGroup,
+        offset: u32,
+    ) -> Result<Page<Release>> {
+        self.0.spotify.artist_releases(id, group, offset).await
+    }
+
+    async fn artist_songs(&self, id: &str, name: &str) -> Result<Vec<Track>> {
+        self.0.spotify.artist_songs(id, name).await
     }
 
     async fn artist_facts(&self, id: &str) -> Result<ArtistFacts> {
@@ -215,6 +349,28 @@ impl Backend for Live {
         spotify.top_artists(TimeRange::HalfYear).await
     }
 
+    async fn top_tracks(&self, range: TimeRange) -> Result<Vec<Track>> {
+        self.0.spotify.in_background().top_tracks(range).await
+    }
+
+    async fn recent_releases(&self) -> Result<Vec<Release>> {
+        self.0.spotify.in_background().recent_releases().await
+    }
+
+    async fn new_albums(&self) -> Result<Vec<Card>> {
+        let page = self.0.spotify.in_background().new_albums(0).await?;
+        Ok(page.items)
+    }
+
+    async fn more_by(&self, artist_id: &str) -> Result<Vec<Card>> {
+        let spotify = self.0.spotify.in_background();
+        Ok(spotify.artist_albums(artist_id, 0).await?.items)
+    }
+
+    async fn artist_playlists(&self, name: &str) -> Result<Vec<Card>> {
+        self.0.spotify.in_background().artist_playlists(name).await
+    }
+
     async fn check_saved(&self, uris: &[String]) -> Result<Vec<bool>> {
         self.0.spotify.check_saved(uris).await
     }
@@ -223,9 +379,12 @@ impl Backend for Live {
         self.0.lyrics.find(song).await
     }
 
-    async fn devices(&self) -> Result<Vec<Device>> {
-        let this_app = Some(self.0.player.device_name());
-        self.0.spotify.devices(this_app).await
+    async fn devices(&self) -> Result<Vec<ConnectDevice>> {
+        self.0.devices().await
+    }
+
+    async fn playback(&self) -> Result<Option<Playback>> {
+        self.0.playback().await
     }
 
     async fn run(&self, command: Command) -> Result<()> {
@@ -263,7 +422,15 @@ impl Backend for Live {
                     .await
             }
             Command::SavePreferences(preferences) => app.save_preferences(preferences).await,
-            Command::Transfer(device_id) => app.spotify.transfer(&device_id).await,
+            Command::SavePlaylistLayout(layout) => app.save_playlist_layout(layout).await,
+            Command::RemovePlaylist(id) => app.spotify.remove_playlist(&id).await,
+            Command::Transfer(device) => app.transfer_to(&device).await,
+            Command::Remote { device, command } => app.spotify.control(&device, command).await,
+            Command::RemoteVolume { device, volume } => {
+                app.spotify.set_device_volume(&device, volume).await
+            }
+            Command::PlayOn { device, request } => app.spotify.play_on(&device, &request).await,
+            Command::OpenHelp(page) => open_in_browser(links::help_address(page)),
             Command::OpenInSpotify(uri) => match links::web_address(&uri) {
                 Some(address) => open_in_browser(&address),
                 None => Err(AppError::new(

@@ -1,6 +1,5 @@
 //! Handles the tray for songs, kept in memory.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use slint::{ComponentHandle, ModelRc, SharedString};
@@ -18,7 +17,6 @@ use crate::models::Rows;
 use crate::{AppWindow, Burrow, DialogKind, SongRow};
 
 pub struct BurrowState {
-    dragged: RefCell<Option<Rc<Track>>>,
     pub songs: Rc<Rows<Track, SongRow>>,
 }
 
@@ -26,7 +24,6 @@ impl BurrowState {
     pub fn new(shared: &Rc<Shared>) -> Self {
         let shared = Rc::clone(shared);
         Self {
-            dragged: RefCell::default(),
             songs: Rc::new(Rows::new(move |track: &Track| {
                 shared.song_row(track, String::new())
             })),
@@ -59,19 +56,6 @@ impl Ui {
     pub(super) fn connect_burrow(self: &Rc<Self>, window: &AppWindow) {
         let burrow = window.global::<Burrow>();
         burrow.set_songs(ModelRc::from(Rc::clone(&self.burrow.songs)));
-        burrow.on_drag(self.on_value(|ui, uri: SharedString| ui.drag_song(&uri)));
-        burrow.on_drop(self.on(|ui| {
-            let dragged = ui.burrow.dragged.take();
-            let mut over = false;
-            ui.with_window(|window| {
-                let burrow = window.global::<Burrow>();
-                over = burrow.get_over();
-                burrow.set_dragging(false);
-            });
-            if let Some(track) = dragged.filter(|_| over) {
-                ui.put_in_burrow(track);
-            }
-        }));
         burrow.on_toggle(self.on_value(|ui, uri: SharedString| {
             if ui.burrow.holds(&uri) {
                 ui.take_out_of_burrow(&[uri.into()]);
@@ -96,32 +80,14 @@ impl Ui {
         }));
     }
 
-    fn drag_song(&self, uri: &str) {
-        let track = if uri.is_empty() {
-            None
-        } else {
-            self.find_track(uri).map(Rc::new)
-        };
-        let duplicate = track.is_some() && self.burrow.holds(uri);
-        self.with_window(|window| {
-            let burrow = window.global::<Burrow>();
-            if let Some(track) = &track {
-                burrow.set_dragged(self.shared.song_row(track, String::new()));
-            }
-            burrow.set_dragging(track.is_some());
-            burrow.set_duplicate(duplicate);
-        });
-        self.burrow.dragged.replace(track);
-    }
-
-    fn put_in_burrow(&self, track: Rc<Track>) {
+    pub(super) fn put_in_burrow(&self, track: Rc<Track>) {
         if links::is_song(&track.uri) && !self.burrow.holds(&track.uri) {
             self.burrow.change(|songs| songs.push(track));
             self.show_burrow();
         }
     }
 
-    fn take_out_of_burrow(&self, uris: &[String]) {
+    pub(super) fn take_out_of_burrow(&self, uris: &[String]) {
         self.burrow
             .change(|songs| songs.retain(|track| !uris.contains(&track.uri)));
         self.show_burrow();
@@ -136,7 +102,6 @@ impl Ui {
     }
 
     pub(super) fn empty_burrow(&self) {
-        self.burrow.dragged.take();
         self.burrow.songs.show(Vec::new());
         self.close_burrow();
         self.show_burrow();

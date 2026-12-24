@@ -1,9 +1,9 @@
 import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
-import { Button, CardPlay, Cover, Detail, Label, PlayButton, Press, TextButton } from "controls.slint";
+import { Button, CardPlay, Cover, Detail, Label, Placeholder, PlayButton, Press, TextButton } from "controls.slint";
 import { CardShelf } from "cards.slint";
 import { SongGrid } from "song_row.slint";
-import { CardRow, Home, Nav, Page, Playlists, Setup, Side } from "state.slint";
+import { BecauseRow, CardRow, Home, Nav, Page, PartState, Playlists, Setup, Side, Span } from "state.slint";
 
 component CarryOn inherits Rectangle {
     property <color> tint: Theme.tinted(Home.carry-tint);
@@ -52,11 +52,12 @@ component Tile inherits Press {
 }
 
 component Tiles inherits Rectangle {
+    in property <[CardRow]> cards;
     property <int> columns: clamp(floor((root.width + Theme.gap) / (Theme.tile-min + Theme.gap)), 1, 3);
     property <length> tile-width: (root.width - (columns - 1) * Theme.gap) / columns;
-    property <int> lines: ceil(Home.tiles.length / columns);
+    property <int> lines: ceil(cards.length / columns);
     height: max(0px, lines * 68px - Theme.gap);
-    for card[i] in Home.tiles: Tile {
+    for card[i] in cards: Tile {
         x: mod(i, root.columns) * (root.tile-width + Theme.gap);
         y: floor(i / root.columns) * 68px;
         width: root.tile-width;
@@ -74,6 +75,73 @@ component HeardLately inherits VerticalLayout {
         TextButton { text: "Full history"; clicked => { Nav.side = Side.activity; } }
     }
     SongGrid { label: "Heard lately"; songs: Home.heard; play(index) => { Home.play-heard(index); } }
+}
+
+// Takes the place of a part of Home until it has loaded.
+component Waiting inherits VerticalLayout {
+    in property <int> index;
+    in property <string> title;
+    // The bottom of the visible part of the page.
+    in property <length> view-bottom;
+    property <bool> near: self.y < view-bottom + 400px;
+    changed near => { if (near) { Home.need(index); } }
+    init => { if (near) { Home.need(index); } }
+    spacing: Theme.gap;
+    Label { height: 36px; text: root.title; font-size: Theme.text-heading; font-weight: Theme.bold; }
+    Rectangle {
+        height: 230px;
+        HorizontalLayout {
+            spacing: Theme.gap-medium;
+            for i in 4: Placeholder { horizontal-stretch: 1; border-radius: Theme.radius-cover-large; }
+        }
+    }
+}
+
+component SpanChip inherits Press {
+    in property <string> text;
+    in property <Span> span;
+    label: "Top songs of " + text;
+    checkable: true;
+    checked: Home.span == span;
+    height: Theme.chip-height;
+    border-radius: self.height / 2;
+    background: root.checked ? Theme.text : root.hovered ? Theme.border : Theme.selected;
+    clicked => { Home.pick-span(span); }
+    HorizontalLayout {
+        padding-left: Theme.gap-medium;
+        padding-right: Theme.gap-medium;
+        Label { text: root.text; font-size: Theme.text-small; font-weight: Theme.strong; color: root.checked ? Theme.background : Theme.text; }
+    }
+}
+
+component TopSongs inherits VerticalLayout {
+    spacing: Theme.gap;
+    HorizontalLayout {
+        height: 36px;
+        spacing: 6px;
+        cross-axis-alignment: center;
+        Label { text: "Your top songs"; font-size: Theme.text-heading; font-weight: Theme.bold; horizontal-stretch: 1; }
+        SpanChip { text: "This month"; span: Span.month; }
+        SpanChip { text: "6 months"; span: Span.half-year; }
+        SpanChip { text: "A year"; span: Span.year; }
+    }
+    if Home.top-songs.length == 0: Detail { text: "Nothing from this time."; }
+    SongGrid { label: "Your top songs"; songs: Home.top-songs; play(index) => { Home.play-top(index); } }
+}
+
+component Because inherits VerticalLayout {
+    in property <BecauseRow> found;
+    spacing: Theme.gap-medium;
+    if found.albums.length > 0: CardShelf {
+        title: "Because you listen to " + found.name;
+        kind: "albums by " + found.name;
+        cards: found.albums;
+    }
+    if found.playlists.length > 0: VerticalLayout {
+        spacing: Theme.gap;
+        Label { text: "Playlists with " + found.name; font-size: Theme.text-size; font-weight: Theme.bold; }
+        Tiles { cards: found.playlists; }
+    }
 }
 
 export component HomePage inherits Rectangle {
@@ -101,7 +169,7 @@ export component HomePage inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.gap;
                 if Home.can-carry-on: CarryOn { }
-                if Home.tiles.length > 0: Tiles { }
+                if Home.tiles.length > 0: Tiles { cards: Home.tiles; }
             }
             if Playlists.rows.length > 0: CardShelf {
                 title: "Your playlists";
@@ -117,6 +185,27 @@ export component HomePage inherits Rectangle {
                 alignment: start;
                 Button { text: "Try loading your history again"; clicked => { Home.retry(); } }
             }
+            property <length> view-bottom: scroll.visible-height - scroll.content-y;
+            if Home.parts[0] == PartState.waiting: Waiting { index: 0; title: "Your top songs"; view-bottom: page.view-bottom; }
+            if Home.parts[0] == PartState.ready: TopSongs { }
+            if Home.parts[1] == PartState.waiting: Waiting { index: 1; title: "Your top artists"; view-bottom: page.view-bottom; }
+            if Home.parts[1] == PartState.ready: CardShelf { title: "Your top artists"; kind: "artists"; cards: Home.top-artists; }
+            if Home.parts[2] == PartState.waiting: Waiting { index: 2; title: "New from artists you like"; view-bottom: page.view-bottom; }
+            if Home.parts[2] == PartState.ready: CardShelf { title: "New from artists you like"; kind: "new releases"; cards: Home.releases; }
+            if Home.parts[5] == PartState.waiting: Waiting { index: 5; title: "Because you listen to"; view-bottom: page.view-bottom; }
+            if Home.parts[5] == PartState.ready: Because { found: Home.because[0]; }
+            if Home.parts[4] == PartState.waiting: Waiting { index: 4; title: "Artists you follow"; view-bottom: page.view-bottom; }
+            if Home.parts[4] == PartState.ready: VerticalLayout {
+                spacing: Theme.gap;
+                Label { height: 36px; text: "Artists you follow"; font-size: Theme.text-heading; font-weight: Theme.bold; }
+                Tiles { cards: Home.followed; }
+            }
+            if Home.parts[6] == PartState.waiting: Waiting { index: 6; title: "Because you listen to"; view-bottom: page.view-bottom; }
+            if Home.parts[6] == PartState.ready: Because { found: Home.because[1]; }
+            if Home.parts[3] == PartState.waiting: Waiting { index: 3; title: "New albums"; view-bottom: page.view-bottom; }
+            if Home.parts[3] == PartState.ready: CardShelf { title: "New albums"; kind: "new albums"; cards: Home.new-albums; }
+            if Home.parts[7] == PartState.waiting: Waiting { index: 7; title: "Because you listen to"; view-bottom: page.view-bottom; }
+            if Home.parts[7] == PartState.ready: Because { found: Home.because[2]; }
         }
     }
 }

@@ -8,22 +8,25 @@ use std::time::{Duration, Instant};
 use slint::{ComponentHandle, Image, ModelRc, SharedString, TimerMode};
 use spowify_core::error::{ErrorKind, Result};
 use spowify_core::model::Track;
-use spowify_core::spotify::{Card, CardKind, SearchResults};
+use spowify_core::spotify::{Card, CardKind, Page, SearchKind, SearchResults};
 
 use super::shared::{Shared, Sizes, artists};
 use super::{Place, Ui};
 use crate::controller::Request;
 use crate::covers::Shape;
 use crate::format::clock;
+use crate::library::Pager;
 use crate::matching;
 use crate::models::Rows;
 use crate::recent::Recent;
-use crate::{AppWindow, CardRow, Saved, Search, SongRow, Suggestion, SuggestionKind};
+use crate::{AppWindow, CardRow, Finding, Saved, Search, SongRow, Suggestion, SuggestionKind};
 
 /// How long to wait after the last key before asking Spotify.
 const TYPING_PAUSE: Duration = Duration::from_millis(180);
 /// How long to stop asking after a rate limit if Spotify doesn't say.
 const LIMIT_PAUSE: Duration = Duration::from_secs(5);
+/// How many results of each kind the first search asks for.
+const FIRST_RESULTS: u32 = 10;
 const SUGGESTIONS: usize = 8;
 const RECENT_SEARCHES: usize = 20;
 /// The most earlier searches, library items and known songs to suggest for a text.
@@ -57,6 +60,61 @@ impl From<SearchResults> for Answer {
             albums: shared(results.albums),
             playlists: shared(results.playlists),
         }
+    }
+}
+
+/// The loaded results of one kind. Either `songs` or `cards` is empty.
+#[derive(Default)]
+struct Listing {
+    pages: Pager,
+    songs: Vec<Rc<Track>>,
+    cards: Vec<Rc<Card>>,
+}
+
+impl Listing {
+    /// Starts with the results of the first search, so that they aren't loaded again.
+    fn new(answer: &Answer, kind: SearchKind, epoch: u32) -> Self {
+        let (mut songs, mut cards) = (Vec::new(), Vec::new());
+        match kind {
+            SearchKind::Songs => songs.clone_from(&answer.songs),
+            SearchKind::Artists => cards.clone_from(&answer.artists),
+            SearchKind::Albums => cards.clone_from(&answer.albums),
+            SearchKind::Playlists => cards.clone_from(&answer.playlists),
+        }
+        let pages = if songs.is_empty() && cards.is_empty() {
+            Pager::complete(epoch, 0)
+        } else {
+            Pager::continuing(epoch, FIRST_RESULTS)
+        };
+        Self {
+            pages,
+            songs,
+            cards,
+        }
+    }
+
+    /// Adds results, without those that an earlier page had too.
+    fn add(&mut self, results: SearchResults) {
+        let known: HashSet<_> = self.songs.iter().map(|song| song.uri.clone()).collect();
+        let songs = results.tracks.into_iter();
+        let songs = songs.filter(|song| !known.contains(&song.uri));
+        self.songs.extend(songs.map(Rc::new));
+
+        let known: HashSet<_> = self.cards.iter().map(|card| card.uri.clone()).collect();
+        let cards = [results.artists, results.albums, results.playlists];
+        let cards = cards.into_iter().flatten();
+        let cards = cards.filter(|card| !known.contains(&card.uri));
+        self.cards.extend(cards.map(Rc::new));
+    }
+}
+
+fn kind_of(finding: Finding) -> Option<SearchKind> {
+    match finding {
+        Finding::All => None,
+        Finding::Songs => Some(SearchKind::Songs),
+        Finding::Artists => Some(SearchKind::Artists),
+        Finding::Albums => Some(SearchKind::Albums),
+        Finding::Playlists => Some(SearchKind::Playlists),
     }
 }
 
@@ -168,6 +226,11 @@ pub struct SearchState {
     albums: Rc<Rows<Card, CardRow>>,
     playlists: Rc<Rows<Card, CardRow>>,
     pub offers: Rc<Rows<Offer, Suggestion>>,
+    finding: Cell<Finding>,
+    /// The full lists that were opened lately, by [`key`] and kind.
+    listings: RefCell<Recent<(String, SearchKind), Listing>>,
+    all_songs: Rc<Rows<Track, SongRow>>,
+    all_cards: Rc<Rows<Card, CardRow>>,
 }
 
 impl SearchState {
@@ -178,7 +241,13 @@ impl SearchState {
                 shared.card_row(card, |sizes| sizes.card)
             }))
         };
-        let (songs, offers) = (Rc::clone(shared), Rc::clone(shared));
+        let songs = || {
+            let shared = Rc::clone(shared);
+            Rc::new(Rows::new(move |track: &Track| {
+                shared.song_row(track, clock(track.duration_ms))
+            }))
+        };
+        let offers = Rc::clone(shared);
         Self {
             text: RefCell::default(),
             typed: RefCell::default(),
@@ -190,18 +259,25 @@ impl SearchState {
             paused_until: Cell::new(None),
             recent: RefCell::default(),
             best: RefCell::default(),
-            songs: Rc::new(Rows::new(move |track: &Track| {
-                songs.song_row(track, clock(track.duration_ms))
-            })),
+            songs: songs(),
             artists: cards(),
             albums: cards(),
             playlists: cards(),
             offers: Rc::new(Rows::new(move |offer: &Offer| offer.row(&offers))),
+            finding: Cell::new(Finding::All),
+            listings: RefCell::default(),
+            all_songs: songs(),
+            all_cards: cards(),
         }
     }
 
     fn cards(&self) -> [&Rc<Rows<Card, CardRow>>; 3] {
         [&self.artists, &self.albums, &self.playlists]
+    }
+
+    pub fn refresh_songs(&self, matches: impl Fn(&Track) -> bool) {
+        self.songs.refresh(&matches);
+        self.all_songs.refresh(&matches);
     }
 
     pub fn track(&self, uri: &str) -> Option<Track> {
@@ -211,12 +287,15 @@ impl SearchState {
             Found::Song(track) => Some(track),
             _ => None,
         });
-        let track = songs.iter().chain(offered).find(|track| track.uri == uri)?;
+        let all = self.all_songs.items();
+        let mut known = songs.iter().chain(offered).chain(all.iter());
+        let track = known.find(|track| track.uri == uri)?;
         Some(Track::clone(track))
     }
 
     pub fn card(&self, uri: &str) -> Option<Rc<Card>> {
-        let on_page = self.cards().into_iter().find_map(|rows| {
+        let shown = self.cards().into_iter().chain([&self.all_cards]);
+        let on_page = shown.into_iter().find_map(|rows| {
             let cards = rows.items();
             cards.iter().find(|card| card.uri == uri).cloned()
         });
@@ -233,6 +312,13 @@ impl SearchState {
         for rows in self.cards() {
             rows.refresh(matches);
         }
+        self.all_cards.refresh(matches);
+    }
+
+    /// Returns the text's key and the kind of result that has the whole page.
+    fn listing(&self) -> Option<(String, SearchKind)> {
+        let kind = kind_of(self.finding.get())?;
+        Some((key(&self.text.borrow()), kind))
     }
 
     /// Cancels the search that would start after a pause in typing.
@@ -302,6 +388,9 @@ impl SearchState {
         self.paused_until.set(None);
         self.recent.take();
         self.offers.show(Vec::new());
+        self.listings.borrow_mut().clear();
+        self.all_songs.show(Vec::new());
+        self.all_cards.show(Vec::new());
         self.show(&Answer::default());
     }
 }
@@ -373,6 +462,8 @@ impl Ui {
         search.set_artists(ModelRc::from(Rc::clone(&self.search.artists)));
         search.set_albums(ModelRc::from(Rc::clone(&self.search.albums)));
         search.set_playlists(ModelRc::from(Rc::clone(&self.search.playlists)));
+        search.set_all_songs(ModelRc::from(Rc::clone(&self.search.all_songs)));
+        search.set_all_cards(ModelRc::from(Rc::clone(&self.search.all_cards)));
         search.set_suggestions(ModelRc::from(Rc::clone(&self.search.offers)));
         let ui = Rc::downgrade(self);
         search.on_edited(move |text| {
@@ -396,7 +487,23 @@ impl Ui {
                 ui.play_in_album(&track, None);
             }
         }));
+        search.on_play_found(self.on_index(|ui, index| {
+            if let Some(track) = ui.search.all_songs.get(index) {
+                ui.play_in_album(&track, None);
+            }
+        }));
+        search.on_pick_finding(self.on_value(|ui, finding| {
+            ui.search.finding.set(finding);
+            ui.show_answer();
+        }));
+        search.on_need_more(self.on(|ui| ui.find_more()));
         search.on_retry(self.on(|ui| {
+            if let Some(listing) = ui.search.listing()
+                && let Some(listing) = ui.search.listings.borrow_mut().get_mut(&listing)
+            {
+                listing.pages.retry();
+            }
+            ui.find_more();
             let text = ui.search.text.borrow().clone();
             ui.look_up(&text);
             ui.show_search_page();
@@ -527,7 +634,97 @@ impl Ui {
         let answer = self.search.nearest_answer(&text).unwrap_or_default();
         self.check_saved(answer.songs.iter().map(|track| track.uri.as_str()));
         self.search.show(&answer);
+        self.start_listing(&text, &answer);
         self.show_search_page();
+    }
+
+    /// Fills the full list of one kind, with related results while the search is loading.
+    fn start_listing(&self, text: &str, nearest: &Answer) {
+        let Some(place) = self.search.listing() else {
+            return;
+        };
+        let epoch = self.search.epoch.get();
+        let answer = self.search.answer(text);
+        let mut listings = self.search.listings.borrow_mut();
+        if let Some(answer) = answer
+            && listings.get_mut(&place).is_none()
+        {
+            let listing = Listing::new(&answer, place.1, epoch);
+            listings.put(place.clone(), listing);
+        }
+        let related;
+        let listing = match listings.get_mut(&place) {
+            Some(listing) => &*listing,
+            None => {
+                related = Listing::new(nearest, place.1, epoch);
+                &related
+            }
+        };
+        self.search.all_songs.show(listing.songs.clone());
+        self.search.all_cards.show(listing.cards.clone());
+    }
+
+    /// Loads the next results of the kind on show.
+    fn find_more(&self) {
+        let Some(place) = self.search.listing().filter(|_| self.is_signed_in()) else {
+            return;
+        };
+        let request = {
+            let mut listings = self.search.listings.borrow_mut();
+            let listing = listings.get_mut(&place);
+            listing.and_then(|listing| listing.pages.request())
+        };
+        if let Some((offset, epoch)) = request {
+            self.send(Request::SearchMore {
+                text: self.search.text.borrow().clone(),
+                kind: place.1,
+                offset,
+                epoch,
+            });
+            self.show_search_page();
+        }
+    }
+
+    pub(super) fn more_found(
+        &self,
+        text: &str,
+        kind: SearchKind,
+        epoch: u32,
+        page: Result<(SearchResults, Option<u32>)>,
+    ) {
+        let place = (key(text), kind);
+        let is_open = self.is_searching() && self.search.listing().as_ref() == Some(&place);
+        let mut same_length = false;
+        {
+            let mut listings = self.search.listings.borrow_mut();
+            let Some(listing) = listings.get_mut(&place) else {
+                return;
+            };
+            let page = page.map(|(results, next_offset)| Page {
+                items: vec![results],
+                total: 0,
+                next_offset,
+            });
+            if let Some(Ok(results)) = listing.pages.accept(epoch, page) {
+                let before = listing.songs.len() + listing.cards.len();
+                for results in results {
+                    self.check_saved(results.tracks.iter().map(|song| song.uri.as_str()));
+                    listing.add(results);
+                }
+                same_length = listing.songs.len() + listing.cards.len() == before;
+            }
+            if is_open {
+                self.search.all_songs.show(listing.songs.clone());
+                self.search.all_cards.show(listing.cards.clone());
+            }
+        }
+        if is_open {
+            self.show_search_page();
+            // The list only asks for more when its length changes.
+            if same_length {
+                self.find_more();
+            }
+        }
     }
 
     pub(super) fn search_arrived(
@@ -670,10 +867,26 @@ impl Ui {
         } else {
             String::new()
         };
+        let (mut is_loading, mut has_failed, mut is_empty) = (false, false, false);
+        if let Some(place) = state.listing() {
+            is_empty = state.all_songs.items().is_empty() && state.all_cards.items().is_empty();
+            if let Some(listing) = state.listings.borrow_mut().get_mut(&place) {
+                is_loading = listing.pages.is_loading();
+                has_failed = listing.pages.has_failed();
+            }
+        }
+        let note = if note.is_empty() && is_empty {
+            format!("No results of this kind match \"{text}\".")
+        } else {
+            note
+        };
         self.with_window(|window| {
             let search = window.global::<Search>();
             search.set_note(note.into());
             search.set_failed(failed);
+            search.set_finding(state.finding.get());
+            search.set_loading_more(is_loading);
+            search.set_more_failed(has_failed);
         });
         self.show_best();
     }

@@ -8,7 +8,8 @@ import { ScrollingArtists } from "names.slint";
 import { SaveButton } from "saving.slint";
 import { CompactSong } from "song_row.slint";
 import { LyricsPreview } from "lyrics.slint";
-import { Activity, CoverSizes, Home, Lyrics, LyricsState, Nav, NowCards, Playback, Queue, Saved, Side, Stat } from "state.slint";
+import { ConnectList } from "connect.slint";
+import { Activity, CoverSizes, Devices, Home, Lyrics, LyricsState, Nav, NowCards, Playback, Queue, Saved, Side, Stat } from "state.slint";
 
 component PanelHead inherits HorizontalLayout {
     in property <string> title;
@@ -30,16 +31,17 @@ component PanelCard inherits Rectangle {
     // A button beside the title, shown as text without an icon.
     in property <string> action;
     in property <image> action-icon;
+    in property <length> inset: Theme.gap-medium;
     callback acted();
     background: Theme.raised;
     border-radius: Theme.radius-card;
     VerticalLayout {
-        padding: Theme.gap-medium;
+        padding: root.inset;
         spacing: Theme.gap;
         HorizontalLayout {
             cross-axis-alignment: center;
             Label { text: root.title; font-size: Theme.text-size; font-weight: Theme.bold; horizontal-stretch: 1; }
-            if root.action != "" && root.action-icon.width > 0: IconButton { icon: root.action-icon; size: Theme.icon-small; label: root.action; tone: Theme.text; clicked => { root.acted(); } }
+            if root.action != "" && root.action-icon.width > 0: IconButton { width: 24px; height: 24px; icon: root.action-icon; size: Theme.icon-small; label: root.action; tone: Theme.text; clicked => { root.acted(); } }
             if root.action != "" && root.action-icon.width == 0: Button { text: root.action; outlined: true; height: Theme.chip-height; clicked => { root.acted(); } }
         }
         @children
@@ -197,7 +199,7 @@ component NowPlaying inherits Rectangle {
                                 spacing: 6px;
                                 cross-axis-alignment: center;
                                 if Playback.explicit: ExplicitMark { }
-                                ScrollingArtists { tone: Theme.text; font-size: Theme.text-size; shared: true; }
+                                ScrollingArtists { tone: Theme.text; font-size: Theme.text-size; in-panel: true; }
                             }
                         }
                         IconButton { icon: Icons.open; label: "Open this song in Spotify"; tone: Theme.text; clicked => { Playback.open-in-spotify(); } }
@@ -214,7 +216,9 @@ component NowPlaying inherits Rectangle {
                         title: "Lyrics";
                         action: can-open ? "Open lyrics" : "";
                         action-icon: Icons.expand;
-                        background: Theme.lyrics-ground(Playback.tint);
+                        inset: Theme.gap-large;
+                        background: Theme.first(Playback.tint);
+                        animate background { duration: 300ms; }
                         acted => { Lyrics.open = true; }
                         LyricsPreview { }
                     }
@@ -254,7 +258,14 @@ export component SidePanel inherits Rectangle {
     // The panel to show, even while it slides out.
     in property <Side> side;
     background: Theme.surface;
+    // Stops the refreshes when the panel starts to close.
+    property <bool> connecting: Nav.side == Side.connect;
+    changed connecting => { Devices.watch(connecting); }
 
+    if root.side == Side.connect: SongPanel {
+        title: "Connect";
+        ConnectList { }
+    }
     if root.side == Side.now-playing: NowPlaying { }
     if root.side == Side.coming-up: SongPanel {
         title: "Coming up";

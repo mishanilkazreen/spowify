@@ -1,0 +1,127 @@
+// The menu for songs and playlists, and short messages.
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, Icon, IconButton, Label } from "controls.slint";
+import { MenuFrame } from "menu.slint";
+import { KeyList, ListRow } from "list.slint";
+import { Clipboard, Held, Menu, MenuAction, Toast } from "state.slint";
+
+component Entries inherits MenuFrame {
+    callback done();
+    pure function icon(action: MenuAction) -> image {
+        if (action == MenuAction.play) { return Icons.play; }
+        if (action == MenuAction.pause) { return Icons.pause; }
+        if (action == MenuAction.pin) { return Icons.pin; }
+        if (action == MenuAction.unpin) { return Icons.unpin; }
+        if (action == MenuAction.move-up) { return Icons.move-up; }
+        if (action == MenuAction.move-down) { return Icons.move-down; }
+        if (action == MenuAction.make-public) { return Icons.public; }
+        if (action == MenuAction.make-private) { return Icons.private; }
+        if (action == MenuAction.let-others-add || action == MenuAction.stop-others-adding) { return Icons.people; }
+        if (action == MenuAction.picture) { return Icons.picture; }
+        if (action == MenuAction.details) { return Icons.edit; }
+        if (action == MenuAction.copy-link) { return Icons.link; }
+        if (action == MenuAction.remove-playlist) { return Icons.trash; }
+        if (action == MenuAction.find-playing) { return Icons.locate; }
+        if (action == MenuAction.reload) { return Icons.reload; }
+        if (action == MenuAction.like) { return Icons.add; }
+        if (action == MenuAction.add-to-playlist) { return Icons.list-add; }
+        if (action == MenuAction.put-in-burrow || action == MenuAction.take-out-of-burrow) { return Icons.tray; }
+        if (action == MenuAction.artist) { return Icons.user; }
+        if (action == MenuAction.album) { return Icons.album; }
+        Icons.take-out
+    }
+    property <int> selected;
+    function pick(index: int) {
+        root.done();
+        Menu.pick(index);
+    }
+    keys := KeyList {
+        height: Menu.entries.length * Theme.menu-row-height;
+        label: "Menu";
+        row-height: Theme.menu-row-height;
+        count: Menu.entries.length;
+        selected <=> root.selected;
+        activate(index) => { root.pick(index); }
+        view-height: self.height;
+        for entry[i] in Menu.entries: ListRow {
+            y: i * Theme.menu-row-height;
+            height: Theme.menu-row-height;
+            index: i;
+            label: entry.text;
+            lit: false;
+            selected: root.selected == i;
+            ring: keys.ring && self.selected;
+            chosen => { root.pick(i); }
+            activated => { }
+            accessible-action-default => { root.pick(i); }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+                Icon { source: root.icon(entry.action); size: 17px; }
+                Label { text: entry.text; horizontal-stretch: 1; }
+            }
+        }
+    }
+    init => { keys.take-focus(Menu.by-keyboard); }
+}
+
+export component MenuHost inherits Rectangle {
+    property <int> opened: Menu.opened;
+    changed opened => { popup.show(); }
+    property <length> tall: Menu.entries.length * Theme.menu-row-height + 2 * Theme.gap;
+    property <bool> menu-open: popup.is-open;
+    changed menu-open => { Held.menu = menu-open; }
+    popup := PopupWindow {
+        x: min(Menu.at.x, root.width - Theme.menu-width - Theme.gap);
+        y: max(Theme.gap, min(Menu.at.y, root.height - root.tall - Theme.gap));
+        width: Theme.menu-width;
+        height: root.tall;
+        close-policy: close-on-click-outside;
+        Entries { done => { popup.close(); } }
+    }
+}
+
+export component ToastCard inherits Rectangle {
+    in property <length> room;
+    width: min(message.preferred-width, room);
+    height: 48px;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius-card;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-blur: 14px;
+    drop-shadow-color: #00000059;
+    accessible-role: text;
+    accessible-label: Toast.text;
+    TouchArea { }
+    message := HorizontalLayout {
+        padding-left: Theme.gap-large;
+        padding-right: Theme.gap;
+        spacing: Theme.gap;
+        cross-axis-alignment: center;
+        Label { text: Toast.text; horizontal-stretch: 1; accessible-role: none; }
+        if Toast.action != "": Button { text: Toast.action; clicked => { Toast.act(); } }
+        IconButton { icon: Icons.close; size: Theme.icon-small; label: "Dismiss message"; clicked => { Toast.dismiss(); } }
+    }
+}
+
+// Slint can only copy text from a text field.
+export component Copier inherits Rectangle {
+    width: 0px;
+    height: 0px;
+    clip: true;
+    property <int> copied: Clipboard.copied;
+    changed copied => {
+        words.select-all();
+        words.copy();
+    }
+    words := TextInput {
+        text: Clipboard.text;
+        enabled: false;
+        accessible-role: none;
+    }
+}

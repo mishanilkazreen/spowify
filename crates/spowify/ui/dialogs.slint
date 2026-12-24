@@ -2,10 +2,10 @@
 import { ListView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, Cover, Detail, IconButton, Label } from "controls.slint";
+import { Button, Cover, Detail, IconButton, Label, SavedTick } from "controls.slint";
 import { Field } from "field.slint";
 import { SongNames } from "song_row.slint";
-import { DialogKind, Dialogs, Saved, Songs } from "state.slint";
+import { DialogKind, Dialogs, PictureStep, Saved, Songs } from "state.slint";
 
 component Frame inherits Rectangle {
     in property <string> title;
@@ -84,15 +84,68 @@ component AddSongs inherits Frame {
             Cover { side: Theme.cover-row; source: found.cover; }
             SongNames { song: found; }
             // In this list, `saved` means the song is in the playlist.
-            IconButton {
-                icon: found.saved == Saved.yes ? Icons.check : Icons.plus;
-                checked: found.saved == Saved.yes;
-                enabled: found.saved != Saved.yes;
-                label: found.saved == Saved.yes ? found.title + " is in " + Songs.title : "Add " + found.title + " to " + Songs.title;
+            if found.saved == Saved.yes: Button {
+                text: "Add again";
+                label: found.title + " is in " + Songs.title + ". Add it again";
+                height: Theme.chip-height;
+                outlined: true;
+                clicked => { Dialogs.add(i); }
+            }
+            if found.saved == Saved.yes: SavedTick { }
+            if found.saved != Saved.yes: IconButton {
+                icon: Icons.plus;
+                label: "Add " + found.title + " to " + Songs.title;
                 clicked => { Dialogs.add(i); }
             }
         }
     }
+}
+
+component PictureForm inherits Frame {
+    title: "Change picture";
+    if Dialogs.step == PictureStep.needs-sign-in: Text {
+        text: "Spotify asks you to sign in again before this app may change pictures. Your browser opens for it.";
+        color: Theme.text;
+        font-size: Theme.text-size;
+        wrap: word-wrap;
+    }
+    if Dialogs.step == PictureStep.checking: Detail { text: "Checking with Spotify..."; }
+    if Dialogs.step == PictureStep.choosing && Dialogs.error == "": Detail { text: "Choose a JPEG or PNG file."; }
+    if Dialogs.step == PictureStep.ready: HorizontalLayout {
+        alignment: center;
+        Cover { side: 240px; large: true; source: Dialogs.picture; }
+    }
+    if Dialogs.step == PictureStep.ready: Detail { text: Dialogs.name; horizontal-alignment: center; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.gap;
+        Button { text: "Cancel"; clicked => { root.cancelled(); } }
+        if Dialogs.step == PictureStep.needs-sign-in: Button { text: "Sign in again"; primary: true; enabled: !Dialogs.busy; clicked => { Dialogs.sign-in-again(); } }
+        if Dialogs.step == PictureStep.choosing || Dialogs.step == PictureStep.ready: Button {
+            text: Dialogs.step == PictureStep.ready ? "Choose another" : "Choose a file";
+            primary: Dialogs.step == PictureStep.choosing;
+            enabled: !Dialogs.busy;
+            clicked => { Dialogs.choose-picture(); }
+        }
+        if Dialogs.step == PictureStep.ready: Button { text: "Use picture"; primary: true; enabled: !Dialogs.busy; clicked => { Dialogs.use-picture(); } }
+    }
+}
+
+component RemoveForm inherits Frame {
+    title: "Remove from library?";
+    Text {
+        text: Dialogs.name + " leaves your library. Spotify keeps the playlist, and people with its link can still open it.";
+        color: Theme.text;
+        font-size: Theme.text-size;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.gap;
+        cancel := Button { text: "Cancel"; clicked => { root.cancelled(); } }
+        Button { text: "Remove"; primary: true; enabled: !Dialogs.busy; clicked => { Dialogs.remove(); } }
+    }
+    init => { cancel.take-focus(); }
 }
 
 export component DialogHost inherits Rectangle {
@@ -101,14 +154,19 @@ export component DialogHost inherits Rectangle {
     changed opened => { popup.show(); }
     changed finished => { popup.close(); }
 
+    property <bool> is-open: popup.is-open;
+    changed is-open => { if (!is-open) { Dialogs.closed(); } }
+
     popup := PopupWindow {
         x: (root.width - self.width) / 2;
         y: max(Theme.gap, (root.height - self.height) / 3);
         width: Theme.dialog-width;
         close-policy: close-on-click-outside;
         VerticalLayout {
-            if Dialogs.kind != DialogKind.add-songs: PlaylistForm { cancelled => { popup.close(); } }
+            if Dialogs.kind == DialogKind.new-playlist || Dialogs.kind == DialogKind.details: PlaylistForm { cancelled => { popup.close(); } }
             if Dialogs.kind == DialogKind.add-songs: AddSongs { cancelled => { popup.close(); } }
+            if Dialogs.kind == DialogKind.picture: PictureForm { cancelled => { popup.close(); } }
+            if Dialogs.kind == DialogKind.remove: RemoveForm { cancelled => { popup.close(); } }
         }
     }
 }

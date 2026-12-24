@@ -18,18 +18,21 @@ use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEv
 use slint::{
     ComponentHandle, LogicalPosition, LogicalSize, Model, PlatformError, Rgb8Pixel, SharedString,
 };
-use spowify_core::Preferences;
-use spowify_core::model::{PlaybackStatus, PlayerState};
-use spowify_core::spotify::{Card, Profile};
+use spowify_core::model::{PlaybackStatus, PlayerState, Track};
+use spowify_core::spotify::{Card, Playback, PlaylistCover, Profile};
+use spowify_core::{PlaylistLayout, Preferences};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use crate::backend::Backend;
-use crate::controller::{self, Event, Request};
+use crate::controller::{self, Event, Placed, Request};
 use crate::covers::{Fetch, Loader};
 use crate::mock::{self, Mock, Scenario, album, artist, playlist, track_row};
 use crate::ui::Ui;
-use crate::{AppWindow, Burrow, Dialogs, Library, Lyrics, Nav, Page, Search, Side, Songs};
+use crate::{
+    AppWindow, Artist, Burrow, Dialogs, Library, Lyrics, Nav, Page, ReleaseKind, Search, Side,
+    Songs,
+};
 
 /// Longer than the pauses before covers reload and searches start.
 const QUIET_ROUNDS: u32 = 8;
@@ -223,17 +226,77 @@ impl Scene {
 
     /// Holds a song from the playlist page over the Burrow.
     fn drag(&self, song: u32) {
+        let row = self.song(song);
+        self.drag_to(row, self.find(|label| label.starts_with("Burrow, ")));
+    }
+
+    /// Returns the centre of a song's row.
+    fn song(&self, song: u32) -> LogicalPosition {
         let start = format!("{} by ", track_row(song).track.name);
-        let row = self.find(move |label| label.starts_with(&start));
-        let tab = self.find(|label| label.starts_with("Burrow, "));
+        self.find(move |label| label.starts_with(&start))
+    }
+
+    /// Returns the centre of a playlist's row in the library.
+    fn library_row(&self, n: u32) -> LogicalPosition {
+        let start = format!("{}, ", playlist(n).name);
+        self.find(move |label| label.starts_with(&start))
+    }
+
+    /// Drags a row without letting go.
+    fn drag_to(&self, from: LogicalPosition, to: LogicalPosition) {
         let window = self.window.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position: from });
+        self.draw();
         window.dispatch_event(WindowEvent::PointerPressed {
-            position: row,
+            position: from,
             button: PointerEventButton::Left,
         });
-        for position in [LogicalPosition::new(row.x - 40.0, row.y), tab] {
+        for position in [LogicalPosition::new(from.x - 40.0, from.y), to] {
             window.dispatch_event(WindowEvent::PointerMoved { position });
         }
+    }
+
+    fn right_click(&self, position: LogicalPosition) {
+        let button = PointerEventButton::Right;
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    /// Lets another device play instead of this one.
+    fn play_elsewhere(&mut self, device: usize) {
+        self.ui.player(PlayerState::default());
+        self.ui.event(Event::Playback(Ok(Some(Box::new(Playback {
+            device: mock::devices().remove(device),
+            state: self.mock.player_state().borrow().clone(),
+        })))));
+        self.answers = false;
+    }
+
+    /// Scrolls Home down in steps, so that its parts load.
+    fn scroll_home(&mut self, steps: u32) {
+        let size = self.window.window().size();
+        let page = LogicalPosition::new(size.width as f32 / 2.0, size.height as f32 / 2.0);
+        for _ in 0..steps {
+            self.wheel(page, -400.0);
+            self.settle();
+        }
+    }
+
+    fn load_liked(&mut self) {
+        self.ui.load_liked_after(Duration::ZERO);
+        for _ in 0..12 {
+            self.settle();
+            thread::sleep(Duration::from_millis(600));
+        }
+    }
+
+    /// Shows only one kind of search result.
+    fn show_only(&mut self, filter: &str) {
+        self.search("e");
+        self.press(&format!("Show only {filter}"));
+        self.settle();
     }
 
     /// Returns the centre of the first element whose label matches.
@@ -257,6 +320,14 @@ impl Scene {
         window.dispatch_event(WindowEvent::PointerMoved { position });
     }
 
+    /// Waits over a button until its tooltip shows.
+    fn show_tip(&mut self, matches: impl Fn(&str) -> bool + 'static) {
+        self.hover(matches);
+        self.settle();
+        thread::sleep(Duration::from_millis(1_000));
+        self.settle();
+    }
+
     fn wheel(&self, position: LogicalPosition, delta_y: f32) {
         let window = self.window.window();
         window.dispatch_event(WindowEvent::PointerScrolled {
@@ -273,6 +344,8 @@ impl Scene {
 
     fn set_columns(&self, library: f32, panel: f32) {
         self.ui.apply_preferences(Preferences {
+            own_order: false,
+            order_explained: true,
             library_width: Some(library),
             panel_width: Some(panel),
             show_lyrics: true,
@@ -281,9 +354,22 @@ impl Scene {
 
     /// Stops at 42 seconds of a song.
     fn show_lyrics(&mut self, song: u32) {
+        self.show_lyrics_of(track_row(song).track);
+    }
+
+    /// Shows lyrics with a cover in two colours, beside the page or in the whole window.
+    fn show_lyrics_on(&mut self, colours: &str, open: bool) {
+        self.show_lyrics_of(Track {
+            image_url: Some(format!("https://covers.invalid/{colours}")),
+            ..track_row(0).track
+        });
+        self.window.global::<Lyrics>().set_open(open);
+    }
+
+    fn show_lyrics_of(&mut self, track: Track) {
         let state = self.mock.player_state().borrow().clone();
         self.ui.player(PlayerState {
-            track: Some(track_row(song).track),
+            track: Some(track),
             position_ms: 42_000,
             status: PlaybackStatus::Paused,
             ..state
@@ -341,7 +427,70 @@ const FULL: LogicalSize = LogicalSize::new(1440.0, 900.0);
 const SMALL: LogicalSize = LogicalSize::new(860.0, 560.0);
 
 /// Screens that are drawn in both themes and both sizes.
-const EVERYWHERE: [(&str, Arrange); 30] = [
+const EVERYWHERE: [(&str, Arrange); 45] = [
+    ("artist-many", |scene| {
+        scene.load_liked();
+        scene.open_item(&artist(0));
+    }),
+    ("artist-end", |scene| {
+        scene.open_item(&artist(0));
+        scene.scroll_home(4);
+    }),
+    ("artist-newcomer", |scene| scene.open_item(&artist(9))),
+    ("releases", |scene| {
+        scene.open_item(&artist(0));
+        let artist = scene.window.global::<Artist>();
+        artist.invoke_show_all(ReleaseKind::Singles);
+    }),
+    ("home-middle", |scene| scene.scroll_home(2)),
+    ("home-end", |scene| scene.scroll_home(9)),
+    ("connect", |scene| {
+        scene.window.global::<Nav>().set_side(Side::Connect);
+    }),
+    ("elsewhere", |scene| {
+        scene.window.global::<Nav>().set_side(Side::Connect);
+        scene.settle();
+        scene.play_elsewhere(1);
+    }),
+    ("playlist-menu", |scene| {
+        scene.right_click(scene.library_row(1))
+    }),
+    ("page-menu", |scene| {
+        scene.open_item(&playlist(0));
+        scene.press("More options");
+    }),
+    ("song-menu", |scene| {
+        scene.open_item(&playlist(0));
+        scene.right_click(scene.song(1));
+    }),
+    ("reorder-song", |scene| {
+        scene.open_item(&playlist(0));
+        let to = scene.song(0);
+        scene.drag_to(scene.song(2), LogicalPosition::new(to.x, to.y - 20.0));
+    }),
+    ("song-to-playlist", |scene| {
+        scene.open_item(&playlist(0));
+        scene.drag_to(scene.song(1), scene.library_row(1));
+    }),
+    ("reorder-library", |scene| {
+        let to = scene.library_row(0);
+        let layout = PlaylistLayout {
+            pinned: vec![playlist(0).id],
+            order: Vec::new(),
+        };
+        scene.ui.apply_layout(layout);
+        scene.drag_to(
+            scene.library_row(2),
+            LogicalPosition::new(to.x, to.y + 26.0),
+        );
+    }),
+    ("already-there", |scene| {
+        scene.ui.event(Event::Placed {
+            playlist: playlist(0).id,
+            uri: track_row(1).track.uri,
+            outcome: Ok(Placed::AlreadyThere),
+        });
+    }),
     ("home", |_| {}),
     ("playlist", |scene| scene.open_item(&playlist(0))),
     ("album", |scene| scene.open_item(&album(5))),
@@ -443,11 +592,7 @@ const EVERYWHERE: [(&str, Arrange); 30] = [
         scene.key(Key::DownArrow);
     }),
     ("liked-count", |scene| {
-        scene.ui.load_liked_after(Duration::ZERO);
-        for _ in 0..12 {
-            scene.settle();
-            thread::sleep(Duration::from_millis(600));
-        }
+        scene.load_liked();
         scene.scroll_panel(-600.0);
     }),
 ];
@@ -460,7 +605,22 @@ struct Halfway {
     act: Arrange,
 }
 
-const HALFWAY: [Halfway; 8] = [
+const HALFWAY: [Halfway; 10] = [
+    Halfway {
+        name: "shelf-moving",
+        after_ms: 60,
+        prepare: |scene| scene.wheel(LogicalPosition::new(500.0, 300.0), -200.0),
+        act: |scene| scene.press("More playlists"),
+    },
+    Halfway {
+        name: "line-changing",
+        after_ms: 50,
+        prepare: |scene| scene.show_lyrics(0),
+        act: |scene| {
+            let lyrics = scene.window.global::<Lyrics>();
+            lyrics.set_current(lyrics.get_current() + 1);
+        },
+    },
     Halfway {
         name: "panel-closing",
         after_ms: 60,
@@ -517,7 +677,127 @@ const HALFWAY: [Halfway; 8] = [
 /// Screens that are drawn once: the name, scenario, theme and size.
 type Screen = (&'static str, Scenario, bool, LogicalSize, Arrange);
 
-const ONCE: [Screen; 32] = [
+const ONCE: [Screen; 61] = [
+    ("tip-repeat", Scenario::Ready, true, SMALL, |scene| {
+        scene.show_tip(|label| label.starts_with("Repeat"));
+    }),
+    ("tip-save", Scenario::Ready, false, SMALL, |scene| {
+        scene.show_tip(|label| {
+            label.starts_with("Change where") || label.ends_with("to Liked songs")
+        });
+    }),
+    ("tip-device", Scenario::Ready, true, SMALL, |scene| {
+        scene.show_tip(|label| label == "Connect to a device");
+    }),
+    ("tip-volume", Scenario::Ready, false, SMALL, |scene| {
+        scene.show_tip(|label| label == "Mute");
+    }),
+    ("tip-close", Scenario::Ready, true, SMALL, |scene| {
+        scene.show_tip(|label| label == "Close");
+    }),
+    ("tip-cover", Scenario::Ready, false, SMALL, |scene| {
+        scene.show_tip(|label| label == "Hide Now playing");
+    }),
+    ("tip-profile", Scenario::Ready, true, SMALL, |scene| {
+        let name = "Somebody with a very long name that doesn't fit on a single line of a tip";
+        scene
+            .window
+            .global::<crate::Profile>()
+            .set_name(name.into());
+        scene.show_tip(|label| label == "Your profile");
+    }),
+    ("cover-bright", Scenario::Ready, true, FULL, |scene| {
+        scene.show_lyrics_on("ffffff-ffee33", true);
+    }),
+    (
+        "cover-bright-light",
+        Scenario::Ready,
+        false,
+        FULL,
+        |scene| {
+            scene.show_lyrics_on("ffffff-ffee33", true);
+        },
+    ),
+    ("cover-black", Scenario::Ready, true, FULL, |scene| {
+        scene.show_lyrics_on("050505-101018", true);
+    }),
+    ("cover-black-light", Scenario::Ready, false, FULL, |scene| {
+        scene.show_lyrics_on("050505-101018", true);
+    }),
+    ("cover-two", Scenario::Ready, true, FULL, |scene| {
+        scene.show_lyrics_on("e03030-2050d0", true);
+    }),
+    ("cover-two-light", Scenario::Ready, false, FULL, |scene| {
+        scene.show_lyrics_on("e03030-2050d0", true);
+    }),
+    ("cover-grey", Scenario::Ready, true, FULL, |scene| {
+        scene.show_lyrics_on("808080-a0a0a0", true);
+    }),
+    ("cover-grey-light", Scenario::Ready, false, FULL, |scene| {
+        scene.show_lyrics_on("808080-a0a0a0", true);
+    }),
+    ("cover-yellow", Scenario::Ready, true, FULL, |scene| {
+        scene.show_lyrics_on("ffe600-ff5500", true);
+    }),
+    (
+        "cover-yellow-light",
+        Scenario::Ready,
+        false,
+        FULL,
+        |scene| {
+            scene.show_lyrics_on("ffe600-ff5500", true);
+        },
+    ),
+    ("cover-card", Scenario::Ready, true, FULL, |scene| {
+        scene.show_lyrics_on("ffe600-ff5500", false);
+    }),
+    ("cover-card-light", Scenario::Ready, false, FULL, |scene| {
+        scene.show_lyrics_on("e03030-2050d0", false);
+    }),
+    ("search-songs", Scenario::Ready, true, FULL, |scene| {
+        scene.show_only("songs");
+    }),
+    ("search-artists", Scenario::Ready, false, SMALL, |scene| {
+        scene.show_only("artists");
+    }),
+    ("search-albums", Scenario::Ready, true, SMALL, |scene| {
+        scene.show_only("albums");
+    }),
+    ("search-playlists", Scenario::Ready, false, FULL, |scene| {
+        scene.show_only("playlists");
+    }),
+    ("liked-by", Scenario::Ready, false, FULL, |scene| {
+        scene.load_liked();
+        scene.open_item(&artist(0));
+        scene.window.global::<Artist>().invoke_open_liked();
+    }),
+    ("playlist-slim", Scenario::Ready, true, FULL, |scene| {
+        scene.open_item(&playlist(4));
+        scene.scroll_home(2);
+    }),
+    ("picture-sign-in", Scenario::Ready, false, FULL, |scene| {
+        scene.open_item(&playlist(0));
+        scene.window.global::<Songs>().invoke_change_picture();
+        scene.settle();
+        scene.ui.event(Event::CanUploadCovers(Ok(false)));
+    }),
+    ("picture-ready", Scenario::Ready, true, SMALL, |scene| {
+        scene.open_item(&playlist(0));
+        scene.window.global::<Songs>().invoke_change_picture();
+        scene.settle();
+        let file = mock::png(640, 480, [40, 90, 200]);
+        let picture = scene.runtime.block_on(PlaylistCover::from_picture(file));
+        scene.ui.event(Event::PictureRead(picture));
+    }),
+    ("remove-playlist", Scenario::Ready, true, FULL, |scene| {
+        scene.open_item(&playlist(0));
+        scene.press("More options");
+        scene.settle();
+        scene.press("Remove from library");
+    }),
+    ("elsewhere-phone", Scenario::Ready, true, FULL, |scene| {
+        scene.play_elsewhere(2);
+    }),
     ("lyrics-end", Scenario::Ready, false, SMALL, |scene| {
         scene.show_lyrics(0);
         scene.window.global::<Lyrics>().set_open(true);
@@ -644,7 +924,7 @@ const ONCE: [Screen; 32] = [
         scene.press("Your profile");
     }),
     ("devices", Scenario::Ready, true, FULL, |scene| {
-        scene.press("Devices");
+        scene.press("Connect to a device");
     }),
     ("about", Scenario::Ready, true, FULL, |scene| {
         scene.open(Page::About);

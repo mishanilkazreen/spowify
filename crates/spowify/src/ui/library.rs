@@ -4,11 +4,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use slint::{ComponentHandle, ModelRc, SharedString};
+use spowify_core::PlaylistLayout;
 use spowify_core::error::Result;
 use spowify_core::spotify::{Card, CardKind, Page};
 
 use super::Ui;
 use super::shared::Shared;
+use crate::arranging::{self, Arranged};
+use crate::backend::Command;
 use crate::controller::{Request, Shelf};
 use crate::filters::LibraryFilter;
 use crate::library::Pager;
@@ -27,6 +30,8 @@ pub struct LibraryState {
     albums: Loaded,
     artists: Loaded,
     filter: RefCell<LibraryFilter>,
+    /// The user's pins and own order.
+    layout: Rc<RefCell<PlaylistLayout>>,
     liked_songs: Rc<Card>,
     /// True once the save menu needs every playlist.
     all_playlists: Cell<bool>,
@@ -40,11 +45,14 @@ impl LibraryState {
     pub fn new(shared: &Rc<Shared>) -> Self {
         let rows = Rc::clone(shared);
         let shelf = Rc::clone(shared);
+        let layout: Rc<RefCell<PlaylistLayout>> = Rc::default();
+        let pins = Rc::clone(&layout);
         let state = Self {
             playlists: Loaded::default(),
             albums: Loaded::default(),
             artists: Loaded::default(),
             filter: RefCell::default(),
+            layout,
             liked_songs: Rc::new(Card {
                 kind: CardKind::Playlist,
                 id: String::new(),
@@ -62,8 +70,14 @@ impl LibraryState {
                 playlist: None,
             }),
             all_playlists: Cell::new(false),
-            rows: Rc::new(Rows::new(move |card| {
-                rows.card_row(card, |sizes| sizes.library)
+            rows: Rc::new(Rows::new(move |card: &Card| {
+                let movable = card.kind == CardKind::Playlist && card.uri != links::LIKED;
+                CardRow {
+                    movable,
+                    pinned: movable && arranging::is_pinned(&pins.borrow(), &card.id),
+                    takes_songs: card.editable || card.uri == links::LIKED,
+                    ..rows.card_row(card, |sizes| sizes.library)
+                }
             })),
             shelf: Rc::new(Rows::new(move |card| {
                 shelf.card_row(card, |sizes| sizes.card)
@@ -101,6 +115,7 @@ impl LibraryState {
             shown.push(Rc::clone(&self.liked_songs));
         }
         shown.extend(filter.apply(
+            &self.layout.borrow(),
             &self.playlists.cards.borrow(),
             &self.albums.cards.borrow(),
             &self.artists.cards.borrow(),
@@ -109,6 +124,10 @@ impl LibraryState {
         self.rows.show(shown);
         self.shelf.show(self.playlists.cards.borrow().clone());
         changed
+    }
+
+    pub fn liked_songs(&self) -> Rc<Card> {
+        Rc::clone(&self.liked_songs)
     }
 
     pub fn playlists(&self) -> Vec<Rc<Card>> {
@@ -145,6 +164,27 @@ impl LibraryState {
             })
     }
 
+    pub fn is_pinned(&self, id: &str) -> bool {
+        arranging::is_pinned(&self.layout.borrow(), id)
+    }
+
+    /// Checks whether a playlist can move up or down by one.
+    pub fn can_shift(&self, id: &str, by: i32) -> bool {
+        let layout = self.layout.borrow();
+        arranging::can_shift(&layout, &self.loose(&layout), id, by)
+    }
+
+    fn loose(&self, layout: &PlaylistLayout) -> Vec<Rc<Card>> {
+        let filter = self.filter.borrow();
+        filter.loose(layout, &self.playlists.cards.borrow())
+    }
+
+    /// Returns true if a pinned playlist may be on a page that hasn't loaded.
+    fn misses_pinned(&self) -> bool {
+        let layout = self.layout.borrow();
+        layout.pinned.iter().any(|id| self.playlist(id).is_none())
+    }
+
     pub fn refresh(&self, matches: impl Fn(&Card) -> bool + Copy) {
         self.rows.refresh(matches);
         self.shelf.refresh(matches);
@@ -176,7 +216,14 @@ impl Ui {
         }));
         library.on_pick_sort(self.on_value(|ui, sort: Sort| {
             ui.change_filter(|filter| filter.sort = sort);
+            ui.change_preferences(|preferences| preferences.own_order = sort == Sort::Own);
         }));
+        let ui = Rc::clone(self);
+        library.on_shift(move |index, by| {
+            if let Some(card) = ui.library.rows.get(index) {
+                ui.shift_playlist(&card.id, by);
+            }
+        });
         library.on_search(self.on_value(|ui, text: SharedString| {
             ui.change_filter(|filter| filter.text = text.into());
         }));
@@ -184,6 +231,94 @@ impl Ui {
         let playlists = window.global::<Playlists>();
         playlists.set_rows(ModelRc::from(Rc::clone(&self.library.shelf)));
         playlists.on_need_more(self.on(|ui| ui.load_shelf(Shelf::Playlists)));
+    }
+
+    /// Uses the pins and the order that were saved.
+    pub fn apply_layout(&self, layout: PlaylistLayout) {
+        self.library.layout.replace(layout);
+        if self.preferences.get().own_order {
+            self.change_filter(|filter| filter.sort = Sort::Own);
+        }
+        self.library.show();
+    }
+
+    pub(super) fn pin_playlist(&self, id: &str, pinned: bool) {
+        self.arrange(id, |layout, _, _| {
+            arranging::set_pinned(layout, id, pinned);
+            Some(Arranged::Pins)
+        });
+    }
+
+    pub(super) fn shift_playlist(&self, id: &str, by: i32) {
+        self.arrange(id, |layout, _, loose| {
+            arranging::shift(layout, loose, id, by)
+        });
+    }
+
+    /// Moves a playlist in front of a row of the library.
+    pub(super) fn drop_playlist(&self, id: &str, line: usize) {
+        self.arrange(id, |layout, rows, loose| {
+            Some(arranging::drop_at(layout, rows, loose, id, line))
+        });
+    }
+
+    /// Changes the arrangement, saves it and selects the playlist.
+    fn arrange(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut PlaylistLayout, &[Rc<Card>], &[Rc<Card>]) -> Option<Arranged>,
+    ) {
+        let mut layout = self.library.layout.borrow().clone();
+        let loose = self.library.loose(&layout);
+        let arranged = change(&mut layout, &self.library.rows.items(), &loose);
+        let Some(arranged) = arranged else { return };
+        if layout.pinned.len() > PlaylistLayout::MAX_PINNED {
+            let limit = PlaylistLayout::MAX_PINNED;
+            return self.show_error(&format!("You can pin up to {limit} playlists."));
+        }
+        if *self.library.layout.borrow() != layout {
+            self.library.layout.replace(layout.clone());
+            self.run(Command::SavePlaylistLayout(layout));
+        }
+        let own_order = arranged == Arranged::Order;
+        if own_order && self.library.filter.borrow().sort != Sort::Own {
+            self.change_filter(|filter| filter.sort = Sort::Own);
+            self.change_preferences(|preferences| preferences.own_order = true);
+        }
+        self.library.show();
+        self.library.rows.refresh(|card| card.id == id);
+        let row = {
+            let rows = self.library.rows.items();
+            rows.iter().position(|card| card.id == id)
+        };
+        if let Some(row) = row.and_then(|row| i32::try_from(row).ok()) {
+            self.with_window(|window| window.global::<Library>().set_selected(row));
+        }
+        self.explain_order();
+    }
+
+    fn explain_order(&self) {
+        if !self.preferences.get().order_explained {
+            self.toast("Pins and your own order only exist in Spowify.");
+            self.change_preferences(|preferences| preferences.order_explained = true);
+        }
+    }
+
+    /// Takes a playlist out of the library.
+    pub(super) fn drop_from_library(&self, id: &str) {
+        let playlists = &self.library.playlists;
+        let before = playlists.cards.borrow().len();
+        playlists.cards.borrow_mut().retain(|card| card.id != id);
+        if playlists.cards.borrow().len() < before {
+            playlists.pages.borrow_mut().shrank(1);
+        }
+        if self.library.is_pinned(id) {
+            arranging::set_pinned(&mut self.library.layout.borrow_mut(), id, false);
+            let layout = self.library.layout.borrow().clone();
+            self.run(Command::SavePlaylistLayout(layout));
+        }
+        self.library.show();
+        self.playlists_changed();
     }
 
     fn change_filter(&self, change: impl FnOnce(&mut LibraryFilter)) {
@@ -262,7 +397,7 @@ impl Ui {
                     self.load_library();
                 }
                 if shelf == Shelf::Playlists {
-                    if self.library.all_playlists.get() {
+                    if self.library.all_playlists.get() || self.library.misses_pinned() {
                         self.load_shelf(Shelf::Playlists);
                     }
                     self.playlists_changed();
@@ -334,6 +469,19 @@ impl Ui {
         }
         self.library.show();
         self.playlists_changed();
+    }
+
+    /// Redraws a playlist's picture everywhere.
+    pub(super) fn redraw_playlist(&self, uri: &str) {
+        self.library.refresh(|card| card.uri == uri);
+        let is_it = |card: &Card| card.uri == uri;
+        self.home.tiles.refresh(is_it);
+        self.discover.refresh_cards(is_it);
+        self.search.refresh_cards(is_it);
+        self.saving.rows.refresh(|spot| is_it(&spot.card));
+        self.show_page_cover();
+        self.show_carry_cover();
+        self.show_best();
     }
 
     fn playlists_changed(&self) {

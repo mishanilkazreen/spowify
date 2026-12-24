@@ -56,7 +56,7 @@ export component Fitting {
     }
 }
 
-// One row of cards with arrows for the rest.
+// One row of cards. The arrows move it by a full view, and Shift with the wheel by one card.
 export component CardShelf inherits VerticalLayout {
     in property <string> title;
     // What the cards are, for the labels of the arrows.
@@ -65,10 +65,25 @@ export component CardShelf inherits VerticalLayout {
     in property <bool> can-show-all;
     callback show-all();
     callback near-end();
+    // The card at the left edge.
     property <int> first;
+    property <int> last-first: max(0, cards.length - fit.columns);
+    property <length> step: fit.side + Theme.gap-medium;
+    // Follows `first` smoothly, as a number of cards.
+    property <float> place: min(first, last-first);
+    property <bool> glides;
+    animate place { duration: root.glides ? 220ms : 0ms; easing: ease-out; }
     // Goes back to the first card when this changes.
     in property <string> topic;
-    changed topic => { first = 0; }
+    changed topic => {
+        glides = false;
+        first = 0;
+    }
+    function move-by(count: int) {
+        glides = true;
+        first = clamp(min(first, last-first) + count, 0, last-first);
+        if (count > 0 && first + 2 * fit.columns > cards.length) { near-end(); }
+    }
     spacing: 6px;
 
     HorizontalLayout {
@@ -82,29 +97,87 @@ export component CardShelf inherits VerticalLayout {
             horizontal-stretch: 1;
             accessible-role: text;
         }
-        if root.can-show-all: TextButton { text: "Show all"; label: "Show all " + root.kind; clicked => { root.show-all(); } }
+        if root.can-show-all && root.cards.length > fit.columns: TextButton { text: "Show all"; label: "Show all " + root.kind; clicked => { root.show-all(); } }
         IconButton {
             icon: Icons.left;
             label: "Earlier " + root.kind;
             enabled: root.first > 0;
-            clicked => { root.first = max(0, root.first - fit.columns); }
+            clicked => { root.move-by(-fit.columns); }
         }
         IconButton {
             icon: Icons.right;
             label: "More " + root.kind;
-            enabled: root.first + fit.columns < root.cards.length;
-            clicked => {
-                root.first = root.first + fit.columns;
-                if (root.first + 2 * fit.columns > root.cards.length) { root.near-end(); }
+            enabled: root.first < root.last-first;
+            clicked => { root.move-by(fit.columns); }
+        }
+    }
+    // Shown between the title and the cards.
+    @children
+    TouchArea {
+        height: fit.side + 46px;
+        // How far the wheel has moved since the last step.
+        property <length> turned;
+        scroll-event(event) => {
+            let sideways = abs(event.delta-x) > abs(event.delta-y);
+            if (!sideways && !event.modifiers.shift) {
+                return reject;
+            }
+            let moved = sideways ? event.delta-x : event.delta-y;
+            // A new direction starts again.
+            turned = (moved > 0px) != (turned > 0px) ? moved : turned + moved;
+            // One notch of a wheel is 60 pixels.
+            let steps = turned > 0px ? floor(turned / 60px) : ceil(turned / 60px);
+            if (steps != 0) {
+                turned -= steps * 60px;
+                root.move-by(-steps);
+            }
+            accept
+        }
+        Rectangle {
+            x: 0px;
+            width: fit.columns * root.step - Theme.gap-medium;
+            clip: true;
+            for i in root.cards.length: Rectangle {
+                x: (i - root.place) * root.step;
+                width: fit.side;
+                // Only the cards in view exist, so that only their covers load.
+                if i > root.place - 1 && i < root.place + fit.columns: ItemCard {
+                    card: root.cards[i];
+                    side: fit.side;
+                }
             }
         }
     }
-    HorizontalLayout {
-        spacing: Theme.gap-medium;
-        alignment: start;
-        for i in min(fit.columns, max(0, root.cards.length - root.first)): ItemCard {
-            card: root.cards[root.first + i];
-            side: fit.side;
+}
+
+// Cards in as many columns as fit, for long lists.
+export component CardGrid inherits Rectangle {
+    in property <string> label;
+    in property <[CardRow]> cards;
+    // Goes back to the start when this changes.
+    in property <string> topic;
+    changed topic => { area.content-y = 0px; }
+    callback near-end();
+    fit := Fitting { space: root.width - Theme.gap-large; width: 0px; height: 0px; }
+    area := ListView {
+        accessible-role: list;
+        accessible-label: root.label;
+        changed content-y => { self.check-end(); }
+        // Shorter lists may still fit after more cards have loaded.
+        changed content-height => { self.check-end(); }
+        function check-end() {
+            if (-self.content-y + 2 * self.visible-height > self.content-height) { root.near-end(); }
+        }
+        init => { self.check-end(); }
+        for line in ceil(root.cards.length / fit.columns): HorizontalLayout {
+            height: fit.side + 46px + Theme.gap-large;
+            padding-bottom: Theme.gap-large;
+            spacing: Theme.gap-medium;
+            alignment: start;
+            for i in min(fit.columns, root.cards.length - line * fit.columns): ItemCard {
+                card: root.cards[line * fit.columns + i];
+                side: fit.side;
+            }
         }
     }
 }
@@ -115,26 +188,5 @@ export component PlaylistsPage inherits VerticalLayout {
     spacing: Theme.gap-medium;
 
     Label { text: "Your playlists"; font-size: Theme.text-title; font-weight: Theme.bold; }
-    Rectangle {
-        fit := Fitting { space: root.width - 2 * Theme.gap-large; width: 0px; height: 0px; }
-        ListView {
-            accessible-role: list;
-            accessible-label: "Your playlists";
-            changed content-y => { self.check-end(); }
-            function check-end() {
-                if (-self.content-y + 2 * self.visible-height > self.content-height) { Playlists.need-more(); }
-            }
-            init => { self.check-end(); }
-            for line in ceil(Playlists.rows.length / fit.columns): HorizontalLayout {
-                height: fit.side + 46px + Theme.gap-large;
-                padding-bottom: Theme.gap-large;
-                spacing: Theme.gap-medium;
-                alignment: start;
-                for i in min(fit.columns, Playlists.rows.length - line * fit.columns): ItemCard {
-                    card: Playlists.rows[line * fit.columns + i];
-                    side: fit.side;
-                }
-            }
-        }
-    }
+    CardGrid { label: "Your playlists"; cards: Playlists.rows; near-end => { Playlists.need-more(); } }
 }

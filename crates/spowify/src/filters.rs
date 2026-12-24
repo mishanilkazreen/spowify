@@ -1,13 +1,16 @@
 //! Filters and sorts the library and the songs in a playlist.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
+use spowify_core::PlaylistLayout;
 use spowify_core::spotify::{Card, TrackRow};
 
+use crate::arranging::is_pinned;
 use crate::{Kind, Order, Sort};
 
 /// Checks whether `haystack` contains every word of `text`, ignoring case.
-fn matches(haystack: &str, text: &str) -> bool {
+pub fn matches(haystack: &str, text: &str) -> bool {
     let haystack = haystack.to_lowercase();
     text.to_lowercase()
         .split_whitespace()
@@ -46,33 +49,58 @@ impl LibraryFilter {
 
     /// Returns true if every card must be loaded before the filter gives correct results.
     pub fn needs_everything(&self) -> bool {
-        self.sort == Sort::Name || !self.text.trim().is_empty()
+        self.sort != Sort::Spotify || !self.text.trim().is_empty()
     }
 
     pub fn shows(&self, name: &str) -> bool {
         matches(name, &self.text)
     }
 
+    /// Returns the matching cards, with the pinned playlists first.
     pub fn apply(
         &self,
+        layout: &PlaylistLayout,
         playlists: &[Rc<Card>],
         albums: &[Rc<Card>],
         artists: &[Rc<Card>],
     ) -> Vec<Rc<Card>> {
         let part = |wanted: bool, cards| -> &[Rc<Card>] { if wanted { cards } else { &[] } };
-        let mut shown: Vec<_> = part(self.wants_playlists(), playlists)
-            .iter()
-            .filter(|card| self.kind != Kind::Mine || card.owned)
-            .chain(part(self.wants_albums(), albums))
-            .chain(part(self.wants_artists(), artists))
-            .filter(|card| self.shows(&card.name))
-            .cloned()
-            .collect();
+        let playlists = part(self.wants_playlists(), playlists);
+        let mut shown = pinned(layout, playlists);
+        let on_top = shown.len();
+        shown.extend(self.loose(layout, playlists));
+        shown.extend_from_slice(part(self.wants_albums(), albums));
+        shown.extend_from_slice(part(self.wants_artists(), artists));
         if self.sort == Sort::Name {
-            shown.sort_by_cached_key(|card| card.name.to_lowercase());
+            shown[on_top..].sort_by_cached_key(|card| card.name.to_lowercase());
         }
+        shown.retain(|card| (self.kind != Kind::Mine || card.owned) && self.shows(&card.name));
         shown
     }
+
+    /// Returns the playlists that aren't pinned, sorted but not filtered.
+    pub fn loose(&self, layout: &PlaylistLayout, playlists: &[Rc<Card>]) -> Vec<Rc<Card>> {
+        let mut loose: Vec<_> = playlists
+            .iter()
+            .filter(|card| !is_pinned(layout, &card.id))
+            .cloned()
+            .collect();
+        match self.sort {
+            Sort::Spotify => {}
+            Sort::Name => loose.sort_by_cached_key(|card| card.name.to_lowercase()),
+            Sort::Own => {
+                let places: HashMap<_, _> = layout.order.iter().zip(1..).collect();
+                // Playlists without a place are new, so they come first.
+                loose.sort_by_key(|card| places.get(&card.id).copied().unwrap_or(0));
+            }
+        }
+        loose
+    }
+}
+
+fn pinned(layout: &PlaylistLayout, playlists: &[Rc<Card>]) -> Vec<Rc<Card>> {
+    let find = |id: &String| playlists.iter().find(|card| card.id == *id).cloned();
+    layout.pinned.iter().filter_map(find).collect()
 }
 
 /// The search text and sort order of a playlist page.
@@ -153,13 +181,17 @@ mod tests {
     }
 
     fn names(filter: &LibraryFilter) -> Vec<String> {
+        names_in(filter, &PlaylistLayout::default())
+    }
+
+    fn names_in(filter: &LibraryFilter, layout: &PlaylistLayout) -> Vec<String> {
         let playlists = [
             card(CardKind::Playlist, "Moss", true),
             card(CardKind::Playlist, "birch road", false),
         ];
         let albums = [card(CardKind::Album, "Amber Road", false)];
         let artists = [card(CardKind::Artist, "Cole", false)];
-        let shown = filter.apply(&playlists, &albums, &artists);
+        let shown = filter.apply(layout, &playlists, &albums, &artists);
         shown.iter().map(|card| card.name.clone()).collect()
     }
 
@@ -191,6 +223,30 @@ mod tests {
         assert_eq!(names(&filter), ["Amber Road", "birch road"]);
         filter.text = "road bir".into();
         assert_eq!(names(&filter), ["birch road"]);
+    }
+
+    #[test]
+    fn pinned_playlists_stay_on_top_and_new_ones_lead_the_own_order() {
+        let mut layout = PlaylistLayout {
+            pinned: vec!["gone".into(), "birch road".into()],
+            order: Vec::new(),
+        };
+        let mut filter = LibraryFilter {
+            sort: Sort::Name,
+            ..LibraryFilter::default()
+        };
+        assert_eq!(
+            names_in(&filter, &layout),
+            ["birch road", "Amber Road", "Cole", "Moss"]
+        );
+
+        layout.pinned.clear();
+        layout.order.push("Moss".into());
+        filter.sort = Sort::Own;
+        assert_eq!(
+            names_in(&filter, &layout),
+            ["birch road", "Moss", "Amber Road", "Cole"]
+        );
     }
 
     #[test]
