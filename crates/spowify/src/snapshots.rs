@@ -32,8 +32,8 @@ use crate::frame::WindowInput;
 use crate::mock::{self, Mock, Scenario, album, artist, playlist, track_row};
 use crate::ui::Ui;
 use crate::{
-    AppWindow, Artist, Burrow, Dialogs, Library, Lyrics, Nav, Page, ReleaseKind, Search, Setup,
-    Side, Songs,
+    AppWindow, Artist, Burrow, Dialogs, Library, Lyrics, Nav, Options, Page, ReleaseKind, Search,
+    Setup, Side, Songs,
 };
 
 /// Longer than the pauses before covers reload and searches start.
@@ -772,7 +772,66 @@ const HALFWAY: [Halfway; 10] = [
 /// Screens that are drawn once: the name, scenario, theme and size.
 type Screen = (&'static str, Scenario, bool, LogicalSize, Arrange);
 
-const ONCE: [Screen; 59] = [
+const ONCE: [Screen; 66] = [
+    ("settings-dark", Scenario::Ready, true, FULL, |scene| {
+        scene.open(Page::Settings);
+    }),
+    ("settings-player", Scenario::Ready, true, FULL, |scene| {
+        scene.open(Page::Settings);
+        scene.press("Jump to Player");
+    }),
+    (
+        "settings-player-small",
+        Scenario::Ready,
+        false,
+        SMALL,
+        |scene| {
+            scene.open(Page::Settings);
+            scene.press("Jump to Player");
+        },
+    ),
+    ("settings-library", Scenario::Ready, false, FULL, |scene| {
+        scene.open(Page::Settings);
+        scene.press("Jump to Library");
+    }),
+    (
+        "settings-theme-dark",
+        Scenario::Ready,
+        true,
+        FULL,
+        |scene| {
+            scene.open(Page::Settings);
+            let options = scene.window.global::<Options>();
+            options.invoke_apply_theme(
+            r##"{"name": "Plum", "base": "dark", "colors": {"background": "#1b1422", "surface": "#261c30", "selected": "#453256", "accent": "#c678dd", "on-accent": "#1b1422"}}"##.into(),
+        );
+        },
+    ),
+    (
+        "settings-theme-light",
+        Scenario::Ready,
+        false,
+        FULL,
+        |scene| {
+            scene.open(Page::Settings);
+            let options = scene.window.global::<Options>();
+            options.invoke_apply_theme(
+            r##"{"name": "Sand", "base": "light", "colors": {"background": "#fbf6ee", "surface": "#f1e8d8", "accent": "#d9822b"}}"##.into(),
+        );
+        },
+    ),
+    (
+        "settings-theme-error",
+        Scenario::Ready,
+        true,
+        SMALL,
+        |scene| {
+            scene.open(Page::Settings);
+            scene.press("Jump to Display");
+            let options = scene.window.global::<Options>();
+            options.invoke_apply_theme(r#"{"base": "dim"}"#.into());
+        },
+    ),
     ("tip-repeat", Scenario::Ready, true, SMALL, |scene| {
         scene.show_tip(|label| label.starts_with("Repeat"));
     }),
@@ -1050,7 +1109,7 @@ fn failure(message: &str) -> AppError {
 }
 
 /// Every step and state of the setup. Each scene starts at the welcome.
-const SETUP: [(&str, Arrange); 25] = [
+const SETUP: [(&str, Arrange); 24] = [
     ("welcome", |_| {}),
     ("app", |scene| scene.press("Get started")),
     ("app-wrong", |scene| {
@@ -1160,10 +1219,6 @@ const SETUP: [(&str, Arrange); 25] = [
     ("key-again", |scene| {
         scene.status(true, pairing());
         scene.window.global::<Setup>().invoke_edit_key();
-    }),
-    ("later-home", |scene| {
-        scene.status(true, SoloistStatus::NotInstalled);
-        scene.press("Do this later");
     }),
 ];
 
@@ -1464,6 +1519,35 @@ impl Painter {
             renderer.render(&mut self.pixels, self.width);
         });
     }
+}
+
+#[test]
+#[ignore = "measures how long the setup's backdrop takes"]
+fn time_backdrop() {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    let platform = Headless {
+        screen: Rc::clone(&screen),
+        clock: Clock::Real(Instant::now()),
+    };
+    slint::platform::set_platform(Box::new(platform)).expect("platform");
+    let mut scene = Scene::new(Scenario::Setup);
+    screen.set_size(FULL);
+    let mut painter = Painter::new(&screen, FULL);
+    scene.window.show().expect("shown");
+    scene.start();
+    scene.settle();
+
+    let (mut drawn, mut painted) = (Vec::new(), Vec::new());
+    for _ in 0..100 {
+        let started = Instant::now();
+        scene.window.global::<Setup>().invoke_drift(0.04);
+        drawn.push(started.elapsed());
+        let started = Instant::now();
+        painter.paint();
+        painted.push(started.elapsed());
+    }
+    report("Drawing the colours", drawn);
+    report("Repainting the window", painted);
 }
 
 fn report(what: &str, mut times: Vec<Duration>) {

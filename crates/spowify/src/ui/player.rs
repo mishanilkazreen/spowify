@@ -140,6 +140,7 @@ impl Ui {
         self.context_changed(context);
         self.remember_heard();
         self.show_playback();
+        self.show_quality(self.player.borrow().quality);
         self.show_page_playing();
         self.show_artist_playing();
         self.show_queue();

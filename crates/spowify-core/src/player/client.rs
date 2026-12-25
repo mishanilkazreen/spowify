@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
 
 use super::Player;
-use super::process::{Config, Control};
+use super::process::{Config, Control, Launch};
 use super::protocol::{Command, Event, queue_from};
 use crate::error::{AppError, ErrorKind, Result};
 use crate::model::{PlayerState, Queue, RepeatMode, SoloistStatus};
@@ -39,7 +39,9 @@ pub struct Soloist {
 
 /// State shared by the handle, the supervisor and the session.
 pub(super) struct Shared {
-    pub(super) device_name: String,
+    launch: Mutex<Launch>,
+    /// The volume Soloist last reported, which survives restarts.
+    volume: Mutex<Option<u8>>,
     /// The name Soloist says it uses, which can differ after a rename.
     reported_name: Mutex<Option<String>>,
     pub(super) state: watch::Sender<PlayerState>,
@@ -84,7 +86,8 @@ impl Shared {
         pairing_grace: Duration,
     ) -> Self {
         Self {
-            device_name,
+            launch: Mutex::new(Launch::named(device_name)),
+            volume: Mutex::default(),
             reported_name: Mutex::default(),
             state: watch::Sender::default(),
             queue: watch::Sender::default(),
@@ -96,6 +99,40 @@ impl Shared {
             reply_timeout,
             pairing_grace,
         }
+    }
+
+    pub(super) fn launch(&self) -> Launch {
+        self.launch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn device_name(&self) -> String {
+        self.launch().device_name
+    }
+
+    /// Sets the options for the next start and returns true if they changed.
+    pub(super) fn replace_launch(&self, launch: Launch) -> bool {
+        let mut current = self.launch.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = *current != launch;
+        *current = launch;
+        changed
+    }
+
+    pub(super) fn last_volume(&self) -> Option<u8> {
+        *self.volume.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn remember_volume(&self, volume: u8) {
+        *self.volume.lock().unwrap_or_else(PoisonError::into_inner) = Some(volume);
+    }
+
+    pub(super) fn forget_reported_name(&self) {
+        *self
+            .reported_name
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     pub(super) fn set_status(&self, status: SoloistStatus) {
@@ -210,7 +247,7 @@ impl Session<'_> {
                 () = at(self.pairing_due) => {
                     self.pairing_due = None;
                     self.shared.set_status(SoloistStatus::NeedsPairing {
-                        device_name: self.shared.device_name.clone(),
+                        device_name: self.shared.device_name(),
                     });
                 }
             }
@@ -287,7 +324,12 @@ impl Session<'_> {
                     .unwrap_or_else(PoisonError::into_inner) = device_name;
                 return self.receive_auth(logged_in, is_active).await;
             }
-            Event::PlaybackState(snapshot) => state.send_modify(|state| snapshot.apply(state)),
+            Event::PlaybackState(snapshot) => {
+                if let Some(volume) = snapshot.volume() {
+                    self.shared.remember_volume(volume);
+                }
+                state.send_modify(|state| snapshot.apply(state));
+            }
             Event::PositionSync { position } => state.send_modify(|state| position.apply(state)),
             Event::TrackChanged { item } => {
                 state.send_modify(|state| state.track = item.and_then(|item| item.into_track()));
@@ -295,7 +337,10 @@ impl Session<'_> {
             Event::PlaybackChanged { status } => {
                 state.send_modify(|state| state.status = status.into());
             }
-            Event::VolumeChanged { volume } => state.send_modify(|state| state.volume = volume),
+            Event::VolumeChanged { volume } => {
+                self.shared.remember_volume(volume);
+                state.send_modify(|state| state.volume = volume);
+            }
             Event::DeviceChanged { is_active } => {
                 state.send_modify(|state| state.active = is_active);
             }
@@ -337,7 +382,7 @@ impl Session<'_> {
 
         self.pairing_due = None;
         self.shared.set_status(SoloistStatus::Ready {
-            device_name: self.shared.device_name.clone(),
+            device_name: self.shared.device_name(),
         });
         self.shared
             .state
@@ -376,7 +421,7 @@ impl Soloist {
         reported
             .clone()
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| self.shared.device_name.clone())
+            .unwrap_or_else(|| self.shared.device_name())
     }
 
     async fn request(&self, commands: Vec<Command>) -> Result<()> {
@@ -396,8 +441,8 @@ impl Soloist {
 }
 
 impl Player for Soloist {
-    fn device_name(&self) -> &str {
-        &self.shared.device_name
+    fn device_name(&self) -> String {
+        self.shared.device_name()
     }
 
     fn state(&self) -> watch::Receiver<PlayerState> {

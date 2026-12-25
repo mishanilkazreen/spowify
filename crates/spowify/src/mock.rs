@@ -14,6 +14,7 @@ use spowify_core::lyrics::{Line, Lyrics, Song};
 use spowify_core::model::{
     NamedRef, PlaybackStatus, PlayerState, Queue, QueueEntry, QueueSource, SoloistStatus, Track,
 };
+use spowify_core::player::AudioOutput;
 use spowify_core::spotify::{
     AccountProblem, AlbumDetail, AlbumKind, ArtistDetail, ArtistFacts, Card, CardKind,
     ConnectDevice, HeardTrack, Page, PlayRequest, Playback, PlaylistAbout, PlaylistCover,
@@ -24,7 +25,7 @@ use spowify_core::{ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
 use spowify_extras::{Artist, PopularSong};
 use tokio::sync::watch;
 
-use crate::backend::{Backend, Command, FoundLyrics, Plays, SongEdit};
+use crate::backend::{Backend, Command, FoundLyrics, Plays, SongEdit, SystemOptions};
 use crate::covers::Fetch;
 use crate::format::now_ms;
 
@@ -480,6 +481,16 @@ pub struct Mock {
     extras_account: Mutex<Option<String>>,
     /// How often the extra features were turned on.
     extras_accepted: AtomicU32,
+    /// What the settings changed about the player and the computer.
+    options: Mutex<Options>,
+}
+
+#[derive(Default)]
+struct Options {
+    device_name: Option<String>,
+    audio_device: Option<String>,
+    theme: Option<String>,
+    autostart: bool,
 }
 
 fn device(id: &str, name: &str, kind: &str) -> ConnectDevice {
@@ -564,6 +575,7 @@ impl Mock {
             }),
             extras_account: Mutex::default(),
             extras_accepted: AtomicU32::new(0),
+            options: Mutex::default(),
             first_run: scenario == Scenario::Setup,
         };
         if signed_in {
@@ -825,6 +837,30 @@ impl Backend for Mock {
 
     async fn playlist_layout(&self) -> PlaylistLayout {
         PlaylistLayout::default()
+    }
+
+    async fn custom_theme(&self) -> Option<String> {
+        lock(&self.options).theme.clone()
+    }
+
+    async fn system_options(&self) -> SystemOptions {
+        let options = lock(&self.options);
+        let output = |id: &str, name: &str| AudioOutput {
+            id: id.into(),
+            name: name.into(),
+        };
+        SystemOptions {
+            device_name: options
+                .device_name
+                .clone()
+                .unwrap_or_else(|| DEVICE_NAME.into()),
+            outputs: vec![
+                output("speakers", "Speakers (Realtek Audio)"),
+                output("headphones", "Headphones (USB DAC)"),
+            ],
+            audio_device: options.audio_device.clone(),
+            autostart: Some(options.autostart),
+        }
     }
 
     async fn profile(&self) -> Result<Profile> {
@@ -1250,6 +1286,15 @@ impl Backend for Mock {
             | Command::OpenHelp(_)
             | Command::SavePreferences(_)
             | Command::SavePlaylistLayout(_) => {}
+            Command::RenameDevice(name) => {
+                lock(&self.options).device_name = Some(name.clone());
+                self.set_up(|status| {
+                    status.soloist = SoloistStatus::Ready { device_name: name };
+                });
+            }
+            Command::SetAudioDevice(id) => lock(&self.options).audio_device = id,
+            Command::SaveTheme(json) => lock(&self.options).theme = json,
+            Command::SetAutostart(enabled) => lock(&self.options).autostart = enabled,
         }
         Ok(())
     }

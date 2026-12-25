@@ -36,6 +36,8 @@ pub fn web_address(uri: &str) -> Option<String> {
 
 pub fn help_address(page: HelpPage) -> &'static str {
     match page {
+        HelpPage::Author => "https://github.com/mishanilkazreen",
+        HelpPage::Contributors => "https://github.com/mishanilkazreen/spowify/graphs/contributors",
         HelpPage::Dashboard => "https://developer.spotify.com/dashboard",
         HelpPage::SoloistKey => "https://developer.spotify.com/dashboard/soloist",
         HelpPage::Premium => "https://www.spotify.com/premium/",

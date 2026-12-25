@@ -322,7 +322,7 @@ impl Ui {
         self.playlists_changed();
     }
 
-    fn change_filter(&self, change: impl FnOnce(&mut LibraryFilter)) {
+    pub(super) fn change_filter(&self, change: impl FnOnce(&mut LibraryFilter)) {
         change(&mut self.library.filter.borrow_mut());
         self.library.show();
         self.with_window(|window| {

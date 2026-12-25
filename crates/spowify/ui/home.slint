@@ -4,7 +4,7 @@ import { Button, CardPlay, Cover, Detail, Label, Placeholder, PlayButton, Press,
 import { CardShelf } from "cards.slint";
 import { SongGrid } from "song_row.slint";
 import { PlayingMark } from "playing.slint";
-import { BecauseRow, CardRow, Home, Nav, Page, PartState, Playlists, Setup, Side, SoloistStage } from "state.slint";
+import { BecauseRow, CardRow, Home, Nav, Page, PartState, Playlists, Setup, Side } from "state.slint";
 
 component CarryOn inherits Press {
     property <color> tint: Theme.tinted(Home.carry-tint);
@@ -152,18 +152,6 @@ export component HomePage inherits Rectangle {
             padding-top: Theme.gap-medium;
             spacing: Theme.gap-section;
             alignment: start;
-            if Setup.player-later && Setup.soloist != SoloistStage.ready: HorizontalLayout {
-                spacing: Theme.gap-medium;
-                cross-axis-alignment: center;
-                Text {
-                    horizontal-stretch: 1;
-                    text: "Music can't play here until the player is set up.";
-                    color: Theme.text;
-                    font-size: Theme.text-size;
-                    wrap: word-wrap;
-                }
-                Button { text: "Finish setting up the player"; primary: true; clicked => { Setup.resume(); } }
-            }
             VerticalLayout {
                 spacing: Theme.gap;
                 if Home.can-carry-on: CarryOn { }

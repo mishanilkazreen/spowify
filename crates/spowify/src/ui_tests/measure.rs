@@ -79,6 +79,7 @@ fn name(request: &Request) -> &'static str {
         Request::TopArtists => "TopArtists",
         Request::CheckAccount => "CheckAccount",
         Request::Devices => "Devices",
+        Request::SystemOptions => "SystemOptions",
         Request::Playback => "Playback",
         Request::Do(_) => "Do",
         Request::NowArtist(_) => "NowArtist",

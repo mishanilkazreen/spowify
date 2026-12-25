@@ -17,6 +17,7 @@ use super::client::{Shared, Soloist, connect, run_session};
 use super::install::{self, Build, Staged};
 use crate::error::{AppError, ErrorKind, Result};
 use crate::model::{PlaybackStatus, SoloistStatus};
+use crate::settings::Normalization;
 
 const EXIT_EXPIRED: i32 = 10;
 const EXIT_FAILURE: i32 = 1;
@@ -38,9 +39,29 @@ pub struct Config {
     /// Holds the key and session. Updates replace the program's folder, so keep this outside it.
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
+    pub launch: Launch,
+}
+
+/// The options that Soloist only reads when it starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
     pub device_name: String,
+    /// The ID of the sound output. `None` uses the system's default.
+    pub audio_device: Option<String>,
+    pub normalization: Normalization,
     /// The cache limit, at least 100. `None` means no limit.
     pub cache_size_mb: Option<u32>,
+}
+
+impl Launch {
+    pub(super) fn named(device_name: String) -> Self {
+        Self {
+            device_name,
+            audio_device: None,
+            normalization: Normalization::default(),
+            cache_size_mb: None,
+        }
+    }
 }
 
 pub(super) enum Control {
@@ -58,7 +79,8 @@ pub(super) enum Control {
 impl Soloist {
     /// Starts Soloist and keeps it running. Call [`Soloist::shutdown`] before the app exits.
     pub async fn start(config: Config) -> Self {
-        let shared = Arc::new(Shared::new(config.device_name.clone()));
+        let shared = Arc::new(Shared::new(config.launch.device_name.clone()));
+        shared.replace_launch(config.launch.clone());
         let (control, messages) = mpsc::channel(8);
         let config = Arc::new(config);
         let supervisor = Supervisor {
@@ -93,6 +115,14 @@ impl Soloist {
 
     pub async fn restart(&self) -> Result<()> {
         self.tell(Control::Restart).await
+    }
+
+    /// Restarts Soloist with new options, if they differ from the current ones. The volume is kept.
+    pub async fn relaunch(&self, launch: Launch) -> Result<()> {
+        if !self.shared.replace_launch(launch) {
+            return Ok(());
+        }
+        self.restart().await
     }
 
     /// Stops Soloist and waits until the process has ended.
@@ -258,9 +288,13 @@ impl Supervisor {
             let _ = tokio::fs::remove_file(data_dir.join(name)).await;
         }
 
-        let child = daemon(&self.config)
-            .spawn()
-            .map_err(|error| format!("Could not start Soloist: {error}"))?;
+        let child = daemon(
+            &self.config,
+            &self.shared.launch(),
+            self.shared.last_volume(),
+        )
+        .spawn()
+        .map_err(|error| format!("Could not start Soloist: {error}"))?;
         let child = self.child.insert(child);
         self.shared
             .child_id
@@ -281,6 +315,7 @@ impl Supervisor {
         }
         self.shared.child_id.store(0, Ordering::SeqCst);
         self.shared.disconnect();
+        self.shared.forget_reported_name();
         self.shared.clear_playback();
     }
 
@@ -398,18 +433,33 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
-fn daemon(config: &Config) -> Command {
+fn daemon(config: &Config, launch: &Launch, volume: Option<u8>) -> Command {
     let mut daemon = command(&config.executable);
     daemon
         .arg("--device-name")
-        .arg(&config.device_name)
+        .arg(&launch.device_name)
         .args(["--ws", "127.0.0.1:0"])
         .arg("--data-dir")
         .arg(&config.data_dir)
         .arg("--cache-dir")
-        .arg(&config.cache_dir);
-    if let Some(size) = config.cache_size_mb {
+        .arg(&config.cache_dir)
+        .arg("--volume-normalization")
+        .arg(match launch.normalization {
+            Normalization::Off => "off",
+            Normalization::Quiet => "quiet",
+            Normalization::Normal => "normal",
+            Normalization::Loud => "loud",
+            Normalization::Auto => "auto",
+        });
+    if let Some(size) = launch.cache_size_mb {
         daemon.arg("--cache-size").arg(size.max(100).to_string());
+    }
+    if let Some(device) = &launch.audio_device {
+        daemon.arg("--audio-device").arg(device);
+    }
+    // Soloist starts at 40 without this.
+    if let Some(volume) = volume {
+        daemon.arg("--initial-volume").arg(volume.to_string());
     }
     daemon
 }
@@ -507,8 +557,10 @@ mod tests {
             executable: dir.path().join(executable),
             data_dir: dir.path().join("data"),
             cache_dir: dir.path().join("cache"),
-            device_name: "Test".into(),
-            cache_size_mb: Some(200),
+            launch: Launch {
+                cache_size_mb: Some(200),
+                ..Launch::named("Test".into())
+            },
         }
     }
 
@@ -669,10 +721,45 @@ mod tests {
         assert_eq!(backoff(40), Duration::from_secs(30));
     }
 
+    #[tokio::test]
+    async fn new_options_restart_soloist_once_and_keep_the_volume() {
+        let shared = Arc::new(Shared::new("Old".into()));
+        let (player, mut messages) = detached(Arc::clone(&shared));
+        shared.remember_volume(63);
+        let launch = Launch {
+            audio_device: Some("speakers".into()),
+            normalization: Normalization::Quiet,
+            ..Launch::named("Kitchen".into())
+        };
+
+        player.relaunch(launch.clone()).await.expect("asks");
+        player.relaunch(launch).await.expect("nothing to do");
+
+        assert!(matches!(messages.try_recv(), Ok(Control::Restart)));
+        assert!(messages.try_recv().is_err());
+        assert_eq!(player.device_name(), "Kitchen");
+        let dir = TempDir::new("relaunch");
+        let daemon = daemon(
+            &config(&dir, "soloist"),
+            &shared.launch(),
+            shared.last_volume(),
+        );
+        let args: Vec<_> = daemon.as_std().get_args().collect();
+        for pair in [
+            ["--device-name", "Kitchen"],
+            ["--audio-device", "speakers"],
+            ["--volume-normalization", "quiet"],
+            ["--initial-volume", "63"],
+        ] {
+            assert!(args.windows(2).any(|found| found == pair), "{pair:?}");
+        }
+    }
+
     #[test]
     fn the_key_is_never_an_argument() {
         let dir = TempDir::new("args");
-        let daemon = daemon(&config(&dir, "soloist"));
+        let config = config(&dir, "soloist");
+        let daemon = daemon(&config, &config.launch, None);
         let args: Vec<_> = daemon.as_std().get_args().collect();
         assert!(!args.iter().any(|arg| *arg == "--api-key" || *arg == "-k"));
         assert!(args.windows(2).any(|pair| pair == ["--ws", "127.0.0.1:0"]));

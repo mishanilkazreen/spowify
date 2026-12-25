@@ -12,11 +12,10 @@ use crate::error::{AppError, ErrorKind, Result};
 use crate::lyrics::Lrclib;
 use crate::model::SoloistStatus;
 use crate::paths::Paths;
-use crate::player::{self, Player, Soloist};
+use crate::player::{self, AudioOutput, Launch, Player, Soloist};
 use crate::settings::{self, ExtrasChoice, PlaylistLayout, Preferences, Settings};
 use crate::spotify::{ConnectDevice, PlayRequest, Playback, SpotifyClient};
 
-const PLAYER_CACHE_MB: u32 = 1024;
 /// How often to check whether Soloist needs an update.
 const UPDATE_POLL: Duration = Duration::from_secs(60 * 60);
 const ACTIVATE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -29,6 +28,18 @@ pub struct SetupStatus {
     pub has_client_id: bool,
     pub signed_in: bool,
     pub soloist: SoloistStatus,
+}
+
+/// What the settings show about the player besides the preferences.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayerOptions {
+    pub device_name: String,
+    pub audio_device: Option<String>,
+}
+
+/// Returns the saved preferences, for choices that are made before the app starts.
+pub fn saved_preferences(paths: &Paths) -> Preferences {
+    Settings::load(&paths.settings_file()).preferences
 }
 
 pub struct App {
@@ -63,6 +74,31 @@ async fn send_setup_status(updates: watch::Sender<Option<SetupStatus>>, app: Arc
             () = updates.closed() => return,
         }
     }
+}
+
+/// Returns how to start Soloist. An output that isn't plugged in gives the default one.
+fn launch_for(settings: &Settings, outputs: &[AudioOutput]) -> Launch {
+    let is_present = |id: &String| outputs.iter().any(|output| output.id == *id);
+    Launch {
+        device_name: settings.device_name.clone().unwrap_or_default(),
+        audio_device: settings.audio_device.clone().filter(is_present),
+        normalization: settings.preferences.normalization,
+        cache_size_mb: settings.preferences.cache_limit_mb,
+    }
+}
+
+async fn launch(settings: &Settings) -> Launch {
+    let outputs = match settings.audio_device {
+        Some(_) => list_outputs().await,
+        None => Vec::new(),
+    };
+    launch_for(settings, &outputs)
+}
+
+async fn list_outputs() -> Vec<AudioOutput> {
+    // This only fails if listing panicked.
+    let listed = tokio::task::spawn_blocking(player::audio_outputs).await;
+    listed.unwrap_or_default()
 }
 
 /// Saves the key from `.env` the first time Soloist asks for one.
@@ -193,10 +229,13 @@ impl App {
         let settings_path = paths.settings_file();
         let mut settings = Settings::load(&settings_path);
         let computer = gethostname::gethostname();
-        let device_name =
-            settings::device_name(settings.device_name.as_deref(), &computer.to_string_lossy());
+        let device_name = settings::device_name(
+            settings.device_name.as_deref(),
+            settings.device_name_chosen,
+            &computer.to_string_lossy(),
+        );
         if settings.device_name.as_ref() != Some(&device_name) {
-            settings.device_name = Some(device_name.clone());
+            settings.device_name = Some(device_name);
             // `save` logs the error.
             let _ = settings.save(&settings_path);
         }
@@ -217,8 +256,7 @@ impl App {
                 .unwrap_or_else(|| folder.join("app").join(program)),
             data_dir: folder.join("data"),
             cache_dir: folder.join("cache"),
-            device_name,
-            cache_size_mb: Some(PLAYER_CACHE_MB),
+            launch: launch(&settings).await,
         };
         let player = Soloist::start(config).await;
 
@@ -268,8 +306,63 @@ impl App {
 
     pub async fn save_preferences(&self, preferences: Preferences) -> Result<()> {
         let mut settings = self.settings.lock().await;
+        let before = settings.preferences;
         let changed = Settings {
             preferences,
+            ..settings.clone()
+        };
+        changed.save(&self.settings_path)?;
+        *settings = changed;
+        if before.normalization != preferences.normalization
+            || before.cache_limit_mb != preferences.cache_limit_mb
+        {
+            self.player.relaunch(launch(&settings).await).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn player_options(&self) -> PlayerOptions {
+        let settings = self.settings.lock().await;
+        PlayerOptions {
+            device_name: settings.device_name.clone().unwrap_or_default(),
+            audio_device: settings.audio_device.clone(),
+        }
+    }
+
+    /// Renames this device and restarts the player.
+    pub async fn rename_device(&self, name: &str) -> Result<()> {
+        let name = settings::clean_device_name(name)?;
+        let mut settings = self.settings.lock().await;
+        let changed = Settings {
+            device_name: Some(name),
+            device_name_chosen: true,
+            ..settings.clone()
+        };
+        changed.save(&self.settings_path)?;
+        *settings = changed;
+        self.player.relaunch(launch(&settings).await).await
+    }
+
+    /// Chooses the sound output, or the default one for `None`, and restarts the player.
+    pub async fn set_audio_device(&self, audio_device: Option<String>) -> Result<()> {
+        let mut settings = self.settings.lock().await;
+        let changed = Settings {
+            audio_device,
+            ..settings.clone()
+        };
+        changed.save(&self.settings_path)?;
+        *settings = changed;
+        self.player.relaunch(launch(&settings).await).await
+    }
+
+    pub async fn custom_theme(&self) -> Option<String> {
+        self.settings.lock().await.custom_theme.clone()
+    }
+
+    pub async fn save_custom_theme(&self, custom_theme: Option<String>) -> Result<()> {
+        let mut settings = self.settings.lock().await;
+        let changed = Settings {
+            custom_theme,
             ..settings.clone()
         };
         changed.save(&self.settings_path)?;
@@ -471,6 +564,28 @@ mod tests {
         })
         .await;
         (server, activated)
+    }
+
+    #[test]
+    fn an_unplugged_output_gives_the_default_one() {
+        let settings = Settings {
+            device_name: Some("Kitchen".into()),
+            audio_device: Some("dac".into()),
+            ..Settings::default()
+        };
+        let dac = AudioOutput {
+            id: "dac".into(),
+            name: "DAC".into(),
+        };
+
+        assert_eq!(
+            launch_for(&settings, &[dac]).audio_device.as_deref(),
+            Some("dac")
+        );
+        let unplugged = launch_for(&settings, &[]);
+        assert_eq!(unplugged.audio_device, None);
+        assert_eq!(unplugged.device_name, "Kitchen");
+        assert_eq!(unplugged.cache_size_mb, Some(1024));
     }
 
     #[tokio::test]

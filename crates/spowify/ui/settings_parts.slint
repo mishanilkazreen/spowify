@@ -1,0 +1,180 @@
+// The building blocks of the settings page.
+import { Theme } from "theme.slint";
+import { Area, Held } from "state.slint";
+import { Label, Pill, Press } from "controls.slint";
+
+export component Note inherits Text {
+    color: Theme.muted;
+    font-size: Theme.text-small;
+    wrap: word-wrap;
+}
+
+// A titled box of settings.
+export component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: Theme.gap;
+    Label { text: root.title; font-size: Theme.text-heading; font-weight: Theme.bold; }
+    Rectangle {
+        background: Theme.surface;
+        border-radius: Theme.radius-card;
+        VerticalLayout {
+            padding: Theme.gap-large;
+            spacing: Theme.gap-section;
+            @children
+        }
+    }
+}
+
+// A name and a short explanation, with a small control on the right.
+export component SettingRow inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> about;
+    spacing: Theme.gap-large;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: Theme.gap-tiny;
+        Label { text: root.name; font-weight: Theme.strong; }
+        if root.about != "": Note { text: root.about; }
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
+// A name and a short explanation, with a wide control below.
+export component SettingBlock inherits VerticalLayout {
+    in property <string> name;
+    in property <string> about;
+    spacing: Theme.gap;
+    VerticalLayout {
+        spacing: Theme.gap-tiny;
+        Label { text: root.name; font-weight: Theme.strong; }
+        if root.about != "": Note { text: root.about; }
+    }
+    @children
+}
+
+// A row of choices, of which one is picked.
+export component Choices inherits HorizontalLayout {
+    in property <string> name;
+    in property <[string]> options;
+    in property <int> current;
+    callback picked(int);
+    alignment: start;
+    spacing: Theme.gap-small;
+    for option[i] in options: Pill {
+        text: option;
+        label: root.name + ": " + option;
+        checked: i == root.current;
+        clicked => { root.picked(i); }
+    }
+}
+
+// One choice in a list.
+export component PickRow inherits Press {
+    in property <string> text;
+    label: text;
+    checkable: true;
+    height: Theme.control-height;
+    border-radius: Theme.radius;
+    background: root.hovered ? Theme.selected : transparent;
+    HorizontalLayout {
+        padding-left: Theme.gap;
+        padding-right: Theme.gap;
+        spacing: Theme.gap-medium;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            border-width: root.checked ? 5px : 1px;
+            border-color: root.checked ? Theme.accent : Theme.muted;
+        }
+        Label { text: root.text; accessible-role: none; }
+    }
+}
+
+// An entry in the list of sections.
+export component SectionLink inherits Press {
+    in property <string> text;
+    in property <bool> current;
+    label: "Jump to " + text;
+    height: Theme.control-height;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius;
+    background: current ? Theme.selected : root.hovered ? Theme.raised : transparent;
+    HorizontalLayout {
+        padding-left: Theme.gap-medium;
+        padding-right: Theme.gap;
+        Label { text: root.text; color: root.current ? Theme.text : Theme.muted; font-weight: Theme.strong; accessible-role: none; }
+    }
+}
+
+// A box for several lines of text.
+export component TextBox inherits Rectangle {
+    in property <string> name;
+    in property <string> placeholder;
+    in-out property <string> text <=> input.text;
+    property <Area> area: {
+        x: self.absolute-position.x,
+        y: self.absolute-position.y,
+        width: self.width,
+        height: self.height,
+    };
+    // Keeps keys such as Space from controlling playback, like in a `Field`.
+    property <bool> has-focus: input.has-focus;
+    changed has-focus => {
+        if (self.has-focus) {
+            Held.field = self.area;
+            Held.typing = true;
+        } else if (Held.field == self.area) {
+            Held.typing = false;
+        }
+    }
+    changed area => {
+        if (self.has-focus) { Held.field = self.area; }
+    }
+
+    height: 132px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.muted : Theme.border;
+    background: Theme.background;
+
+    scroll := Flickable {
+        x: Theme.gap;
+        y: Theme.gap;
+        width: parent.width - 2 * Theme.gap;
+        height: parent.height - 2 * Theme.gap;
+        content-height: max(self.height, input.preferred-height);
+        if input.text == "": Note { x: 0px; y: 0px; width: parent.width; text: root.placeholder; }
+        input := TextInput {
+            width: scroll.width;
+            height: scroll.content-height;
+            single-line: false;
+            wrap: word-wrap;
+            color: Theme.text;
+            font-size: Theme.text-small;
+            selection-background-color: Theme.accent;
+            selection-foreground-color: Theme.on-accent;
+            accessible-role: text-input;
+            accessible-label: root.name;
+            cursor-position-changed(at) => {
+                if (at.y + scroll.content-y < 0px) {
+                    scroll.content-y = -at.y;
+                } else if (at.y + scroll.content-y > scroll.height - 20px) {
+                    scroll.content-y = scroll.height - 20px - at.y;
+                }
+            }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    Held.leave-field();
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+}

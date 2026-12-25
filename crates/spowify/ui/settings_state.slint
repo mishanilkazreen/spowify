@@ -1,0 +1,51 @@
+// Data and callbacks of the settings page.
+
+export struct OutputRow {
+    id: string,
+    name: string,
+}
+
+export global Options {
+    // 0 follows the system, 1 is light, 2 is dark and 3 is the user's theme.
+    in property <int> theme-mode;
+    // The name of the saved theme, or blank without one.
+    in property <string> theme-name;
+    // The JSON of the saved theme.
+    in property <string> theme-json;
+    in property <string> theme-error;
+    in property <string> device-name;
+    in property <string> name-error;
+    // The sound outputs. Empty where the user can't choose one.
+    in property <[OutputRow]> outputs;
+    // The ID of the chosen output, or blank for the system's default.
+    in property <string> output;
+    // True if the chosen output isn't plugged in.
+    in property <bool> output-missing;
+    // Off, quiet, normal, loud and auto.
+    in property <int> normalization: 4;
+    // 200 MB, 1 GB, 4 GB and no limit.
+    in property <int> cache: 1;
+    // The quality of the song playing here, or blank.
+    in property <string> quality;
+    in property <bool> own-order;
+    in property <bool> autostart-supported;
+    in property <bool> autostart;
+    // True in builds that can draw on the GPU.
+    in property <bool> gpu-supported;
+    in property <bool> gpu;
+
+    callback opened();
+    callback set-theme(int);
+    // Return false and set the error if the text can't be used.
+    callback apply-theme(string) -> bool;
+    callback rename(string) -> bool;
+    callback remove-theme();
+    callback set-output(string);
+    callback set-normalization(int);
+    callback set-cache(int);
+    callback set-own-order(bool);
+    callback set-autostart(bool);
+    callback set-gpu(bool);
+    callback open-author();
+    callback open-contributors();
+}

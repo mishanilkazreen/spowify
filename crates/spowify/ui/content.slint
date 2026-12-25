@@ -5,7 +5,7 @@ import { PlaylistsPage } from "cards.slint";
 import { SongsPage } from "songs.slint";
 import { ArtistPage, ReleasesPage } from "artist.slint";
 import { SearchPage } from "search.slint";
-import { SetupPage } from "setup.slint";
+import { SettingsPage } from "settings.slint";
 
 export component Content inherits FocusScope {
     property <Page> page: Nav.page;
@@ -34,6 +34,6 @@ export component Content inherits FocusScope {
         if Nav.page == Page.artist: ArtistPage { }
         if Nav.page == Page.releases: ReleasesPage { }
         if Nav.page == Page.search: SearchPage { }
-        if Nav.page == Page.settings || Nav.page == Page.about: SetupPage { }
+        if Nav.page == Page.settings || Nav.page == Page.about: SettingsPage { }
     }
 }

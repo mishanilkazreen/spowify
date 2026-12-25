@@ -1,11 +1,13 @@
 import { Palette } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, ThemeColors } from "theme.slint";
 import { Shell } from "shell.slint";
 import { CoverSizes, Frame } from "state.slint";
 import { Ears } from "logo.slint";
 
-export { Theme, Ears }
+export { Theme, ThemeColors, Ears }
 export * from "state.slint";
+import { Options, OutputRow } from "settings_state.slint";
+export { Options, OutputRow }
 
 export component AppWindow inherits Window {
     title: "Spowify";

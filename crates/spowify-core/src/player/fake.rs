@@ -21,8 +21,7 @@ pub(super) fn detached(shared: Arc<Shared>) -> (Soloist, mpsc::Receiver<Control>
         executable: PathBuf::new(),
         data_dir: PathBuf::new(),
         cache_dir: PathBuf::new(),
-        device_name: shared.device_name.clone(),
-        cache_size_mb: None,
+        launch: shared.launch(),
     };
     let player = Soloist {
         shared,

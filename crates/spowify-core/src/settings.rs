@@ -19,6 +19,36 @@ pub struct Settings {
     pub preferences: Preferences,
     pub playlist_layout: PlaylistLayout,
     pub extras: ExtrasChoice,
+    /// True if the user typed the device name.
+    pub device_name_chosen: bool,
+    /// The ID of the sound output, or `None` for the system's default.
+    pub audio_device: Option<String>,
+    /// The JSON of the user's theme, as they pasted it.
+    pub custom_theme: Option<String>,
+}
+
+/// Which colours the app uses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+    /// The theme in [`Settings::custom_theme`].
+    Custom,
+}
+
+/// How much Soloist evens out the volume of songs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Normalization {
+    Off,
+    Quiet,
+    Normal,
+    Loud,
+    #[default]
+    Auto,
 }
 
 /// Whether the user wants the extra features, as chosen during setup.
@@ -48,6 +78,12 @@ pub struct Preferences {
     pub player_setup: PlayerSetup,
     /// Why the signed-in account can't be used, until a check passes or the user signs out.
     pub account_problem: Option<AccountProblem>,
+    pub theme: ThemeMode,
+    pub normalization: Normalization,
+    /// The size limit of Soloist's cache. `None` means no limit.
+    pub cache_limit_mb: Option<u32>,
+    /// Draws on the GPU, in builds that can.
+    pub hardware_acceleration: bool,
 }
 
 /// How far the user got with setting up the player.
@@ -72,6 +108,10 @@ impl Default for Preferences {
             order_explained: false,
             player_setup: PlayerSetup::Pending,
             account_problem: None,
+            theme: ThemeMode::System,
+            normalization: Normalization::Auto,
+            cache_limit_mb: Some(1024),
+            hardware_acceleration: true,
         }
     }
 }
@@ -141,8 +181,27 @@ fn write(settings: &Settings, path: &Path) -> io::Result<()> {
     std::fs::rename(partial, path)
 }
 
+/// Returns a typed device name, trimmed and cut to the longest allowed.
+pub fn clean_device_name(name: &str) -> Result<String> {
+    let printable: String = name.chars().filter(|c| !c.is_control()).collect();
+    let short: String = printable.trim().chars().take(MAX_COMPUTER_NAME).collect();
+    let short = short.trim_end();
+    if short.is_empty() {
+        return Err(AppError::new(
+            ErrorKind::InvalidInput,
+            "The player needs a name.",
+        ));
+    }
+    Ok(short.to_owned())
+}
+
 /// Returns the saved device name, or a new one if an older version generated it.
-pub fn device_name(saved: Option<&str>, computer: &str) -> String {
+pub fn device_name(saved: Option<&str>, chosen: bool, computer: &str) -> String {
+    if let Some(name) = saved
+        && chosen
+    {
+        return name.to_owned();
+    }
     let computer = clean_computer_name(computer);
     match saved {
         Some(name) if computer.is_empty() || !is_generated(name) => name.to_owned(),
@@ -193,12 +252,19 @@ mod tests {
                 order_explained: true,
                 player_setup: PlayerSetup::Later,
                 account_problem: Some(AccountProblem::NoPremium),
+                theme: ThemeMode::Custom,
+                normalization: Normalization::Quiet,
+                cache_limit_mb: None,
+                hardware_acceleration: false,
             },
             playlist_layout: PlaylistLayout {
                 pinned: vec!["a".into()],
                 order: vec!["b".into(), "a".into()],
             },
             extras: ExtrasChoice::Declined,
+            device_name_chosen: true,
+            audio_device: Some("{0.0.0}.{abc}".into()),
+            custom_theme: Some(r#"{"base": "dark"}"#.into()),
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
@@ -226,7 +292,7 @@ mod tests {
 
     #[test]
     fn only_generated_device_names_are_replaced() {
-        let named = |saved| device_name(saved, "Desk");
+        let named = |saved| device_name(saved, false, "Desk");
         for generated in [None, Some("Undertone (da08)"), Some("Spowify (0f3c)")] {
             assert_eq!(named(generated), "Spowify (Desk)");
         }
@@ -238,8 +304,29 @@ mod tests {
         ] {
             assert_eq!(named(Some(chosen)), chosen);
         }
-        assert_eq!(device_name(Some("Spowify (0f3c)"), "."), "Spowify (0f3c)");
-        assert!(is_generated(&device_name(None, "")));
+        assert_eq!(
+            device_name(Some("Spowify (0f3c)"), false, "."),
+            "Spowify (0f3c)"
+        );
+        assert!(is_generated(&device_name(None, false, "")));
+        let typed = device_name(Some("Spowify (0f3c)"), true, "Desk");
+        assert_eq!(typed, "Spowify (0f3c)");
+    }
+
+    #[test]
+    fn typed_device_names_are_trimmed_and_short() {
+        let cleaned = |name: &str| clean_device_name(name).ok();
+        assert_eq!(
+            cleaned("  Kitchen \u{1f3b5}\n").as_deref(),
+            Some("Kitchen \u{1f3b5}")
+        );
+        assert_eq!(
+            cleaned(&"é".repeat(80)).map(|n| n.chars().count()),
+            Some(32)
+        );
+        for empty in ["", "   ", "\n\t"] {
+            assert_eq!(cleaned(empty), None);
+        }
     }
 
     #[test]

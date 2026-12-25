@@ -14,10 +14,14 @@ use crate::{AppWindow, Frame};
 const MACOS_BUTTONS: f32 = 72.0;
 
 /// Prepares the window's attributes before it is created.
-pub fn prepare() -> Result<(), PlatformError> {
-    BackendSelector::new()
-        .with_winit_window_attributes_hook(attributes)
-        .select()?;
+pub fn prepare(on_gpu: bool) -> Result<(), PlatformError> {
+    let mut selector = BackendSelector::new().with_winit_window_attributes_hook(attributes);
+    // Other builds only have the software renderer.
+    if cfg!(feature = "femtovg") {
+        let renderer = if on_gpu { "femtovg" } else { "software" };
+        selector = selector.renderer_name(renderer.to_owned());
+    }
+    selector.select()?;
     // Linux desktops use this to find the icon, so it must match the name of the .desktop file.
     slint::set_xdg_app_id("spowify")
 }

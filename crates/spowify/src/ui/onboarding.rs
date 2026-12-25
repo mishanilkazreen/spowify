@@ -5,11 +5,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
+use spowify_core::ExtrasChoice;
 use spowify_core::error::{AppError, ErrorKind, Result};
 use spowify_core::spotify::{AccountProblem, REDIRECT_URI};
-use spowify_core::{ExtrasChoice, PlayerSetup};
 
 use super::{Place, Ui};
+use crate::backdrop;
 use crate::backend::{Command, HelpPage};
 use crate::controller::{ExtrasAction, Request, SetupAction};
 use crate::onboarding::{self, Facts};
@@ -29,30 +30,24 @@ pub struct OnboardingState {
     left_sign_in: Cell<bool>,
     /// The saved choice about the extra features, or `None` if they can't run.
     extras: Cell<Option<ExtrasChoice>>,
-    /// True if the user put off choosing until the next start.
-    extras_later: Cell<bool>,
     /// True if only the extra features were left to set up when the app started.
     extras_alone: Cell<bool>,
     extras_waiting: Cell<u32>,
     copied: Timer,
+    /// How long the backdrop has drifted, in seconds.
+    drifted: Cell<f32>,
 }
 
 impl Ui {
     pub(super) fn connect_onboarding(self: &Rc<Self>, window: &AppWindow) {
         let setup = window.global::<Setup>();
         setup.set_redirect_address(REDIRECT_URI.into());
-        setup.set_step_count(onboarding::NUMBERED.len() as i32);
         setup.on_client_id_problem(|text| onboarding::client_id_problem(&text).into());
         setup.on_is_client_id(|text| onboarding::is_client_id(&text));
         setup.on_start(self.on(|ui| ui.start_setup()));
         setup.on_back(self.on(|ui| ui.step_back()));
-        setup.on_later(self.on(|ui| ui.set_up_later()));
         setup.on_extras_continue(self.on(|ui| ui.choose_extras()));
         setup.on_extras_cancel(self.on(|ui| ui.cancel_extras()));
-        setup.on_resume(self.on(|ui| {
-            let step = onboarding::player_step(ui.stage.get(), SetupStep::Pairing);
-            ui.show_step(step);
-        }));
         setup.on_finish(self.on(|ui| {
             ui.show_step(SetupStep::Closed);
             ui.open_page(Place::Home);
@@ -61,6 +56,7 @@ impl Ui {
             ui.show_step(SetupStep::Player);
             ui.with_window(|window| window.global::<Setup>().set_editing_key(true));
         }));
+        setup.on_drift(self.on_value(|ui, seconds| ui.drift_backdrop(seconds)));
         setup.on_copy_address(self.on(|ui| ui.copy_redirect_address()));
         setup.on_open_dashboard(self.on(|ui| ui.open_web_page(HelpPage::Dashboard)));
         setup.on_open_key_page(self.on(|ui| ui.open_web_page(HelpPage::SoloistKey)));
@@ -90,8 +86,7 @@ impl Ui {
         Facts {
             has_client_id: self.onboarding.has_client_id.get(),
             signed_in: self.is_signed_in(),
-            ask_extras: self.onboarding.extras.get() == Some(ExtrasChoice::NotAsked)
-                && !self.onboarding.extras_later.get(),
+            ask_extras: self.onboarding.extras.get() == Some(ExtrasChoice::NotAsked),
             stage: self.stage.get(),
             player: self.preferences.get().player_setup,
         }
@@ -204,17 +199,6 @@ impl Ui {
         }
     }
 
-    fn set_up_later(&self) {
-        if self.setup_step() == SetupStep::Extras {
-            self.onboarding.extras_later.set(true);
-            // An attempt that failed has already saved the choice.
-            self.send(Request::Extras(ExtrasAction::Forget));
-            return self.leave_extras();
-        }
-        self.change_preferences(|preferences| preferences.player_setup = PlayerSetup::Later);
-        self.show_step(SetupStep::Closed);
-    }
-
     pub fn apply_extras_choice(&self, choice: Option<ExtrasChoice>) {
         self.onboarding.extras.set(choice);
     }
@@ -288,7 +272,6 @@ impl Ui {
 
     /// Stops the extra features and lets the setup ask about them again.
     pub(super) fn forget_extras(&self) {
-        self.onboarding.extras_later.set(false);
         if self.onboarding.extras.get().is_some() {
             self.onboarding.extras.set(Some(ExtrasChoice::NotAsked));
             self.send(Request::Extras(ExtrasAction::Forget));
@@ -444,6 +427,17 @@ impl Ui {
         self.forget_account_problem();
         self.show_step(SetupStep::App);
         self.run(Command::SignOut);
+    }
+
+    fn drift_backdrop(&self, seconds: f32) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let drifted = self.onboarding.drifted.get() + seconds;
+        self.onboarding.drifted.set(drifted);
+        let size = window.window().size();
+        let frame = backdrop::frame(size.width, size.height, drifted);
+        window.global::<Setup>().set_backdrop(frame);
     }
 
     fn open_web_page(&self, page: HelpPage) {

@@ -9,7 +9,7 @@ use std::time::Duration;
 use spowify_core::error::{AppError, ErrorKind, Result};
 use spowify_core::lyrics::{Lyrics, LyricsSource, Song};
 use spowify_core::model::{PlayerState, Queue, RepeatMode, Track};
-use spowify_core::player::Player;
+use spowify_core::player::{AudioOutput, Player, audio_outputs};
 use spowify_core::spotify::{
     AccountProblem, AlbumDetail, ArtistDetail, ArtistFacts, Card, ConnectDevice, HeardTrack, Page,
     PlayRequest, Playback, PlaylistCover, PlaylistDetail, PlaylistEdit, PlaylistMove,
@@ -20,7 +20,7 @@ use spowify_core::{App, ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
 use spowify_extras::{Artist, Extras, Failure, Source, SpotifyLyrics, Status};
 use tokio::sync::watch;
 
-use crate::links;
+use crate::{autostart, links};
 
 /// How long to wait for the extra features before going on without them.
 const EXTRAS_PATIENCE: Duration = Duration::from_secs(5);
@@ -116,6 +116,11 @@ pub enum Command {
     OpenHelp(HelpPage),
     SavePreferences(Preferences),
     SavePlaylistLayout(PlaylistLayout),
+    RenameDevice(String),
+    /// Chooses the sound output. `None` is the system's default.
+    SetAudioDevice(Option<String>),
+    SaveTheme(Option<String>),
+    SetAutostart(bool),
 }
 
 /// A page of Spotify's website.
@@ -126,6 +131,18 @@ pub enum HelpPage {
     Premium,
     MissingDevice,
     SupportedDevices,
+    Author,
+    Contributors,
+}
+
+/// What the settings page asks the computer and the saved settings.
+#[derive(Debug, Default)]
+pub struct SystemOptions {
+    pub device_name: String,
+    pub outputs: Vec<AudioOutput>,
+    pub audio_device: Option<String>,
+    /// Whether the app opens at sign-in, or `None` where that can't be set.
+    pub autostart: Option<bool>,
 }
 
 /// A change to the order of a playlist's songs.
@@ -150,6 +167,9 @@ pub trait Backend: Send + Sync + 'static {
     fn account_problem(&self) -> impl Future<Output = Option<AccountProblem>> + Send;
     fn preferences(&self) -> impl Future<Output = Preferences> + Send;
     fn playlist_layout(&self) -> impl Future<Output = PlaylistLayout> + Send;
+    /// Returns the JSON of the saved theme.
+    fn custom_theme(&self) -> impl Future<Output = Option<String>> + Send;
+    fn system_options(&self) -> impl Future<Output = SystemOptions> + Send;
     fn profile(&self) -> impl Future<Output = Result<Profile>> + Send;
     fn history(&self) -> impl Future<Output = Result<Vec<HeardTrack>>> + Send;
     fn playlists(&self, offset: u32) -> impl Future<Output = Result<Page<Card>>> + Send;
@@ -406,6 +426,23 @@ impl Backend for Live {
         self.app.playlist_layout().await
     }
 
+    async fn custom_theme(&self) -> Option<String> {
+        self.app.custom_theme().await
+    }
+
+    async fn system_options(&self) -> SystemOptions {
+        let player = self.app.player_options().await;
+        // These only fail if reading them panicked.
+        let outputs = tokio::task::spawn_blocking(audio_outputs).await;
+        let autostart = tokio::task::spawn_blocking(autostart::is_enabled).await;
+        SystemOptions {
+            device_name: player.device_name,
+            outputs: outputs.unwrap_or_default(),
+            audio_device: player.audio_device,
+            autostart: autostart.unwrap_or_default(),
+        }
+    }
+
     async fn profile(&self) -> Result<Profile> {
         self.app.spotify.profile().await
     }
@@ -625,6 +662,10 @@ impl Backend for Live {
                 app.spotify.set_device_volume(&device, volume).await
             }
             Command::PlayOn { device, request } => app.spotify.play_on(&device, &request).await,
+            Command::RenameDevice(name) => app.rename_device(&name).await,
+            Command::SetAudioDevice(id) => app.set_audio_device(id).await,
+            Command::SaveTheme(json) => app.save_custom_theme(json).await,
+            Command::SetAutostart(enabled) => autostart::set(enabled),
             Command::OpenHelp(page) => open_in_browser(links::help_address(page)),
             Command::OpenInSpotify(uri) => match links::web_address(&uri) {
                 Some(address) => open_in_browser(&address),

@@ -500,6 +500,7 @@ pub(super) fn playback(playback: wire::Playback, now: u64) -> Option<Playback> {
             _ => RepeatMode::Off,
         },
         active: false,
+        quality: None,
     };
     Some(Playback { device, state })
 }

@@ -6,6 +6,7 @@ mod home;
 mod measure;
 mod playlists;
 mod search;
+mod settings;
 mod setup;
 mod tips;
 

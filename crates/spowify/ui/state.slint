@@ -147,7 +147,6 @@ export global Setup {
     in property <SetupStep> step;
     // The place of the step among the numbered ones, or 0.
     in property <int> step-number;
-    in property <int> step-count;
     // What went wrong in the open step.
     in property <string> error;
     // True while the step's action runs.
@@ -155,6 +154,10 @@ export global Setup {
     // The share of Soloist that has downloaded, or -1 if unknown.
     in property <float> progress: -1;
     in property <string> redirect-address;
+    // The drifting colours behind the setup.
+    in property <image> backdrop;
+    // Draws the colours after this many more seconds.
+    callback drift(float);
     // What was typed into the setup's Client ID field.
     in-out property <string> client-id;
     in property <bool> copied;
@@ -162,8 +165,6 @@ export global Setup {
     in property <bool> choosing-account;
     in property <bool> editing-key;
     in property <Blocked> blocked;
-    // True if the user chose to set up the player later.
-    in property <bool> player-later;
     // The tick box of the extra features.
     in-out property <bool> extras-ticked: true;
     // True once pairing has taken long enough to offer help.
@@ -176,10 +177,8 @@ export global Setup {
     callback open-dashboard();
     callback open-key-page();
     callback copy-address();
-    callback later();
     callback extras-continue();
     callback extras-cancel();
-    callback resume();
     callback finish();
     callback edit-key();
     callback check-account();

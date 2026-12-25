@@ -41,15 +41,19 @@ pub fn at_start(facts: Facts) -> Option<SetupStep> {
     if facts.ask_extras {
         return Some(SetupStep::Extras);
     }
-    if facts.player != PlayerSetup::Pending {
+    if facts.player == PlayerSetup::Done {
         return Some(SetupStep::Closed);
     }
+    // `Later` was saved by users who skipped the player, so none of them has paired one.
+    let never_paired = facts.player == PlayerSetup::Later;
     match facts.stage {
         SoloistStage::Checking | SoloistStage::Starting => None,
         SoloistStage::NotInstalled | SoloistStage::Installing | SoloistStage::NeedsKey => {
             Some(SetupStep::Player)
         }
         SoloistStage::NeedsPairing => Some(SetupStep::Pairing),
+        SoloistStage::Expired if never_paired => Some(SetupStep::Player),
+        SoloistStage::Failed if never_paired => Some(SetupStep::Pairing),
         // Settings handles a player that stopped working.
         SoloistStage::Ready | SoloistStage::Expired | SoloistStage::Failed => {
             Some(SetupStep::Closed)
@@ -63,9 +67,8 @@ pub fn after_sign_in(facts: Facts) -> SetupStep {
         return SetupStep::Extras;
     }
     match facts.player {
-        PlayerSetup::Later => SetupStep::Closed,
         PlayerSetup::Done => SetupStep::Done,
-        PlayerSetup::Pending => player_step(facts.stage, SetupStep::Pairing),
+        PlayerSetup::Pending | PlayerSetup::Later => player_step(facts.stage, SetupStep::Pairing),
     }
 }
 
@@ -155,20 +158,38 @@ mod tests {
     }
 
     #[test]
-    fn a_paired_or_postponed_player_never_opens_the_setup() {
-        for player in [PlayerSetup::Later, PlayerSetup::Done] {
-            for stage in [
-                SoloistStage::Starting,
-                SoloistStage::NeedsPairing,
-                SoloistStage::NotInstalled,
-            ] {
-                let facts = Facts {
-                    stage,
-                    player,
-                    ..SIGNED_IN
-                };
-                assert_eq!(at_start(facts), Some(SetupStep::Closed), "{facts:?}");
-            }
+    fn a_paired_player_never_opens_the_setup() {
+        for stage in [
+            SoloistStage::Starting,
+            SoloistStage::NeedsPairing,
+            SoloistStage::NotInstalled,
+        ] {
+            let facts = Facts {
+                stage,
+                player: PlayerSetup::Done,
+                ..SIGNED_IN
+            };
+            assert_eq!(at_start(facts), Some(SetupStep::Closed), "{facts:?}");
+        }
+    }
+
+    #[test]
+    fn a_skipped_player_goes_back_to_the_player_steps() {
+        for (stage, step) in [
+            (SoloistStage::NotInstalled, Some(SetupStep::Player)),
+            (SoloistStage::NeedsKey, Some(SetupStep::Player)),
+            (SoloistStage::Expired, Some(SetupStep::Player)),
+            (SoloistStage::NeedsPairing, Some(SetupStep::Pairing)),
+            (SoloistStage::Failed, Some(SetupStep::Pairing)),
+            (SoloistStage::Ready, Some(SetupStep::Closed)),
+            (SoloistStage::Starting, None),
+        ] {
+            let facts = Facts {
+                stage,
+                player: PlayerSetup::Later,
+                ..SIGNED_IN
+            };
+            assert_eq!(at_start(facts), step, "{stage:?}");
         }
     }
 
@@ -190,7 +211,7 @@ mod tests {
         assert_eq!(after(SoloistStage::Ready, pending), SetupStep::Done);
         assert_eq!(
             after(SoloistStage::NotInstalled, PlayerSetup::Later),
-            SetupStep::Closed
+            SetupStep::Player
         );
     }
 

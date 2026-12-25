@@ -4,6 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod arranging;
+mod autostart;
+mod backdrop;
 mod backend;
 mod controller;
 mod covers;
@@ -28,6 +30,7 @@ mod saved;
 mod single;
 #[cfg(test)]
 mod snapshots;
+mod theme;
 mod tint;
 mod ui;
 #[cfg(test)]
@@ -80,7 +83,7 @@ fn run_live(runtime: &Runtime) -> Result<(), Box<dyn Error>> {
     let Some(primary) = single::claim(&paths.local_data_dir, PLAYER_LOCK)? else {
         return Ok(());
     };
-    frame::prepare()?;
+    frame::prepare(spowify_core::saved_preferences(&paths).hardware_acceleration)?;
     let window = AppWindow::new()?;
     show_on_second_start(&primary, &window)?;
     quit_on_signal(runtime)?;
@@ -150,7 +153,7 @@ fn run_mock(runtime: &Runtime, options: MockOptions) -> Result<(), Box<dyn Error
     let Some(primary) = single::claim(&folder, "mock.lock")? else {
         return Ok(());
     };
-    frame::prepare()?;
+    frame::prepare(false)?;
     let window = AppWindow::new()?;
     show_on_second_start(&primary, &window)?;
     quit_on_signal(runtime)?;
@@ -192,6 +195,7 @@ fn wire<B: Backend, F: Fetch>(
     });
     let ui = Ui::new(window, requests, loader);
     ui.apply_extras_choice(runtime.block_on(backend.extras_choice()));
+    ui.apply_custom_theme(runtime.block_on(backend.custom_theme()));
     ui.apply_preferences(runtime.block_on(backend.preferences()));
     ui.apply_layout(runtime.block_on(backend.playlist_layout()));
 

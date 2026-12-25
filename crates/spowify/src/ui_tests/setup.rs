@@ -279,22 +279,14 @@ fn the_redirect_address_can_be_copied() {
 }
 
 #[test]
-fn waiting_for_the_browser_offers_help_and_a_way_back() {
+fn waiting_for_the_browser_keeps_a_way_back() {
     let app = new_user();
     app.update(true, false, SoloistStatus::NotInstalled);
-    let hint = || {
-        let found =
-            ElementHandle::find_by_accessible_label(&app.window, "Seeing an error in the browser?");
-        found.count() == 1
-    };
-    assert!(!hint());
-
     app.activate_button("Sign in with Spotify");
 
-    assert!(hint());
     assert!(matches!(app.commands()[..], [Command::SignIn]));
     assert!(app.button("Open the browser again").is_some());
-    app.activate_button("Back to step 1");
+    app.activate_button("Back");
     assert_eq!(app.step(), SetupStep::App);
     // The old sign-in is cancelled, which isn't an error.
     app.ui.event(Event::SignInEnded(Err(AppError::new(
@@ -332,38 +324,100 @@ fn errors_show_in_the_card() {
     assert!(app.button("Download the player").is_some(), "to try again");
 }
 
-#[test]
-fn the_player_can_be_set_up_later() {
-    let app = new_user();
-    app.update(true, true, SoloistStatus::NotInstalled);
-
-    app.activate_button("Do this later");
-
-    assert_eq!(app.step(), SetupStep::Closed);
-    assert!(matches!(
-        &app.commands()[..],
-        [Command::SavePreferences(saved)] if saved.player_setup == PlayerSetup::Later
-    ));
-    app.wait(300);
-    app.activate_button("Finish setting up the player");
-    assert_eq!(app.step(), SetupStep::Player);
-    app.update(true, true, ready());
-    assert_eq!(app.step(), SetupStep::Done);
-    assert!(!app.window.global::<Setup>().get_player_later());
-}
-
-#[test]
-fn a_postponed_player_stays_closed_at_the_next_start() {
+fn skipped_user() -> Harness {
     let app = new_user();
     app.ui.apply_preferences(Preferences {
         player_setup: PlayerSetup::Later,
         ..Preferences::default()
     });
+    app
+}
+
+#[test]
+fn a_skipped_player_without_a_key_goes_back_to_the_player_step() {
+    let app = skipped_user();
+
+    app.update(true, true, SoloistStatus::NeedsKey);
+
+    assert_eq!(app.step(), SetupStep::Player);
+    assert!(app.button("Do this later").is_none());
+    app.press(Key::Escape);
+    assert_eq!(app.step(), SetupStep::Player);
+}
+
+#[test]
+fn a_skipped_player_that_is_not_paired_goes_back_to_the_pairing() {
+    let app = skipped_user();
+
+    app.update(true, true, pairing());
+
+    assert_eq!(app.step(), SetupStep::Pairing);
+    app.wait(46_000);
+    assert!(app.button("Do this later").is_none());
+}
+
+#[test]
+fn the_extra_features_cannot_be_put_off() {
+    let app = unasked_user(PlayerSetup::Pending);
 
     app.update(true, true, SoloistStatus::NotInstalled);
 
-    assert_eq!(app.step(), SetupStep::Closed);
-    assert_eq!(app.page(), crate::Page::Home);
+    assert_eq!(app.step(), SetupStep::Extras);
+    assert!(app.button("Do this later").is_none());
+    app.press(Key::Escape);
+    assert_eq!(app.step(), SetupStep::Extras);
+}
+
+#[test]
+fn back_leads_to_the_step_before() {
+    let app = new_user();
+    app.update(false, false, SoloistStatus::NotInstalled);
+    app.activate_button("Get started");
+    app.activate_button("Back");
+    assert_eq!(app.step(), SetupStep::Welcome);
+
+    app.update(true, false, SoloistStatus::NotInstalled);
+    app.activate_button("Get started");
+    assert_eq!(app.step(), SetupStep::SignIn);
+    app.activate_button("Back");
+    assert_eq!(app.step(), SetupStep::App);
+}
+
+#[test]
+fn the_progress_names_the_open_step() {
+    let app = new_user();
+    app.update(true, false, SoloistStatus::NotInstalled);
+
+    let progress = ElementHandle::find_by_accessible_label(&app.window, "Step 2 of 5: Sign in");
+
+    assert_eq!(progress.count(), 1);
+}
+
+#[test]
+fn the_backdrop_drifts_only_while_the_window_is_in_use() {
+    let app = new_user();
+    app.update(true, false, SoloistStatus::NotInstalled);
+    let frame = || {
+        let image = app.window.global::<Setup>().get_backdrop();
+        let pixels = image.to_rgb8().expect("a frame");
+        pixels.as_slice().to_vec()
+    };
+    app.wait(100);
+    let still = frame();
+    app.wait(1_000);
+    assert_eq!(frame(), still, "the window isn't active");
+
+    app.window.global::<Frame>().set_active(true);
+    app.wait(1_000);
+    let moved = frame();
+    assert_ne!(moved, still);
+
+    app.window.global::<Frame>().set_minimized(true);
+    // The timer stops at the next update.
+    app.wait(100);
+    let stopped = frame();
+    app.wait(1_000);
+    assert_eq!(frame(), stopped);
 }
 
 #[test]
@@ -424,14 +478,14 @@ fn a_free_account_is_stopped_until_another_is_used() {
 }
 
 #[test]
-fn a_refused_account_goes_back_to_step_one() {
+fn a_refused_account_goes_back_to_the_app_step() {
     let app = new_user();
     app.sign_in_from_setup(ready());
     app.ui.event(Event::Account(Some(AccountProblem::Refused)));
     assert_eq!(app.window.global::<Setup>().get_blocked(), Blocked::Refused);
     app.sent();
 
-    app.activate_button("Check step 1");
+    app.activate_button("Check the app");
 
     assert_eq!(app.step(), SetupStep::App);
     assert!(
@@ -487,11 +541,11 @@ fn a_premium_refusal_later_on_opens_the_popup() {
 fn slow_pairing_offers_help_and_the_key_again() {
     let app = new_user();
     app.update(true, true, pairing());
-    assert!(app.button("Enter the key again").is_none());
+    assert!(app.button("New Key").is_none());
 
     app.wait(46_000);
 
-    app.activate_button("Enter the key again");
+    app.activate_button("New Key");
     assert_eq!(app.step(), SetupStep::Player);
     // The player still needs pairing, which mustn't close the key field.
     app.update(true, true, pairing());
@@ -554,8 +608,15 @@ fn a_paired_user_sees_only_the_extra_features_step() {
 }
 
 #[test]
-fn a_user_who_postponed_the_player_sees_only_the_extra_features_step() {
-    sees_only_the_extra_features(PlayerSetup::Later);
+fn a_user_who_skipped_the_player_goes_on_to_it_after_the_extra_features() {
+    let app = unasked_user(PlayerSetup::Later);
+    app.update(true, true, SoloistStatus::NeedsKey);
+    assert_eq!(app.step(), SetupStep::Extras);
+
+    app.activate_button("Continue");
+    app.ui.event(Event::ExtrasEnded(Ok(())));
+
+    assert_eq!(app.step(), SetupStep::Player);
 }
 
 #[test]
@@ -608,12 +669,11 @@ fn a_failed_approval_can_be_retried_or_left() {
     assert_eq!(app.card_error(), "");
     let failed = AppError::new(ErrorKind::Network, "Still none.");
     app.ui.event(Event::ExtrasEnded(Err(failed)));
-    app.activate_button("Do this later");
+    app.activate_button("Turn on extra features");
+    app.activate_button("Continue");
 
     assert_eq!(app.step(), SetupStep::Closed);
-    assert_eq!(app.extras_actions(), [ExtrasAction::Forget]);
-    app.update(true, true, ready());
-    assert_eq!(app.step(), SetupStep::Closed, "asked again next time only");
+    assert_eq!(app.extras_actions(), [ExtrasAction::Decline]);
 }
 
 #[test]

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    NamedRef, PlaybackStatus, PlayerState, Queue, QueueEntry, QueueSource, RepeatMode, Track,
+    self, NamedRef, PlaybackStatus, PlayerState, Queue, QueueEntry, QueueSource, RepeatMode, Track,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -144,6 +144,25 @@ pub(super) struct Snapshot {
     volume: Option<u8>,
     is_active: Option<bool>,
     options: Option<Options>,
+    audio_quality: Option<AudioQuality>,
+}
+
+#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[serde(default)]
+struct AudioQuality {
+    tier: Option<Tier>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Tier {
+    Low,
+    Normal,
+    High,
+    VeryHigh,
+    Lossless,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Default, Clone, Copy, Deserialize)]
@@ -264,6 +283,24 @@ impl Snapshot {
         }
         state.volume = self.volume.unwrap_or(state.volume);
         state.active = self.is_active.unwrap_or(state.active);
+        state.quality = self.audio_quality.and_then(AudioQuality::named);
+    }
+
+    pub(super) fn volume(&self) -> Option<u8> {
+        self.volume
+    }
+}
+
+impl AudioQuality {
+    fn named(self) -> Option<model::AudioQuality> {
+        Some(match self.tier? {
+            Tier::Low => model::AudioQuality::Low,
+            Tier::Normal => model::AudioQuality::Normal,
+            Tier::High => model::AudioQuality::High,
+            Tier::VeryHigh => model::AudioQuality::VeryHigh,
+            Tier::Lossless => model::AudioQuality::Lossless,
+            Tier::Unknown => return None,
+        })
     }
 }
 
@@ -450,6 +487,23 @@ mod tests {
         assert_eq!(track.album.expect("album").name, "Album");
         assert_eq!(track.artists[0].id.as_deref(), Some("ar"));
         assert!(!track.explicit);
+    }
+
+    #[test]
+    fn the_quality_tier_is_read_and_unknown_ones_are_ignored() {
+        let quality = |tier: &str| {
+            let Event::PlaybackState(snapshot) =
+                parse(json!({"type": "playback_state", "audio_quality": {"tier": tier}}))
+            else {
+                panic!("wrong event");
+            };
+            let mut state = PlayerState::default();
+            snapshot.apply(&mut state);
+            state.quality
+        };
+        assert_eq!(quality("very_high"), Some(model::AudioQuality::VeryHigh));
+        assert_eq!(quality("lossless"), Some(model::AudioQuality::Lossless));
+        assert_eq!(quality("hologram"), None);
     }
 
     #[test]

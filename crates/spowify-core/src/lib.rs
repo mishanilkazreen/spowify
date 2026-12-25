@@ -11,5 +11,8 @@ pub mod player;
 mod settings;
 pub mod spotify;
 
-pub use app::{App, SetupStatus};
-pub use settings::{ExtrasChoice, PlayerSetup, PlaylistLayout, Preferences};
+pub use app::{App, PlayerOptions, SetupStatus, saved_preferences};
+pub use settings::{
+    ExtrasChoice, Normalization, PlayerSetup, PlaylistLayout, Preferences, ThemeMode,
+    clean_device_name,
+};

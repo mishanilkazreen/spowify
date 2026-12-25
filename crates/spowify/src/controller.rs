@@ -14,7 +14,7 @@ use spowify_core::spotify::{
 use spowify_extras::Artist;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::backend::{Backend, Command, FoundLyrics, Plays, SongEdit};
+use crate::backend::{Backend, Command, FoundLyrics, Plays, SongEdit, SystemOptions};
 use crate::covers::{CoverKey, Picture};
 
 /// The largest picture file to read.
@@ -210,6 +210,7 @@ pub enum Request {
         epoch: u32,
     },
     Devices,
+    SystemOptions,
     /// Loads what plays on any device.
     Playback,
 }
@@ -365,6 +366,7 @@ pub enum Event {
         songs: Result<Vec<Track>>,
     },
     Devices(Result<Vec<ConnectDevice>>),
+    SystemOptions(SystemOptions),
     Playback(Result<Option<Box<Playback>>>),
     Cover {
         key: CoverKey,
@@ -406,6 +408,7 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
             Event::SetupEnded(SetupAction::Key, backend.run(command).await)
         }
         Request::Extras(action) => return extras(backend, action).await,
+        Request::SystemOptions => Event::SystemOptions(backend.system_options().await),
         Request::CheckAccount => Event::Account(backend.account_problem().await),
         Request::Do(Command::SetSaved { uri, saved }) => {
             let command = Command::SetSaved {

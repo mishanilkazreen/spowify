@@ -19,6 +19,7 @@ mod picture;
 mod player;
 mod saving;
 mod search;
+mod settings;
 mod shared;
 mod songs;
 mod toast;
@@ -45,6 +46,7 @@ use crate::format::{now_ms, wall_clock};
 use crate::frame::{self, WindowInput};
 use crate::history::History;
 use crate::links;
+use crate::theme::CustomTheme;
 use crate::{
     AppWindow, ColumnWidths, CoverSizes, Ears, Held, Library, Lyrics, MessageRow, Nav, Notice,
     Page, Saving, Search, Setup, SetupStep, SoloistStage, Theme,
@@ -143,6 +145,7 @@ pub struct Ui {
     sign_ins_waiting: Cell<u32>,
     stage: Cell<SoloistStage>,
     preferences: Cell<Preferences>,
+    custom_theme: RefCell<Option<CustomTheme>>,
     lyrics: LyricsState,
     onboarding: OnboardingState,
 }
@@ -185,6 +188,7 @@ impl Ui {
             sign_ins_waiting: Cell::new(0),
             stage: Cell::new(SoloistStage::Checking),
             preferences: Cell::default(),
+            custom_theme: RefCell::default(),
             lyrics: LyricsState::default(),
             onboarding: OnboardingState::default(),
         });
@@ -275,12 +279,17 @@ impl Ui {
         self.connect_picture(window);
         self.connect_toast(window);
         self.connect_onboarding(window);
+        self.connect_settings(window);
         gliding::connect(window);
     }
 
     pub fn apply_preferences(&self, preferences: Preferences) {
-        self.preferences.set(preferences);
+        // Painting only on a change keeps a scheme that was forced on the window.
+        if self.preferences.replace(preferences).theme != preferences.theme {
+            self.paint_theme();
+        }
         self.with_window(|window| {
+            self.show_options(window);
             let widths = window.global::<ColumnWidths>();
             widths.set_library(preferences.library_width.unwrap_or(0.0));
             widths.set_panel(preferences.panel_width.unwrap_or(0.0));
@@ -288,7 +297,6 @@ impl Ui {
                 .global::<Lyrics>()
                 .set_enabled(preferences.show_lyrics);
             let setup = window.global::<Setup>();
-            setup.set_player_later(preferences.player_setup == PlayerSetup::Later);
             setup.set_blocked(onboarding::blocked(preferences.account_problem));
         });
     }
@@ -297,7 +305,7 @@ impl Ui {
     fn change_preferences(&self, change: impl FnOnce(&mut Preferences)) {
         let mut preferences = self.preferences.get();
         change(&mut preferences);
-        if self.preferences.replace(preferences) != preferences {
+        if self.preferences.get() != preferences {
             self.apply_preferences(preferences);
             self.run(Command::SavePreferences(preferences));
         }
@@ -513,12 +521,10 @@ impl Ui {
         }
         self.follow_setup(before, status.has_client_id);
         // Settings handles what the setup doesn't.
-        let later = self.preferences.get().player_setup == PlayerSetup::Later;
         // Settings opens behind the extra features step, which closes onto it.
         if before.is_none()
             && matches!(self.setup_step(), SetupStep::Closed | SetupStep::Extras)
             && needs_the_user(stage)
-            && !later
         {
             self.open_page(Place::Settings);
         }
@@ -736,6 +742,7 @@ impl Ui {
             } => self.playlist_updated(&playlist, &name, &description, result),
             Event::FoundSongs { epoch, songs } => self.songs_found(epoch, songs),
             Event::Devices(devices) => self.devices_arrived(devices),
+            Event::SystemOptions(found) => self.show_system_options(found),
             Event::Playback(playback) => self.playback_arrived(playback),
             Event::SongsEdited { playlist, result } => self.songs_edited(playlist, result),
             Event::PlaylistEdited {

@@ -67,6 +67,18 @@ pub struct PlayerState {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub active: bool,
+    /// The quality of the current song, if the player says.
+    pub quality: Option<AudioQuality>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioQuality {
+    Low,
+    Normal,
+    High,
+    VeryHigh,
+    Lossless,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

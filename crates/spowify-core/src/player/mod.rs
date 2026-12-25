@@ -4,6 +4,7 @@ mod client;
 #[cfg(test)]
 mod fake;
 mod install;
+mod outputs;
 mod process;
 mod protocol;
 mod update;
@@ -17,12 +18,13 @@ use crate::model::{PlayerState, Queue, RepeatMode, SoloistStatus};
 
 pub use client::Soloist;
 pub use install::{Build, parse_build};
-pub use process::Config;
+pub use outputs::{AudioOutput, audio_outputs};
+pub use process::{Config, Launch};
 
 /// Controls a player. Commands return before they take effect.
 pub trait Player: Send + Sync {
     /// Returns the Spotify Connect name, used to find this device in the Web API.
-    fn device_name(&self) -> &str;
+    fn device_name(&self) -> String;
 
     fn state(&self) -> watch::Receiver<PlayerState>;
     fn queue_updates(&self) -> watch::Receiver<Queue>;

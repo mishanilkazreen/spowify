@@ -1,0 +1,332 @@
+// The settings page: a list of sections beside their settings.
+import { ScrollView } from "scroll.slint";
+import { Theme } from "theme.slint";
+import { About } from "about.slint";
+import { Button, Toggle } from "controls.slint";
+import { Field } from "field.slint";
+import { ClientIdField, KeyField } from "setup_parts.slint";
+import { Lyrics, Nav, Page, Profile, Setup, SoloistStage } from "state.slint";
+import { Options } from "settings_state.slint";
+import { Choices, Group, Note, PickRow, SectionLink, SettingBlock, SettingRow, TextBox } from "settings_parts.slint";
+
+component AccountGroup inherits Group {
+    title: "Account";
+    property <bool> changing;
+    property <bool> asks-client-id: Setup.known && (changing || !Setup.has-client-id);
+
+    if !Setup.known: Note { text: "Checking..."; }
+    if Setup.known && Setup.signed-in: SettingRow {
+        name: Profile.name == "" ? "Signed in" : "Signed in as " + Profile.name;
+        Button { text: "Sign out"; clicked => { Setup.sign-out(); } }
+    }
+    if Setup.known && !Setup.signed-in: SettingRow {
+        name: "Signed out";
+        about: Setup.signing-in ? "Waiting for your browser..." : "Signing in opens your browser.";
+        Button {
+            text: Setup.signing-in ? "Open the browser again" : "Sign in";
+            primary: true;
+            enabled: Setup.has-client-id;
+            clicked => { Setup.sign-in(); }
+        }
+    }
+    if Setup.known && Setup.has-client-id: SettingRow {
+        name: "Developer app";
+        about: "Changing the Client ID signs you out.";
+        Button {
+            text: root.changing ? "Cancel" : "Change Client ID";
+            clicked => { root.changing = !root.changing; }
+        }
+    }
+    if asks-client-id: VerticalLayout {
+        spacing: Theme.gap;
+        Note { text: "Create an app at developer.spotify.com/dashboard, add the redirect address " + Setup.redirect-address + ", then paste its Client ID here."; }
+        HorizontalLayout {
+            spacing: Theme.gap;
+            client-id := ClientIdField {
+                horizontal-stretch: 1;
+                accepted(text) => { Setup.save-client-id(text); root.changing = false; }
+            }
+            Button {
+                text: "Save Client ID";
+                clicked => { Setup.save-client-id(client-id.text); root.changing = false; }
+            }
+        }
+    }
+}
+
+component DisplayGroup inherits Group {
+    title: "Display";
+
+    SettingBlock {
+        name: "Theme";
+        Choices {
+            name: "Theme";
+            options: Options.theme-name == ""
+                ? ["System", "Light", "Dark"]
+                : ["System", "Light", "Dark", Options.theme-name];
+            current: Options.theme-mode;
+            picked(i) => { Options.set-theme(i); }
+        }
+    }
+    SettingBlock {
+        name: "Your own theme";
+        about: "Paste a theme as JSON. \"base\" is \"dark\" or \"light\", and \"colors\" can set background, surface, raised, selected, text, muted, border, accent, on-accent, accent-text, highlight and danger as \"#rrggbb\".";
+        json := TextBox {
+            name: "Theme JSON";
+            placeholder: "For example: {\"name\": \"Plum\", \"base\": \"dark\", \"colors\": {\"accent\": \"#c678dd\"}}";
+            init => { self.text = Options.theme-json; }
+        }
+        if Options.theme-error != "": Note { text: Options.theme-error; color: Theme.danger; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: Theme.gap;
+            Button { text: "Apply theme"; clicked => { Options.apply-theme(json.text); } }
+            if Options.theme-name != "": Button {
+                text: "Remove theme";
+                outlined: true;
+                clicked => { Options.remove-theme(); json.text = ""; }
+            }
+        }
+    }
+}
+
+component PlayerGroup inherits Group {
+    title: "Player and audio";
+    property <bool> new-key;
+    property <bool> asks-key: new-key || Setup.soloist == SoloistStage.needs-key;
+    property <string> status:
+        Setup.soloist == SoloistStage.checking || Setup.soloist == SoloistStage.starting ? "Starting..."
+        : Setup.soloist == SoloistStage.not-installed ? "Playback needs Soloist, Spotify's own player. It is downloaded from Spotify."
+        : Setup.soloist == SoloistStage.installing ? "Downloading Soloist: " + Setup.detail
+        : Setup.soloist == SoloistStage.needs-key ? "Paste your own Soloist API key. It is handed to Soloist and not kept by Spowify."
+        : Setup.soloist == SoloistStage.needs-pairing ? "Pair once: open Spotify on your phone or computer, open the device list and choose \"" + Setup.detail + "\"."
+        : Setup.soloist == SoloistStage.ready ? "Ready."
+        : Setup.soloist == SoloistStage.expired ? "This copy of Soloist has expired. Download the current one."
+        : Setup.detail;
+
+    SettingRow {
+        name: "Player";
+        about: root.status;
+        if Setup.soloist == SoloistStage.not-installed: Button { text: "Download Soloist"; primary: true; clicked => { Setup.install(); } }
+        if Setup.soloist == SoloistStage.expired: Button { text: "Update Soloist"; primary: true; clicked => { Setup.install(); } }
+        if Setup.soloist == SoloistStage.ready || Setup.soloist == SoloistStage.failed || Setup.soloist == SoloistStage.needs-pairing: Button {
+            text: "Restart the player";
+            clicked => { Setup.restart(); }
+        }
+    }
+    if Setup.soloist == SoloistStage.ready: SettingRow {
+        name: "API key";
+        Button {
+            text: root.new-key ? "Cancel" : "New key";
+            clicked => { root.new-key = !root.new-key; }
+        }
+    }
+    if asks-key: HorizontalLayout {
+        spacing: Theme.gap;
+        key := KeyField {
+            horizontal-stretch: 1;
+            accepted(text) => { Setup.save-key(text); self.text = ""; root.new-key = false; }
+        }
+        Button {
+            text: "Save key";
+            primary: true;
+            clicked => { Setup.save-key(key.text); key.text = ""; root.new-key = false; }
+        }
+    }
+    Note { text: "Changing the name, output, volume levelling or cache size restarts the player, so playback pauses briefly."; }
+    SettingBlock {
+        name: "Player name";
+        about: "What other devices see in Spotify's device list.";
+        HorizontalLayout {
+            spacing: Theme.gap;
+            device-name := Field {
+                horizontal-stretch: 1;
+                label: "New player name";
+                placeholder: "Player name";
+                init => { self.text = Options.device-name; }
+                accepted(text) => { Options.rename(text); }
+            }
+            Button { text: "Rename"; clicked => { Options.rename(device-name.text); } }
+        }
+        if Options.name-error != "": Note { text: Options.name-error; color: Theme.danger; }
+        // The saved name arrives after the page opens.
+        property <string> saved: Options.device-name;
+        changed saved => { device-name.text = self.saved; }
+    }
+    if Options.outputs.length > 0: SettingBlock {
+        name: "Sound output";
+        about: Options.output-missing ? "The chosen output isn't connected." : "";
+        VerticalLayout {
+            PickRow {
+                text: "System default";
+                checked: Options.output == "";
+                clicked => { Options.set-output(""); }
+            }
+            for output in Options.outputs: PickRow {
+                text: output.name;
+                checked: Options.output == output.id;
+                clicked => { Options.set-output(output.id); }
+            }
+        }
+    }
+    SettingBlock {
+        name: "Volume levelling";
+        about: "Plays songs at a similar loudness. Auto is Soloist's own choice.";
+        Choices {
+            name: "Volume levelling";
+            options: ["Off", "Quiet", "Normal", "Loud", "Auto"];
+            current: Options.normalization;
+            picked(i) => { Options.set-normalization(i); }
+        }
+    }
+    SettingBlock {
+        name: Options.quality == "" ? "Audio quality" : "Audio quality: " + Options.quality;
+        about: "You choose it in Spotify's own app.";
+    }
+}
+
+component LibraryGroup inherits Group {
+    title: "Library and content";
+
+    SettingRow {
+        name: "Show lyrics";
+        about: "Shows Spotify's lyrics if you turned on the extra features during setup. Otherwise, or if Spotify has none, it finds them on LRCLIB by sending it the song's title, artist, album and length. Spotify's rules don't allow apps to show lyrics from other services, so this could put your developer access at risk.";
+        Toggle {
+            label: "Show lyrics";
+            checked: Lyrics.enabled;
+            clicked => { Lyrics.enable(!Lyrics.enabled); }
+        }
+    }
+    SettingRow {
+        name: "Your own playlist order";
+        about: "Lists playlists as you arranged them in Spowify.";
+        Toggle {
+            label: "Your own playlist order";
+            checked: Options.own-order;
+            clicked => { Options.set-own-order(!Options.own-order); }
+        }
+    }
+}
+
+component StorageGroup inherits Group {
+    title: "Storage";
+
+    SettingBlock {
+        name: "Player cache";
+        about: "The most disk space Soloist's cache can use.";
+        Choices {
+            name: "Player cache";
+            options: ["200 MB", "1 GB", "4 GB", "No limit"];
+            current: Options.cache;
+            picked(i) => { Options.set-cache(i); }
+        }
+    }
+    SettingBlock {
+        name: "Covers";
+        about: "Kept in memory only, up to 24 MB.";
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    property <Page> page: Nav.page;
+    // The section marked in the list.
+    property <int> current;
+    function scroll-to(y: length) {
+        scroll.content-y = max(-y, min(0px, scroll.visible-height - sections.preferred-height));
+    }
+    // Keeps About in view while the sections above it are still filling in.
+    property <bool> follows-about;
+    property <length> about-moved: about.y + sections.preferred-height;
+    changed about-moved => {
+        if (follows-about) { scroll-to(about.y); }
+    }
+    function jump(section: int, y: length) {
+        follows-about = section == 6;
+        current = section;
+        scroll-to(y);
+    }
+    function go-to-section() {
+        if (page == Page.about) {
+            jump(6, about.y);
+        } else {
+            jump(0, 0px);
+        }
+    }
+    changed page => { go-to-section(); }
+    init => {
+        Options.opened();
+        go-to-section();
+    }
+
+    HorizontalLayout {
+        VerticalLayout {
+            width: root.width < Theme.narrow ? 120px : 180px;
+            alignment: start;
+            padding: Theme.gap;
+            padding-top: Theme.gap-large;
+            spacing: Theme.gap-tiny;
+            SectionLink { text: "Account"; current: root.current == 0; clicked => { root.jump(0, account.y); } }
+            SectionLink { text: "Display"; current: root.current == 1; clicked => { root.jump(1, display.y); } }
+            SectionLink { text: "Player"; current: root.current == 2; clicked => { root.jump(2, player.y); } }
+            SectionLink { text: "Library"; current: root.current == 3; clicked => { root.jump(3, library.y); } }
+            if Options.autostart-supported || Options.gpu-supported: SectionLink {
+                text: "System";
+                current: root.current == 4;
+                clicked => { root.jump(4, system.y); }
+            }
+            SectionLink { text: "Storage"; current: root.current == 5; clicked => { root.jump(5, storage.y); } }
+            SectionLink { text: "About"; current: root.current == 6; clicked => { root.jump(6, about.y); } }
+        }
+        scroll := ScrollView {
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, sections.preferred-height);
+            user-scrolled => {
+                root.follows-about = false;
+                // The last sections may never reach the top.
+                let top = -self.content-y + Theme.gap-large;
+                root.current = self.visible-height - self.content-y >= self.content-height - 1px ? 6
+                    : top >= storage.y ? 5
+                    : top >= system.y && (Options.autostart-supported || Options.gpu-supported) ? 4
+                    : top >= library.y ? 3
+                    : top >= player.y ? 2
+                    : top >= display.y ? 1
+                    : 0;
+            }
+
+            sections := VerticalLayout {
+                alignment: start;
+                padding: Theme.gap-large;
+                spacing: Theme.gap-section;
+
+                account := AccountGroup { }
+                display := DisplayGroup { }
+                player := PlayerGroup { }
+                library := LibraryGroup { }
+                system := VerticalLayout {
+                    if Options.autostart-supported || Options.gpu-supported: Group {
+                        title: "System";
+                        if Options.autostart-supported: SettingRow {
+                            name: "Open Spowify when you sign in";
+                            Toggle {
+                                label: "Open Spowify when you sign in";
+                                checked: Options.autostart;
+                                clicked => { Options.set-autostart(!Options.autostart); }
+                            }
+                        }
+                        if Options.gpu-supported: SettingRow {
+                            name: "Hardware acceleration";
+                            about: "Draws with the graphics card. Takes effect after a restart.";
+                            Toggle {
+                                label: "Hardware acceleration";
+                                checked: Options.gpu;
+                                clicked => { Options.set-gpu(!Options.gpu); }
+                            }
+                        }
+                    }
+                }
+                storage := StorageGroup { }
+                about := About { }
+            }
+        }
+    }
+}

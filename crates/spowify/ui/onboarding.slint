@@ -11,10 +11,9 @@ import { Blocked, Devices, Frame, Setup, SetupStep, SoloistStage } from "state.s
 
 // The card is near black in both themes.
 global Look {
-    out property <color> card: #0c0e10;
+    out property <color> card: #0c0e10f2;
     out property <color> inset: #171a1f;
     out property <color> line: #ffffff1c;
-    out property <color> groove: #ffffff12;
 }
 
 // The part of the card that has the keyboard focus, so that it can be scrolled into view.
@@ -34,18 +33,17 @@ component Title inherits Text {
     color: Theme.text;
     font-size: 24px;
     font-weight: Theme.bold;
-    horizontal-alignment: center;
     wrap: word-wrap;
 }
 
 component Words inherits Text {
     color: Theme.muted;
     font-size: Theme.text-song;
-    horizontal-alignment: center;
     wrap: word-wrap;
 }
 
 component Line inherits Text {
+    min-height: 22px;
     color: Theme.text;
     font-size: Theme.text-size;
     vertical-alignment: center;
@@ -62,22 +60,22 @@ component Action inherits Button {
     // A greyed out button is easier to read than a faded green one.
     in property <bool> main;
     primary: main && self.enabled;
+    horizontal-stretch: main ? 1 : 0;
     height: 42px;
     border-radius: 21px;
     tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
 }
 
-component Quiet inherits HorizontalLayout {
-    in property <string> text;
-    in property <image> icon;
-    callback clicked();
-    alignment: center;
-    TextButton {
-        text: root.text;
-        icon: root.icon;
-        clicked => { root.clicked(); }
-        tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
-    }
+// The row of buttons at the bottom of a step.
+component Footer inherits HorizontalLayout {
+    padding-top: Theme.gap;
+    spacing: Theme.gap-medium;
+    @children
+}
+
+component Back inherits Action {
+    text: "Back";
+    width: 104px;
 }
 
 component Number inherits Rectangle {
@@ -100,8 +98,11 @@ component Number inherits Rectangle {
 
 component Instruction inherits HorizontalLayout {
     in property <int> at;
+    // Lines the number up with a first row that is taller than text.
+    in property <length> drop;
     spacing: Theme.gap-medium;
     VerticalLayout {
+        padding-top: root.drop;
         alignment: start;
         Number { at: root.at; }
     }
@@ -148,7 +149,7 @@ component Box inherits Rectangle {
     border-width: 1px;
     border-color: Look.line;
     layout := VerticalLayout {
-        padding: Theme.gap-medium;
+        padding: Theme.gap-large;
         spacing: Theme.gap;
         @children
     }
@@ -177,24 +178,36 @@ component Problem inherits Rectangle {
     }
 }
 
-component Progress inherits HorizontalLayout {
-    alignment: center;
-    cross-axis-alignment: center;
-    spacing: 6px;
+// The names of the steps, above the card.
+component Progress inherits Rectangle {
+    property <[string]> names: ["App", "Sign in", "Extras", "Soloist", "Connect"];
+    width: row.preferred-width;
+    height: 40px;
+    border-radius: self.height / 2;
+    background: Look.card;
     accessible-role: progress-indicator;
-    accessible-label: "Step " + Setup.step-number + " of " + Setup.step-count;
-    for index in Setup.step-count: Rectangle {
-        width: index + 1 == Setup.step-number ? 22px : 8px;
-        height: 8px;
-        border-radius: 4px;
-        background: index < Setup.step-number ? Theme.accent : Look.line;
-    }
-    Rectangle { width: 4px; }
-    Text {
-        text: "Step " + Setup.step-number + " of " + Setup.step-count;
-        color: Theme.muted;
-        font-size: Theme.text-small;
-        accessible-role: none;
+    accessible-label: "Step " + Setup.step-number + " of " + names.length + ": " + names[Setup.step-number - 1];
+    row := HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: Theme.gap-medium;
+        for name[index] in root.names: VerticalLayout {
+            alignment: center;
+            spacing: 5px;
+            Text {
+                text: name;
+                color: index + 1 == Setup.step-number ? Theme.text : Theme.muted;
+                font-size: Theme.text-small;
+                font-weight: index + 1 == Setup.step-number ? Theme.strong : 400;
+                horizontal-alignment: center;
+                accessible-role: none;
+            }
+            Rectangle {
+                height: 3px;
+                border-radius: 1.5px;
+                background: index < Setup.step-number ? Theme.accent : Look.line;
+            }
+        }
     }
 }
 
@@ -233,7 +246,7 @@ component RedirectAddress inherits Rectangle {
 }
 
 component Welcome inherits VerticalLayout {
-    spacing: Theme.gap-medium;
+    spacing: Theme.gap-large;
     // The ears rise once the card is on screen.
     property <bool> raised;
     Timer {
@@ -245,24 +258,15 @@ component Welcome inherits VerticalLayout {
         alignment: center;
         Logo { width: 96px; height: 96px; playing: root.raised; }
     }
-    Title { text: "Welcome to Spowify"; font-size: Theme.text-hero; }
-    Words { text: "A light, fast desktop player for your Spotify music."; }
-    Box {
-        Label { text: "You'll need"; font-weight: Theme.strong; }
-        for need in ["Spotify Premium", "About five minutes", "A phone or computer with Spotify, for the last step"]: HorizontalLayout {
-            spacing: 10px;
-            VerticalLayout {
-                alignment: center;
-                Icon { source: Icons.check; size: Theme.icon-small; tone: Theme.accent; }
-            }
-            Line { horizontal-stretch: 1; text: need; }
+    Title { text: "Welcome to Spowify"; font-size: Theme.text-hero; horizontal-alignment: center; }
+    Words { text: "A light, fast desktop player for your Spotify music."; horizontal-alignment: center; }
+    Footer {
+        Action {
+            text: "Get started";
+            main: true;
+            clicked => { Setup.start(); }
+            init => { self.take-focus(); }
         }
-    }
-    Action {
-        text: "Get started";
-        main: true;
-        clicked => { Setup.start(); }
-        init => { self.take-focus(); }
     }
 }
 
@@ -271,13 +275,14 @@ component DeveloperApp inherits VerticalLayout {
     property <bool> valid: Setup.is-client-id(Setup.client-id);
     property <bool> keeps-saved: Setup.client-id == "" && Setup.has-client-id;
     property <bool> can-go-on: (valid || keeps-saved) && !Setup.busy;
-    spacing: 10px;
+    spacing: Theme.gap-large;
     function next() {
         if (can-go-on) { Setup.save-client-id(Setup.client-id); }
     }
     Title { text: "Connect your Spotify developer app"; }
     Instruction {
         at: 1;
+        drop: 6px;
         HorizontalLayout {
             alignment: start;
             Button {
@@ -288,70 +293,63 @@ component DeveloperApp inherits VerticalLayout {
             }
         }
     }
-    Instruction { at: 2; Line { text: "Create an app. Any name will do."; } }
+    Instruction { at: 2; Line { text: "Create an app."; } }
     Instruction {
         at: 3;
         Line { text: "Add this as its redirect address:"; }
         RedirectAddress { }
     }
-    Instruction { at: 4; Line { text: "Tick \"Web API\", then save."; } }
     Instruction {
-        at: 5;
+        at: 4;
         Line { text: "Copy the app's Client ID and paste it here:"; }
         field := ClientIdField {
             text <=> Setup.client-id;
             accepted => { root.next(); }
             init => { self.take-focus(); }
         }
-        Small {
-            text: root.problem != "" ? root.problem
-                : root.keeps-saved ? "Leave it empty to keep the one you saved."
-                : "You don't need the client secret.";
+        if root.problem != "" || root.keeps-saved: Small {
+            text: root.problem != "" ? root.problem : "Leave it empty to keep the one you saved.";
             color: root.problem != "" ? Theme.danger : Theme.muted;
         }
     }
     if Setup.error != "": Problem { }
-    Action {
-        text: Setup.busy ? "Saving..." : "Next";
-        main: true;
-        enabled: root.can-go-on;
-        clicked => { root.next(); }
+    Footer {
+        Back { clicked => { Setup.back(); } }
+        Action {
+            text: Setup.busy ? "Saving..." : "Next";
+            main: true;
+            enabled: root.can-go-on;
+            clicked => { root.next(); }
+        }
     }
-    Quiet { text: "Back"; clicked => { Setup.back(); } }
 }
 
 component SignIn inherits VerticalLayout {
     property <bool> blocked: Setup.blocked != Blocked.none;
-    property <bool> waiting: Setup.signing-in || Setup.checking-account;
-    spacing: Theme.gap-medium;
-    Title { text: "Sign in with Spotify"; }
-    Words { text: "Your browser opens. Sign in, press Agree, then come back here."; }
+    spacing: Theme.gap-large;
+    Title { text: "Sign in"; }
     if Setup.choosing-account: Words {
         text: "To use another account, choose \"Not you?\" on Spotify's page.";
         color: Theme.text;
     }
-    if Setup.checking-account: Waiting { text: "Checking your account..."; }
-    if Setup.signing-in && !Setup.checking-account: Waiting { text: "Waiting for your browser..."; }
     if Setup.error != "": Problem { }
-    if !Setup.checking-account: Action {
-        text: Setup.signing-in ? "Open the browser again" : "Sign in with Spotify";
-        icon: Icons.open;
-        main: true;
-        enabled: !root.blocked;
-        clicked => { Setup.sign-in(); }
-        init => { if (!root.blocked) { self.take-focus(); } }
-    }
-    if Setup.signing-in && !Setup.checking-account: Box {
-        Label { text: "Seeing an error in the browser?"; font-weight: Theme.strong; }
-        Small { text: "Check the Client ID, and that your app has exactly this redirect address:"; }
-        RedirectAddress { }
-    }
-    Quiet {
-        text: Setup.signing-in ? "Back to step 1" : "Back";
-        clicked => {
-            if (!root.blocked) { Setup.back(); }
+    Footer {
+        Back {
+            clicked => {
+                if (!root.blocked) { Setup.back(); }
+            }
+        }
+        if !Setup.checking-account: Action {
+            text: Setup.signing-in ? "Open the browser again" : "Sign in with Spotify";
+            icon: Icons.open;
+            main: true;
+            enabled: !root.blocked;
+            clicked => { Setup.sign-in(); }
+            init => { if (!root.blocked) { self.take-focus(); } }
         }
     }
+    if Setup.checking-account: Waiting { text: "Checking your account..."; }
+    if Setup.signing-in && !Setup.checking-account: Waiting { text: "Waiting for your browser..."; }
 }
 
 component Tick inherits Press {
@@ -362,7 +360,7 @@ component Tick inherits Press {
     border-radius: Theme.radius;
     tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
     HorizontalLayout {
-        padding-left: Theme.gap-medium;
+        padding-left: Theme.gap-large;
         spacing: 10px;
         cross-axis-alignment: center;
         TickBox { ticked: root.checked; }
@@ -372,7 +370,7 @@ component Tick inherits Press {
 
 component Extras inherits VerticalLayout {
     property <bool> waiting: Setup.busy;
-    spacing: 10px;
+    spacing: Theme.gap-large;
     Title { text: "Add extra features?"; }
     Box {
         Label { text: "They add:"; font-weight: Theme.strong; }
@@ -391,55 +389,42 @@ component Extras inherits VerticalLayout {
         enabled: !root.waiting;
         clicked => { Setup.extras-ticked = !Setup.extras-ticked; }
     }
-    Words { text: "This is unofficial. Spotify hasn't approved it, and it could put your account at risk."; }
-    if root.waiting: Waiting { text: "Waiting for Spotify..."; }
-    if Setup.extras-ticked && Setup.error == "": Words {
-        text: "Your browser opens once more. Press Agree, then come back here.";
-        color: Theme.text;
-    }
+    Words { text: "This is an unofficial port, and could put your account at risk."; }
     if Setup.error != "": Problem { }
-    Action {
-        text: root.waiting ? "Open the browser again"
-            : Setup.error != "" && Setup.extras-ticked ? "Try again"
-            : "Continue";
-        main: true;
-        clicked => { Setup.extras-continue(); }
-        init => { self.take-focus(); }
-    }
-    Quiet {
-        text: root.waiting ? "Cancel" : "Do this later";
-        clicked => {
-            if (root.waiting) {
-                Setup.extras-cancel();
-            } else {
-                Setup.later();
-            }
+    Footer {
+        if root.waiting: Action {
+            text: "Cancel";
+            width: 104px;
+            clicked => { Setup.extras-cancel(); }
+        }
+        Action {
+            text: root.waiting ? "Open the browser again"
+                : Setup.error != "" && Setup.extras-ticked ? "Try again"
+                : "Continue";
+            main: true;
+            clicked => { Setup.extras-continue(); }
+            init => { self.take-focus(); }
         }
     }
+    if root.waiting: Waiting { text: "Waiting for Spotify..."; }
 }
 
 component Player inherits VerticalLayout {
     property <SoloistStage> stage: Setup.soloist;
     property <bool> downloading: stage == SoloistStage.installing;
     property <bool> missing: stage == SoloistStage.not-installed || stage == SoloistStage.expired;
-    property <bool> can-go-on: !downloading && !missing && key.text != "" && !Setup.busy;
-    spacing: Theme.gap-medium;
+    property <bool> can-go-on: !downloading && !missing && key-text != "" && !Setup.busy;
+    property <string> key-text;
+    spacing: Theme.gap-large;
     function next() {
         if (can-go-on) {
-            Setup.save-key(key.text);
-            key.text = "";
+            Setup.save-key(key-text);
+            key-text = "";
         }
     }
-    Title { text: "Get the player"; }
-    Words { text: "Spotify's own player, Soloist, plays the music. It's free and comes from Spotify."; }
+    Title { text: "Download Soloist"; }
+    Words { text: "Soloist is Spotify's own player that provides Spowify with the capabilities to function."; }
 
-    if root.missing: Action {
-        text: Setup.busy ? "Starting the download..." : "Download the player";
-        main: true;
-        enabled: !Setup.busy;
-        clicked => { Setup.install(); }
-        init => { self.take-focus(); }
-    }
     if root.downloading: VerticalLayout {
         spacing: 6px;
         Rectangle {
@@ -458,7 +443,7 @@ component Player inherits VerticalLayout {
         Small { text: "Downloading: " + Setup.detail; horizontal-alignment: center; }
     }
     if !root.missing && !root.downloading && stage != SoloistStage.failed: HorizontalLayout {
-        alignment: center;
+        alignment: start;
         spacing: Theme.gap;
         Icon { source: Icons.check; tone: Theme.accent; }
         Line { text: "The player is downloaded."; }
@@ -471,9 +456,8 @@ component Player inherits VerticalLayout {
         }
     }
 
-    Box {
+    if !root.missing: Box {
         Label { text: "Your Soloist key"; font-weight: Theme.strong; }
-        Small { text: "Open the key page, sign in if it asks, make a key and copy it."; }
         HorizontalLayout {
             alignment: start;
             Button {
@@ -483,38 +467,43 @@ component Player inherits VerticalLayout {
                 tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
             }
         }
-        key := KeyField {
+        KeyField {
+            text <=> root.key-text;
             accepted => { root.next(); }
-            init => {
-                if (!root.missing) { self.take-focus(); }
-            }
+            init => { self.take-focus(); }
         }
-        Small { text: "The key goes straight to Soloist. Spowify doesn't keep it."; }
     }
     if Setup.error != "": Problem { }
-    if !root.missing: Action {
-        text: root.downloading ? "Waiting for the download..." : Setup.busy ? "Saving..." : "Continue";
-        main: true;
-        enabled: root.can-go-on;
-        clicked => { root.next(); }
+    Footer {
+        if Setup.editing-key: Back { clicked => { Setup.back(); } }
+        if root.missing: Action {
+            text: Setup.busy ? "Starting the download..." : "Download the player";
+            main: true;
+            enabled: !Setup.busy;
+            clicked => { Setup.install(); }
+            init => { self.take-focus(); }
+        }
+        if !root.missing: Action {
+            text: root.downloading ? "Waiting for the download..." : Setup.busy ? "Saving..." : "Continue";
+            main: true;
+            enabled: root.can-go-on;
+            clicked => { root.next(); }
+        }
     }
-    if Setup.editing-key: Quiet { text: "Back"; clicked => { Setup.back(); } }
-    Quiet { text: "Do this later"; clicked => { Setup.later(); } }
 }
 
 component Pairing inherits VerticalLayout {
     property <SoloistStage> stage: Setup.soloist;
     property <bool> named: stage == SoloistStage.needs-pairing;
-    spacing: Theme.gap-medium;
+    spacing: Theme.gap-large;
     Timer {
         interval: 45s;
         running: root.named && !Setup.pairing-stuck;
         triggered => { Setup.pairing-stuck = true; }
     }
     Title { text: "Connect the player"; }
-    Words { text: "Only needed once, because the player has no other way to sign in."; }
     if root.named: VerticalLayout {
-        spacing: Theme.gap-medium;
+        spacing: Theme.gap-large;
         Instruction { at: 1; Line { text: "Open Spotify on your phone or computer, on the same Wi-Fi."; } }
         Instruction {
             at: 2;
@@ -539,24 +528,24 @@ component Pairing inherits VerticalLayout {
                 wrap: word-wrap;
             }
         }
-        Waiting { text: "Waiting for you to choose it..."; }
+        Waiting { text: "Waiting on connection"; }
     }
     if root.stage == SoloistStage.starting || root.stage == SoloistStage.checking: Waiting { text: "Starting the player..."; }
-    if root.stage == SoloistStage.failed: Line { text: Setup.detail; color: Theme.danger; horizontal-alignment: center; }
+    if root.stage == SoloistStage.failed: Line { text: Setup.detail; color: Theme.danger; }
     if Setup.error != "": Problem { }
     if Setup.pairing-stuck || root.stage == SoloistStage.failed: Box {
         Label { text: "Not showing up?"; font-weight: Theme.strong; }
-        Small { text: "Use the same Wi-Fi on both, turn off any VPN, and allow Soloist through your firewall. It needs Premium, and a key that was copied in full."; }
+        Small { text: "Use the same Wi-Fi on both, turn off any VPN, and allow Soloist through your firewall. Due to restrictions, we can only support premium accounts."; }
         HorizontalLayout {
             spacing: Theme.gap;
             alignment: start;
             Button {
-                text: "Restart the player";
+                text: "Restart Soloist";
                 clicked => { Setup.restart(); }
                 tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
             }
             Button {
-                text: "Enter the key again";
+                text: "New Key";
                 clicked => { Setup.edit-key(); }
                 tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
             }
@@ -566,7 +555,6 @@ component Pairing inherits VerticalLayout {
             TextButton { text: "Spotify's help"; icon: Icons.open; clicked => { Devices.missing-help(); } }
         }
     }
-    Quiet { text: "Do this later"; clicked => { Setup.later(); } }
 }
 
 component Done inherits VerticalLayout {
@@ -581,21 +569,36 @@ component Done inherits VerticalLayout {
         alignment: center;
         Logo { width: 96px; height: 96px; playing: root.raised; }
     }
-    Title { text: "You're all set"; font-size: Theme.text-hero; }
-    Words { text: "Pick something to play."; }
-    Action {
-        text: "Go to Home";
-        main: true;
-        clicked => { Setup.finish(); }
-        init => { self.take-focus(); }
+    Title { text: "You're all set"; font-size: Theme.text-hero; horizontal-alignment: center; }
+    Words { text: "Pick something to play."; horizontal-alignment: center; }
+    Footer {
+        Action {
+            text: "Go to Home";
+            main: true;
+            clicked => { Setup.finish(); }
+            init => { self.take-focus(); }
+        }
+    }
+}
+
+component Quiet inherits HorizontalLayout {
+    in property <string> text;
+    in property <image> icon;
+    callback clicked();
+    alignment: center;
+    TextButton {
+        text: root.text;
+        icon: root.icon;
+        clicked => { root.clicked(); }
+        tabbed-to => { Seen.show(self.absolute-position.y, self.height); }
     }
 }
 
 // Says why the signed-in account can't be used. It can't be dismissed.
 component BlockedCard inherits VerticalLayout {
     property <bool> free: Setup.blocked == Blocked.free;
-    padding: 28px;
-    spacing: Theme.gap-medium;
+    padding: 32px;
+    spacing: Theme.gap-large;
     accessible-role: groupbox;
     accessible-label: free ? "Spotify Premium is needed" : "Spotify refused this account";
     Title { text: root.accessible-label; }
@@ -607,7 +610,7 @@ component BlockedCard inherits VerticalLayout {
     if Setup.checking-account: Waiting { text: "Checking your account..."; }
     if Setup.error != "": Problem { }
     Action {
-        text: root.free ? "See Spotify Premium" : "Check step 1";
+        text: root.free ? "See Spotify Premium" : "Check the app";
         main: true;
         clicked => {
             if (root.free) {
@@ -622,42 +625,15 @@ component BlockedCard inherits VerticalLayout {
     Quiet { text: "Check again"; icon: Icons.reload; clicked => { Setup.check-account(); } }
 }
 
-// Our own backdrop: a green gradient, two soft lights and the grooves of a record.
-component Backdrop inherits Rectangle {
-    background: @linear-gradient(150deg, #1b6e42 0%, #0b4a55 46%, #06191f 100%);
-    clip: true;
-    Rectangle {
-        x: -450px;
-        y: -450px;
-        width: 1000px;
-        height: 1000px;
-        background: @radial-gradient(circle, #3ee07a52 0%, #3ee07a00 70%);
-    }
-    Rectangle {
-        x: root.width - 500px;
-        y: root.height - 500px;
-        width: 1000px;
-        height: 1000px;
-        background: @radial-gradient(circle, #16a3a352 0%, #16a3a300 70%);
-    }
-    for index in 11: Rectangle {
-        property <length> radius: 170px + index * 46px;
-        x: root.width * 88% - radius;
-        y: root.height * 92% - radius;
-        width: 2 * radius;
-        height: 2 * radius;
-        border-radius: radius;
-        border-width: 1px;
-        border-color: Look.groove;
-    }
-}
-
 export component SetupScreen inherits Rectangle {
     property <length> margin: 14px;
     property <length> room: self.height - Theme.top-height - margin;
     property <SetupStep> step: Setup.step;
     changed step => { arrive(); }
-    init => { arrive(); }
+    init => {
+        Setup.drift(0);
+        arrive();
+    }
     property <length> rise;
     property <bool> jumps;
     animate rise { duration: root.jumps ? 0ms : Theme.motion; easing: ease-out; }
@@ -678,25 +654,53 @@ export component SetupScreen inherits Rectangle {
         }
     }
 
-    Backdrop { }
+    // Soft colours that drift while the window is in use. Rust draws them small.
+    Image {
+        width: 100%;
+        height: 100%;
+        source: Setup.backdrop;
+        accessible-role: none;
+    }
+    Timer {
+        interval: 40ms;
+        running: Frame.active && !Frame.minimized;
+        triggered => { Setup.drift(0.04); }
+    }
     // Keeps clicks and the wheel from reaching what is underneath.
     TouchArea {
         scroll-event => { accept }
     }
     DragBar { y: 0px; height: Theme.top-height; }
-    if Setup.step != SetupStep.welcome: HorizontalLayout {
+    if Setup.step != SetupStep.welcome: Rectangle {
         x: Theme.gap-large + Frame.left-room;
-        y: 0px;
-        width: self.preferred-width;
-        height: Theme.top-height;
-        spacing: Theme.gap;
-        cross-axis-alignment: center;
-        Logo { width: 30px; height: 30px; playing: true; }
-        Text { text: "Spowify"; color: Theme.text; font-size: Theme.text-heading; font-weight: Theme.bold; }
+        y: (Theme.top-height - self.height) / 2;
+        width: brand.preferred-width;
+        height: 40px;
+        border-radius: self.height / 2;
+        background: Look.card;
+        brand := HorizontalLayout {
+            padding-left: Theme.gap;
+            padding-right: Theme.gap-large;
+            spacing: Theme.gap;
+            cross-axis-alignment: center;
+            Logo { width: 30px; height: 30px; playing: true; }
+            Text { text: "Spowify"; color: Theme.text; font-size: Theme.text-heading; font-weight: Theme.bold; }
+        }
+    }
+    if Setup.step-number > 0 && Setup.blocked == Blocked.none: Progress {
+        x: (root.width - self.width) / 2;
+        y: (Theme.top-height - self.height) / 2;
     }
 
     card := Rectangle {
-        width: min(520px, root.width - 4 * Theme.gap-large);
+        // Each step is only as wide as its content needs.
+        property <length> wanted: Setup.blocked != Blocked.none ? 440px
+            : root.step == SetupStep.app ? 480px
+            : root.step == SetupStep.pairing ? 460px
+            : root.step == SetupStep.sign-in ? 380px
+            : root.step == SetupStep.done ? 380px
+            : 420px;
+        width: min(wanted, root.width - 4 * Theme.gap-large);
         height: min(root.room, Setup.blocked != Blocked.none ? popup.preferred-height : inside.preferred-height);
         x: (root.width - self.width) / 2;
         y: Theme.top-height + max(0px, (root.room - self.height) / 2 - Theme.gap) + root.rise;
@@ -716,11 +720,7 @@ export component SetupScreen inherits Rectangle {
                 y: 0px;
                 width: scroll.visible-width;
                 height: self.preferred-height;
-                padding: 24px;
-                padding-top: 18px;
-                padding-bottom: 18px;
-                spacing: Theme.gap-medium;
-                if Setup.step-number > 0: Progress { }
+                padding: 32px;
                 if Setup.step == SetupStep.welcome: Welcome { }
                 if Setup.step == SetupStep.app: DeveloperApp { }
                 if Setup.step == SetupStep.sign-in: SignIn { }
@@ -737,10 +737,14 @@ export component SetupScreen inherits Rectangle {
         }
     }
 
-    if Frame.own-buttons: WindowButtons {
+    // Keeps the window buttons readable over the pale colours.
+    if Frame.own-buttons: Rectangle {
         x: root.width - self.width;
         y: 0px;
-        width: self.preferred-width;
+        width: buttons.preferred-width;
         height: Theme.top-height;
+        border-bottom-left-radius: Theme.radius-hero;
+        background: Look.card;
+        buttons := WindowButtons { }
     }
 }
