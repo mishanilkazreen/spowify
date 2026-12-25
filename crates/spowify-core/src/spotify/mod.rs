@@ -33,7 +33,7 @@ pub use auth::{SignIn, pkce_challenge, random_token};
 pub use callback::CallbackListener;
 pub use catalog::SearchKind;
 pub use cover::PlaylistCover;
-pub use discover::{ArtistFacts, Release, ReleaseGroup, TimeRange};
+pub use discover::{Release, ReleaseGroup, TimeRange};
 pub(crate) use ids::is_id;
 pub use library::{SavedSong, SavedSongs, SavedSongsPage};
 pub use playback::RemoteCommand;

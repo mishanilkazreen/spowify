@@ -1,6 +1,8 @@
 //! Tests reordering, menus, the library's order and playlist pictures.
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use spowify_core::PlaylistLayout;
@@ -9,7 +11,7 @@ use spowify_core::spotify::{PlaylistCover, PlaylistEdit, PlaylistSettings, Profi
 use super::*;
 use crate::backend::SongEdit;
 use crate::frame::WindowInput;
-use crate::{Clipboard, Drag, Menu, MenuAction, Origin, PictureStep, Sort, Toast};
+use crate::{Clipboard, Drag, Menu, MenuAction, Origin, Sort, Toast};
 
 fn failure() -> AppError {
     AppError::new(ErrorKind::Network, "Couldn't reach Spotify.")
@@ -522,14 +524,21 @@ fn red(image: &slint::Image) -> bool {
 }
 
 impl Harness {
-    /// Opens the details of the open playlist and accepts a picture in the popup.
+    /// Opens the details of the open playlist and chooses a picture for it.
     fn pick_picture(&self) {
-        let dialogs = self.window.global::<Dialogs>();
         self.window.global::<Songs>().invoke_change_picture();
         self.ui.file_chosen(PathBuf::from("cat.png"));
         self.ui.event(Event::PictureRead(Ok(picture())));
-        dialogs.invoke_use_picture();
         self.settle();
+    }
+
+    /// Stands in for the file dialog and counts how often it is asked for.
+    fn count_file_dialogs(&self) -> Rc<Cell<u32>> {
+        let asked: Rc<Cell<u32>> = Rc::default();
+        let count = Rc::clone(&asked);
+        let dialogs = self.window.global::<Dialogs>();
+        dialogs.on_choose_picture(move || count.set(count.get() + 1));
+        asked
     }
 }
 
@@ -538,9 +547,10 @@ fn a_new_picture_is_only_a_preview_until_save() {
     let app = harness();
     app.load_playlist(3);
     let dialogs = app.window.global::<Dialogs>();
+    let asked = app.count_file_dialogs();
     app.window.global::<Songs>().invoke_change_picture();
-    assert_eq!(dialogs.get_kind(), DialogKind::Picture);
-    assert_eq!(dialogs.get_step(), PictureStep::Choosing);
+    assert_eq!(dialogs.get_kind(), DialogKind::Details);
+    assert_eq!(asked.get(), 1);
 
     app.ui.file_chosen(PathBuf::from("cat.png"));
     assert!(matches!(app.sent()[..], [Request::ReadPicture(_)]));
@@ -550,9 +560,7 @@ fn a_new_picture_is_only_a_preview_until_save() {
 
     app.ui.file_chosen(PathBuf::from("cat.png"));
     app.ui.event(Event::PictureRead(Ok(picture())));
-    assert_eq!(dialogs.get_step(), PictureStep::Ready);
     assert_eq!(dialogs.get_error(), "");
-    dialogs.invoke_use_picture();
     assert_eq!(dialogs.get_kind(), DialogKind::Details);
     assert!(red(&dialogs.get_picture()));
     assert!(!red(&app.window.global::<Songs>().get_cover()));
@@ -567,19 +575,20 @@ fn a_new_picture_is_only_a_preview_until_save() {
 }
 
 #[test]
-fn cancelling_the_popup_drops_its_picture() {
+fn clicking_the_picture_asks_for_a_file_straight_away() {
     let app = harness();
     app.load_playlist(3);
     let dialogs = app.window.global::<Dialogs>();
-    app.window.global::<Songs>().invoke_change_picture();
-    app.ui.event(Event::PictureRead(Ok(picture())));
+    let asked = app.count_file_dialogs();
+    dialogs.invoke_open(DialogKind::Details);
+    app.settle();
 
-    dialogs.invoke_back();
+    app.element("Choose a picture")
+        .invoke_accessible_default_action();
+    app.settle();
 
+    assert_eq!(asked.get(), 1);
     assert_eq!(dialogs.get_kind(), DialogKind::Details);
-    assert!(!red(&dialogs.get_picture()));
-    dialogs.invoke_submit(dialogs.get_name(), dialogs.get_description());
-    assert!(app.sent().is_empty(), "nothing changed");
 }
 
 #[test]
@@ -593,7 +602,7 @@ fn save_asks_for_permission_and_then_sends_what_changed() {
     dialogs.invoke_submit("New name".into(), "".into());
     assert!(matches!(app.sent()[..], [Request::CanUploadCovers]));
     app.ui.event(Event::CanUploadCovers(Ok(false)));
-    assert_eq!(dialogs.get_step(), PictureStep::NeedsSignIn);
+    assert_eq!(dialogs.get_kind(), DialogKind::PictureSignIn);
     dialogs.invoke_sign_in_again();
     assert!(matches!(app.commands()[..], [Command::SignIn]));
     app.ui.event(Event::SignInEnded(Ok(())));
@@ -725,8 +734,7 @@ fn a_late_picture_is_ignored_after_the_dialog_closed() {
 
     app.ui.event(Event::PictureRead(Ok(picture())));
 
-    assert_eq!(dialogs.get_step(), PictureStep::Choosing);
-    dialogs.invoke_use_picture();
+    assert!(!red(&dialogs.get_picture()));
     assert!(app.sent().is_empty());
 }
 

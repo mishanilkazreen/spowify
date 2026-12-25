@@ -30,7 +30,6 @@ component Banner inherits Rectangle {
     // Makes long names smaller, so that they fit.
     property <length> name-size: clamp(Theme.text-banner * (name-room / max(1px, probe.preferred-width)), Theme.text-title, min(Theme.text-banner, tall * 0.4));
     height: tall;
-    background: @linear-gradient(90deg, Theme.first(Artist.tint) 0%, Theme.second(Artist.tint) 100%);
 
     function size-picture() {
         CoverSizes.page = picture-side;
@@ -215,12 +214,13 @@ export component ArtistPage inherits Rectangle {
         content-width: self.visible-width;
         content-height: page.preferred-height;
 
+        // One fade behind the header and the top of the page, so that no edge shows.
         Rectangle {
             x: 0px;
-            y: banner.height;
+            y: 0px;
             width: view.visible-width;
-            height: 260px;
-            background: @linear-gradient(180deg, Theme.tinted(Artist.tint).mix(Theme.background, 55%) 0%, Theme.background 100%);
+            height: banner.height + 260px;
+            background: @linear-gradient(180deg, Theme.first(Artist.tint) 0%, Theme.first(Artist.tint).mix(Theme.background, 55%) 50%, Theme.background 100%);
         }
         page := VerticalLayout {
             x: 0px;

@@ -127,12 +127,17 @@ component WindowButton inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> closes;
+    in property <color> hover-fill: Theme.selected;
+    in property <color> press-fill: Theme.selected;
     // The strip that resizes the window.
     property <length> edge: Frame.maximized ? 0px : Theme.resize-width;
     callback clicked();
     width: 44px;
     height: Theme.top-height;
-    background: !press.hovered ? transparent : closes ? Theme.close : Theme.selected;
+    background: !press.hovered ? transparent
+        : closes ? Theme.close
+        : press.pressed ? press-fill
+        : hover-fill;
     press := Press {
         x: 0px;
         y: root.edge;
@@ -152,8 +157,11 @@ component WindowButton inherits Rectangle {
 
 // Only used where the system doesn't draw its own buttons.
 export component WindowButtons inherits HorizontalLayout {
-    WindowButton { icon: Icons.minimize; label: "Minimise"; clicked => { Frame.minimized = true; } }
-    WindowButton { icon: Frame.maximized ? Icons.restore : Icons.maximize; label: Frame.maximized ? "Restore" : "Maximise"; clicked => { Frame.maximized = !Frame.maximized; } }
+    // The fills behind minimise and maximise.
+    in property <color> hover-fill: Theme.selected;
+    in property <color> press-fill: Theme.selected;
+    WindowButton { hover-fill: root.hover-fill; press-fill: root.press-fill; icon: Icons.minimize; label: "Minimise"; clicked => { Frame.minimized = true; } }
+    WindowButton { hover-fill: root.hover-fill; press-fill: root.press-fill; icon: Frame.maximized ? Icons.restore : Icons.maximize; label: Frame.maximized ? "Restore" : "Maximise"; clicked => { Frame.maximized = !Frame.maximized; } }
     WindowButton { icon: Icons.close; label: "Close"; closes: true; clicked => { Frame.close(); } }
 }
 

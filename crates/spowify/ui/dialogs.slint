@@ -2,10 +2,10 @@
 import { ListView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, Cover, Detail, IconButton, Label, Press, SavedTick } from "controls.slint";
+import { Button, Cover, Detail, Icon, IconButton, Label, Press, SavedTick } from "controls.slint";
 import { Field } from "field.slint";
 import { SongNames } from "song_row.slint";
-import { DialogKind, Dialogs, PictureStep, Saved, Songs } from "state.slint";
+import { DialogKind, Dialogs, Saved, Songs } from "state.slint";
 
 component Frame inherits Rectangle {
     in property <string> title;
@@ -42,6 +42,45 @@ component Frame inherits Rectangle {
     }
 }
 
+component Caption inherits Label {
+    font-size: Theme.text-small;
+    font-weight: Theme.strong;
+    accessible-role: none;
+}
+
+// The playlist's picture, which shows a pencil under the pointer.
+// A mosaic of album covers gets a ring and a pencil below it, since covers must not be overlaid.
+component PicturePick inherits Press {
+    property <bool> lit: root.hovered || root.ring;
+    width: 152px;
+    height: 180px;
+    border-radius: Theme.radius-cover-large;
+    label: "Choose a picture";
+    clicked => { Dialogs.choose-picture(); }
+    Rectangle {
+        y: 0px;
+        width: 152px;
+        height: 152px;
+        border-radius: Theme.radius-cover-large + 4px;
+        border-width: 2px;
+        border-color: root.lit && !Dialogs.own-picture ? Theme.accent : transparent;
+        Cover { side: 144px; large: true; source: Dialogs.picture; }
+        if root.lit && Dialogs.own-picture: Rectangle {
+            width: 144px;
+            height: 144px;
+            border-radius: Theme.radius-cover-large;
+            background: black.with-alpha(0.45);
+            Icon { source: Icons.edit; size: 32px; tone: white; }
+        }
+    }
+    if root.lit && !Dialogs.own-picture: Icon {
+        y: 158px;
+        source: Icons.edit;
+        size: Theme.icon-small;
+        tone: Theme.muted;
+    }
+}
+
 component PlaylistForm inherits Frame {
     property <bool> is-new: Dialogs.kind == DialogKind.new-playlist;
     function submit() {
@@ -53,20 +92,20 @@ component PlaylistForm inherits Frame {
 
     HorizontalLayout {
         spacing: Theme.gap-medium;
-        if !root.is-new: Press {
-            width: 144px;
-            height: 144px;
-            border-radius: Theme.radius-cover-large;
-            label: "Change picture";
-            tip: self.label;
-            clicked => { Dialogs.step = PictureStep.choosing; Dialogs.kind = DialogKind.picture; }
-            Cover { side: 144px; large: true; source: Dialogs.picture; }
-        }
+        if !root.is-new: PicturePick { }
         VerticalLayout {
             alignment: center;
             spacing: Theme.gap-medium;
-            name := Field { in-popup: true; placeholder: "Name"; text <=> Dialogs.name; accepted => { root.submit(); } }
-            about := Field { in-popup: true; placeholder: "Description"; text <=> Dialogs.description; accepted => { root.submit(); } }
+            VerticalLayout {
+                spacing: Theme.gap-tiny;
+                Caption { text: "Title"; }
+                name := Field { in-popup: true; placeholder: "Title"; text <=> Dialogs.name; accepted => { root.submit(); } }
+            }
+            VerticalLayout {
+                spacing: Theme.gap-tiny;
+                Caption { text: "Description"; }
+                about := Field { in-popup: true; placeholder: "Description"; text <=> Dialogs.description; accepted => { root.submit(); } }
+            }
         }
     }
     HorizontalLayout {
@@ -127,33 +166,19 @@ component AddSongs inherits Frame {
     }
 }
 
-component PictureForm inherits Frame {
+component PictureSignIn inherits Frame {
     title: "Change picture";
-    takes-files: Dialogs.step != PictureStep.needs-sign-in;
-    if Dialogs.step == PictureStep.needs-sign-in: Text {
+    Text {
         text: "Spotify asks you to sign in again before this app may change pictures. Your browser opens for it.";
         color: Theme.text;
         font-size: Theme.text-size;
         wrap: word-wrap;
     }
-    if Dialogs.step == PictureStep.choosing && Dialogs.error == "": Detail { text: "Choose a JPEG or PNG file, or drop one here."; }
-    if Dialogs.step == PictureStep.ready: HorizontalLayout {
-        alignment: center;
-        Cover { side: 240px; large: true; source: Dialogs.picture; }
-    }
-    if Dialogs.step == PictureStep.ready: Detail { text: Dialogs.name; horizontal-alignment: center; }
     HorizontalLayout {
         alignment: end;
         spacing: Theme.gap;
         Button { text: "Cancel"; clicked => { root.cancelled(); } }
-        if Dialogs.step == PictureStep.needs-sign-in: Button { text: "Sign in again"; primary: true; enabled: !Dialogs.busy; clicked => { Dialogs.sign-in-again(); } }
-        if Dialogs.step == PictureStep.choosing || Dialogs.step == PictureStep.ready: Button {
-            text: Dialogs.step == PictureStep.ready ? "Choose another" : "Choose a file";
-            primary: Dialogs.step == PictureStep.choosing;
-            enabled: !Dialogs.busy;
-            clicked => { Dialogs.choose-picture(); }
-        }
-        if Dialogs.step == PictureStep.ready: Button { text: "Use picture"; primary: true; enabled: !Dialogs.busy; clicked => { Dialogs.use-picture(); } }
+        Button { text: "Sign in again"; primary: true; enabled: !Dialogs.busy; clicked => { Dialogs.sign-in-again(); } }
     }
 }
 
@@ -191,7 +216,7 @@ export component DialogHost inherits Rectangle {
         VerticalLayout {
             if Dialogs.kind == DialogKind.new-playlist || Dialogs.kind == DialogKind.details: PlaylistForm { cancelled => { popup.close(); } }
             if Dialogs.kind == DialogKind.add-songs: AddSongs { cancelled => { popup.close(); } }
-            if Dialogs.kind == DialogKind.picture: PictureForm { cancelled => { Dialogs.back(); } }
+            if Dialogs.kind == DialogKind.picture-sign-in: PictureSignIn { cancelled => { Dialogs.back(); } }
             if Dialogs.kind == DialogKind.remove: RemoveForm { cancelled => { popup.close(); } }
         }
     }

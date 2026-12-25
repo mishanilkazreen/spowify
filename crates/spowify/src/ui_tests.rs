@@ -2139,10 +2139,11 @@ fn now_playing_shows_the_artists_without_loading_albums() {
     });
     assert!(cards.get_has_picture());
     assert_eq!(cards.get_liked_songs(), "", "not counted yet");
-    assert!(!app.sent().iter().any(|request| matches!(
-        request,
-        Request::Artist { .. } | Request::ArtistFacts(_) | Request::TopArtists
-    )));
+    assert!(
+        !app.sent()
+            .iter()
+            .any(|request| matches!(request, Request::Artist { .. } | Request::TopArtists))
+    );
 
     app.ui.event(Event::Saved {
         uri: artist(1).uri,

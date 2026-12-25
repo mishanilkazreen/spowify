@@ -9,16 +9,14 @@ use std::rc::Rc;
 use slint::{ComponentHandle, ModelRc, Timer, VecModel};
 use spowify_core::error::Result;
 use spowify_core::model::Track;
-use spowify_core::spotify::{
-    ArtistDetail, ArtistFacts, Card, Page, PlayRequest, Release, ReleaseGroup,
-};
+use spowify_core::spotify::{ArtistDetail, Card, Page, PlayRequest, Release, ReleaseGroup};
 
 use super::shared::{Shared, kind_and_year};
 use super::{Place, Ui};
 use crate::backend::Command;
 use crate::controller::Request;
 use crate::covers::Shape;
-use crate::format::{albums, clock, grouped, monthly_listeners, singles_and_eps};
+use crate::format::{clock, grouped, monthly_listeners};
 use crate::library::Pager;
 use crate::models::Rows;
 use crate::recent::Recent;
@@ -60,7 +58,6 @@ struct Profile {
     /// The epoch of the request for the card, until it is answered.
     asked: Option<u32>,
     failed: bool,
-    facts: Option<ArtistFacts>,
     /// The songs found with the Web API, once they have loaded.
     songs: Option<Vec<Rc<Track>>>,
     extra: Extra,
@@ -107,16 +104,8 @@ impl Profile {
 
     /// Lists the known facts in one line. `place` counts from 0.
     fn facts_line(&self, place: Option<usize>) -> String {
-        let total = |group| match self.shelf(group).pages.total() {
-            0 => None,
-            total => Some(total),
-        };
-        let first_year = self.facts.as_ref().and_then(|f| f.first_year.as_ref());
         let facts = [
             self.extra.monthly_listeners.map(monthly_listeners),
-            total(ReleaseGroup::Albums).map(albums),
-            total(ReleaseGroup::Singles).map(singles_and_eps),
-            first_year.map(|year| format!("Active since {year}")),
             place.map(|place| format!("#{} in your top artists", place + 1)),
         ];
         let known: Vec<_> = facts.into_iter().flatten().collect();
@@ -256,7 +245,6 @@ impl ArtistState {
             card,
             asked: None,
             failed: false,
-            facts: None,
             songs: None,
             extra: Extra::default(),
             top_songs: None,
@@ -636,7 +624,6 @@ impl Ui {
         epoch: u32,
         page: Result<Page<Release>>,
     ) {
-        let mut needs_facts = false;
         let found = self.artist.change(id, |profile| {
             let shelf = profile.shelf_mut(group);
             if shelf.checking == Some(epoch) {
@@ -648,16 +635,9 @@ impl Ui {
             } else if let Some(Ok(releases)) = shelf.pages.accept(epoch, page) {
                 shelf.releases.extend(releases.into_iter().map(Rc::new));
             }
-            // The facts use the same first pages, which are in the cache by then.
-            let mut counted = [ReleaseGroup::Albums, ReleaseGroup::Singles].into_iter();
-            needs_facts = profile.facts.is_none()
-                && counted.all(|group| profile.shelf(group).pages.has_loaded());
         });
         if !found {
             return;
-        }
-        if needs_facts {
-            self.send(Request::ArtistFacts(id.to_owned()));
         }
         self.show_artist_page();
         self.load_rest_to_sort();
@@ -672,15 +652,6 @@ impl Ui {
             .filter(|_| self.artist.by_name.get())
         {
             self.load_releases(group);
-        }
-    }
-
-    pub(super) fn learn_artist_facts(&self, id: &str, facts: ArtistFacts) {
-        if self
-            .artist
-            .change(id, |profile| profile.facts = Some(facts))
-        {
-            self.show_artist_page();
         }
     }
 

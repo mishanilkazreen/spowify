@@ -9,6 +9,8 @@ export component Field inherits Rectangle {
     in property <string> placeholder;
     in property <string> label: placeholder;
     in property <bool> round;
+    // Outlines the field in red.
+    in property <bool> invalid;
     in-out property <string> text <=> input.text;
     callback edited(string);
     callback accepted(string);
@@ -52,7 +54,7 @@ export component Field inherits Rectangle {
     min-width: 100px;
     border-radius: round ? root.height / 2 : Theme.radius;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.muted : Theme.border;
+    border-color: root.invalid ? Theme.danger : input.has-focus ? Theme.muted : Theme.border;
     background: Theme.surface;
 
     TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }

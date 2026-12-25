@@ -123,10 +123,10 @@ component Because inherits VerticalLayout {
         kind: "albums by " + found.name;
         cards: found.albums;
     }
-    if found.playlists.length > 0: VerticalLayout {
-        spacing: Theme.gap;
-        Label { text: "Playlists with " + found.name; font-size: Theme.text-size; font-weight: Theme.bold; }
-        Tiles { cards: found.playlists; }
+    if found.playlists.length > 0: CardShelf {
+        title: "Playlists with " + found.name;
+        kind: "playlists with " + found.name;
+        cards: found.playlists;
     }
 }
 
@@ -179,11 +179,7 @@ export component HomePage inherits Rectangle {
             if Home.parts[5] == PartState.waiting: Waiting { index: 5; title: "Because you listen to"; view-bottom: page.view-bottom; }
             if Home.parts[5] == PartState.ready: Because { found: Home.because[0]; }
             if Home.parts[4] == PartState.waiting: Waiting { index: 4; title: "Artists you follow"; view-bottom: page.view-bottom; }
-            if Home.parts[4] == PartState.ready: VerticalLayout {
-                spacing: Theme.gap;
-                Label { height: 36px; text: "Artists you follow"; font-size: Theme.text-heading; font-weight: Theme.bold; }
-                Tiles { cards: Home.followed; }
-            }
+            if Home.parts[4] == PartState.ready: CardShelf { title: "Artists you follow"; kind: "artists you follow"; cards: Home.followed; }
             if Home.parts[6] == PartState.waiting: Waiting { index: 6; title: "Because you listen to"; view-bottom: page.view-bottom; }
             if Home.parts[6] == PartState.ready: Because { found: Home.because[1]; }
             if Home.parts[7] == PartState.waiting: Waiting { index: 7; title: "Because you listen to"; view-bottom: page.view-bottom; }

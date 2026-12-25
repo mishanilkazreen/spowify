@@ -5,7 +5,7 @@ use std::sync::Arc;
 use spowify_core::spotify::ReleaseGroup;
 
 use super::*;
-use crate::mock::{artist_extras, artist_facts, releases_by};
+use crate::mock::{artist_extras, releases_by};
 use crate::{Page as Showing, ReleaseKind, Releases};
 
 /// The artist in the mock data without a picture and with only a single.
@@ -57,10 +57,6 @@ impl Harness {
                 songs: Ok(songs_by(number(&id), 2)),
                 id,
             },
-            Request::ArtistFacts(id) => Event::ArtistFacts {
-                facts: Ok(artist_facts(number(&id))),
-                id,
-            },
             Request::Releases {
                 id,
                 group,
@@ -106,11 +102,9 @@ fn an_artist_shows_only_the_parts_that_have_something() {
     app.open_artist(0);
     let page = app.window.global::<Artist>();
     assert_eq!(page.get_name(), artist(0).name.as_str());
+    // Release counts and the first year stay off the header.
     let facts = page.get_facts();
-    assert!(
-        facts.contains("64 singles and EPs \u{b7} Active since"),
-        "{facts}"
-    );
+    assert!(!facts.contains("singles"), "{facts}");
     let kinds: Vec<_> = page.get_kinds().iter().collect();
     assert_eq!(
         kinds,
@@ -125,7 +119,7 @@ fn an_artist_shows_only_the_parts_that_have_something() {
 
     app.open(&artist(NEWCOMER).uri);
     app.answer_artist();
-    assert_eq!(page.get_facts(), "1 single or EP \u{b7} Active since 2022");
+    assert_eq!(page.get_facts(), "");
     let kinds: Vec<_> = page.get_kinds().iter().collect();
     assert_eq!(kinds, [ReleaseKind::Singles]);
     assert_eq!(page.get_kind(), ReleaseKind::Singles);
@@ -442,10 +436,7 @@ fn popular_songs_replace_the_search_and_show_their_play_counts() {
     let plays: Vec<_> = page.get_songs().iter().map(|song| song.plays).collect();
     assert_eq!(plays[..3], ["98,765,432", "49,382,716", ""]);
     let facts = page.get_facts();
-    assert!(
-        facts.starts_with("12,345,678 monthly listeners \u{b7} "),
-        "{facts}"
-    );
+    assert_eq!(facts, "12,345,678 monthly listeners");
     let related: Vec<_> = page.get_related().iter().collect();
     assert_eq!(related.len(), 4);
     assert_eq!(related[0].name, artist(1).name.as_str());

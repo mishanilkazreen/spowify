@@ -24,6 +24,8 @@ mod shared;
 mod songs;
 mod toast;
 
+pub use picture::connect_file_picker;
+
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -694,11 +696,6 @@ impl Ui {
             Event::ArtistExtras { id, found } => self.artist_extras_arrived(&id, found),
             Event::UserProfile { id, found } => self.user_profile_arrived(id, found),
             Event::NowArtist { id, card } => self.now_artist_arrived(id, card),
-            Event::ArtistFacts { id, facts } => {
-                if let Ok(facts) = facts {
-                    self.learn_artist_facts(&id, facts);
-                }
-            }
             Event::TopArtists(artists) => self.top_artists_arrived(artists),
             Event::LikedPage { epoch, page } => self.liked_page_arrived(epoch, page),
             Event::Lyrics { uri, found } => self.lyrics_arrived(uri, found),

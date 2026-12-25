@@ -16,10 +16,10 @@ use spowify_core::model::{
 };
 use spowify_core::player::AudioOutput;
 use spowify_core::spotify::{
-    AccountProblem, AlbumDetail, AlbumKind, ArtistDetail, ArtistFacts, Card, CardKind,
-    ConnectDevice, HeardTrack, Page, PlayRequest, Playback, PlaylistAbout, PlaylistCover,
-    PlaylistDetail, PlaylistEdit, PlaylistSettings, Profile, Release, ReleaseGroup, RemoteCommand,
-    SearchKind, SearchResults, TimeRange, TrackRow,
+    AccountProblem, AlbumDetail, AlbumKind, ArtistDetail, Card, CardKind, ConnectDevice,
+    HeardTrack, Page, PlayRequest, Playback, PlaylistAbout, PlaylistCover, PlaylistDetail,
+    PlaylistEdit, PlaylistSettings, Profile, Release, ReleaseGroup, RemoteCommand, SearchKind,
+    SearchResults, TimeRange, TrackRow,
 };
 use spowify_core::{ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
 use spowify_extras::{Artist, PopularSong};
@@ -281,23 +281,6 @@ fn user_profile(id: &str) -> Option<Profile> {
         name: (*name).into(),
         image_url: (*name != "Theo").then(|| "https://covers.invalid/152".into()),
     })
-}
-
-pub fn artist_facts(n: usize) -> ArtistFacts {
-    let albums = all_releases(n, ReleaseGroup::Albums);
-    let singles = all_releases(n, ReleaseGroup::Singles);
-    let count = |cards: &[Card]| u32::try_from(cards.len()).unwrap_or(u32::MAX);
-    let theirs = || albums.iter().chain(&singles);
-    let newest = theirs().max_by_key(|card| card.release_year.clone());
-    ArtistFacts {
-        albums: count(&albums),
-        singles_and_eps: count(&singles),
-        latest: newest.map(|album| Release {
-            album: album.clone(),
-            date: album.release_year.clone(),
-        }),
-        first_year: theirs().filter_map(|c| c.release_year.clone()).min(),
-    }
 }
 
 fn albums_by(artist: usize, offset: u32) -> Page<Card> {
@@ -1105,11 +1088,6 @@ impl Backend for Mock {
             .filter(|song| song.artists.iter().any(|a| a.name == name))
             .take(FOUND)
             .collect())
-    }
-
-    async fn artist_facts(&self, id: &str) -> Result<ArtistFacts> {
-        let n = made_up(id, 'r')?;
-        Ok(artist_facts(n as usize))
     }
 
     async fn top_artists(&self) -> Result<Vec<Card>> {

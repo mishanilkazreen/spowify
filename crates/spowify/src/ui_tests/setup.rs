@@ -384,11 +384,11 @@ fn back_leads_to_the_step_before() {
 }
 
 #[test]
-fn the_progress_names_the_open_step() {
+fn the_progress_says_which_step_is_open() {
     let app = new_user();
     app.update(true, false, SoloistStatus::NotInstalled);
 
-    let progress = ElementHandle::find_by_accessible_label(&app.window, "Step 2 of 5: Sign in");
+    let progress = ElementHandle::find_by_accessible_label(&app.window, "Step 2 of 5");
 
     assert_eq!(progress.count(), 1);
 }

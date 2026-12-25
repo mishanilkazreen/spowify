@@ -1,4 +1,4 @@
-//! Handles the playlist details dialog and the picture popup over it.
+//! Handles the playlist details dialog and its picture.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use super::Ui;
 use crate::controller::Request;
 use crate::covers::{Shape, decode};
 use crate::format::plain_text;
-use crate::{AppWindow, DialogKind, Dialogs, PictureStep};
+use crate::{AppWindow, DialogKind, Dialogs};
 
 /// The side of the preview in pixels, before screen scaling.
 const PREVIEW: f32 = 240.0;
@@ -27,8 +27,6 @@ struct Editing {
     /// The name and description that Spotify has.
     name: String,
     description: String,
-    /// The picture in the popup that hasn't been accepted yet.
-    candidate: Option<PlaylistCover>,
     /// The picture to upload on Save.
     picture: Option<PlaylistCover>,
     saving: Option<Saving>,
@@ -53,6 +51,14 @@ enum Part {
     Failed(String),
 }
 
+/// Opens the system's file dialog when a picture is asked for.
+pub fn connect_file_picker(ui: &Rc<Ui>, window: &AppWindow) {
+    let ui = Rc::clone(ui);
+    window
+        .global::<Dialogs>()
+        .on_choose_picture(move || ui.ask_for_file());
+}
+
 #[derive(Default)]
 pub struct PictureState {
     editing: RefCell<Option<Editing>>,
@@ -69,8 +75,6 @@ impl PictureState {
 impl Ui {
     pub(super) fn connect_picture(self: &Rc<Self>, window: &AppWindow) {
         let dialogs = window.global::<Dialogs>();
-        dialogs.on_choose_picture(self.on(|ui| ui.ask_for_file()));
-        dialogs.on_use_picture(self.on(|ui| ui.use_picture()));
         dialogs.on_back(self.on(|ui| ui.back_to_details()));
         dialogs.on_sign_in_again(self.on(|ui| {
             ui.with_window(|window| window.global::<Dialogs>().set_busy(true));
@@ -92,39 +96,21 @@ impl Ui {
             playlist: id.to_owned(),
             name,
             description,
-            candidate: None,
             picture: None,
             saving: None,
         }));
         self.show_edit_picture();
     }
 
-    /// Opens the details with the picture popup over them.
+    /// Opens the details and asks for a new picture.
     pub(super) fn change_picture(&self, id: &str) {
         self.open_details(id);
-        self.show_popup(PictureStep::Choosing);
+        self.with_window(|window| window.global::<Dialogs>().invoke_choose_picture());
     }
 
-    fn show_popup(&self, step: PictureStep) {
-        self.with_window(|window| {
-            let dialogs = window.global::<Dialogs>();
-            dialogs.set_step(step);
-            dialogs.set_kind(DialogKind::Picture);
-        });
-    }
-
-    fn is_popup_open(&self) -> bool {
-        let mut is_open = false;
-        self.with_window(|window| {
-            is_open = window.global::<Dialogs>().get_kind() == DialogKind::Picture;
-        });
-        is_open
-    }
-
-    /// Returns from the picture popup, dropping what wasn't accepted.
+    /// Returns from the sign-in question to the details, without saving.
     fn back_to_details(&self) {
         if let Some(editing) = self.picture.editing.borrow_mut().as_mut() {
-            editing.candidate = None;
             editing.saving = None;
         }
         self.with_window(|window| {
@@ -136,20 +122,8 @@ impl Ui {
         self.show_edit_picture();
     }
 
-    fn use_picture(&self) {
-        if let Some(editing) = self.picture.editing.borrow_mut().as_mut()
-            && let Some(candidate) = editing.candidate.take()
-        {
-            editing.picture = Some(candidate);
-        }
-        self.back_to_details();
-    }
-
     /// Shows the picture that the details dialog holds.
     pub(super) fn show_edit_picture(&self) {
-        if self.is_popup_open() {
-            return;
-        }
         let editing = self.picture.editing.borrow();
         let Some(editing) = editing.as_ref() else {
             return;
@@ -157,11 +131,16 @@ impl Ui {
         match &editing.picture {
             Some(picture) => self.show_preview(picture),
             None => {
-                let art = match self.library.playlist(&editing.playlist) {
-                    Some(card) => self.shared.card_art(&card, |sizes| sizes.page).image,
-                    None => Image::default(),
-                };
-                self.with_window(|window| window.global::<Dialogs>().set_picture(art));
+                let card = self.library.playlist(&editing.playlist);
+                let art = card.as_ref().map_or_else(Image::default, |card| {
+                    self.shared.card_art(card, |sizes| sizes.page).image
+                });
+                let own = card.is_some_and(|card| !is_mosaic(card.image_url.as_deref()));
+                self.with_window(|window| {
+                    let dialogs = window.global::<Dialogs>();
+                    dialogs.set_picture(art);
+                    dialogs.set_own_picture(own);
+                });
             }
         }
     }
@@ -171,7 +150,9 @@ impl Ui {
             let side = (PREVIEW * window.window().scale_factor()).round() as u32;
             let preview = decode(picture.jpeg(), side, Shape::Square);
             let preview = preview.map_or_else(Image::default, Image::from_rgba8);
-            window.global::<Dialogs>().set_picture(preview);
+            let dialogs = window.global::<Dialogs>();
+            dialogs.set_picture(preview);
+            dialogs.set_own_picture(true);
         });
     }
 
@@ -184,7 +165,6 @@ impl Ui {
         });
     }
 
-    /// Opens the system's file dialog.
     fn ask_for_file(&self) {
         let Some(window) = self.window.upgrade() else {
             return;
@@ -224,11 +204,7 @@ impl Ui {
         let mut takes = false;
         self.with_window(|window| {
             let dialogs = window.global::<Dialogs>();
-            let kind = dialogs.get_kind();
-            takes = !dialogs.get_busy()
-                && (kind == DialogKind::Details
-                    || kind == DialogKind::Picture
-                        && dialogs.get_step() != PictureStep::NeedsSignIn);
+            takes = !dialogs.get_busy() && dialogs.get_kind() == DialogKind::Details;
         });
         takes
     }
@@ -269,26 +245,17 @@ impl Ui {
     }
 
     pub(super) fn picture_read(&self, picture: Result<PlaylistCover>) {
-        let is_popup = self.is_popup_open();
-        {
-            let mut editing = self.picture.editing.borrow_mut();
-            let Some(editing) = editing.as_mut() else {
-                return;
-            };
-            let picture = match picture {
-                Ok(picture) => picture,
-                Err(error) => return self.show_picture_error(&error.message),
-            };
-            self.show_picture_error("");
-            self.show_preview(&picture);
-            if is_popup {
-                editing.candidate = Some(picture);
-            } else {
+        let mut editing = self.picture.editing.borrow_mut();
+        let Some(editing) = editing.as_mut() else {
+            return;
+        };
+        match picture {
+            Ok(picture) => {
+                self.show_picture_error("");
+                self.show_preview(&picture);
                 editing.picture = Some(picture);
             }
-        }
-        if is_popup {
-            self.with_window(|window| window.global::<Dialogs>().set_step(PictureStep::Ready));
+            Err(error) => self.show_picture_error(&error.message),
         }
     }
 
@@ -332,9 +299,7 @@ impl Ui {
     }
 
     fn send_save(&self) {
-        if self.is_popup_open() {
-            self.with_window(|window| window.global::<Dialogs>().set_kind(DialogKind::Details));
-        }
+        self.with_window(|window| window.global::<Dialogs>().set_kind(DialogKind::Details));
         self.show_edit_picture();
         let mut editing = self.picture.editing.borrow_mut();
         let Some(editing) = editing.as_mut() else {
@@ -379,7 +344,10 @@ impl Ui {
             Ok(true) => self.send_save(),
             Ok(false) => {
                 self.show_picture_error("");
-                self.show_popup(PictureStep::NeedsSignIn);
+                self.with_window(|window| {
+                    let dialogs = window.global::<Dialogs>();
+                    dialogs.set_kind(DialogKind::PictureSignIn);
+                });
             }
             Err(error) => {
                 self.back_to_details();
@@ -492,5 +460,26 @@ impl Ui {
         {
             self.report(&error);
         }
+    }
+}
+
+/// Returns true for Spotify's picture made from the covers of the playlist's first albums.
+fn is_mosaic(url: Option<&str>) -> bool {
+    url.is_some_and(|url| url.contains("mosaic.scdn.co"))
+}
+
+#[cfg(test)]
+mod mosaic_tests {
+    use super::is_mosaic;
+
+    #[test]
+    fn tells_mosaics_from_own_pictures() {
+        assert!(is_mosaic(Some(
+            "https://mosaic.scdn.co/640/ab67616d0000b273"
+        )));
+        assert!(!is_mosaic(Some(
+            "https://image-cdn-ak.spotifycdn.com/image/ab67706c0000da84"
+        )));
+        assert!(!is_mosaic(None));
     }
 }

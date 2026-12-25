@@ -53,7 +53,7 @@ use tracing_subscriber::EnvFilter;
 use crate::backend::{Backend, Live};
 use crate::controller::{Event, Request};
 use crate::covers::{Fetch, Https, Loader};
-use crate::ui::Ui;
+use crate::ui::{Ui, connect_file_picker};
 
 slint::include_modules!();
 
@@ -194,6 +194,7 @@ fn wire<B: Backend, F: Fetch>(
         let _ = covers.send(Event::Cover { key, picture });
     });
     let ui = Ui::new(window, requests, loader);
+    connect_file_picker(&ui, window);
     ui.apply_extras_choice(runtime.block_on(backend.extras_choice()));
     ui.apply_custom_theme(runtime.block_on(backend.custom_theme()));
     ui.apply_preferences(runtime.block_on(backend.preferences()));

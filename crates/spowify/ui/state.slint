@@ -799,10 +799,7 @@ export global Burrow {
     callback make-playlist();
 }
 
-export enum DialogKind { new-playlist, details, add-songs, picture, remove }
-
-// How far the change of a playlist's picture is.
-export enum PictureStep { needs-sign-in, choosing, ready }
+export enum DialogKind { new-playlist, details, add-songs, picture-sign-in, remove }
 
 export global Dialogs {
     in-out property <DialogKind> kind;
@@ -811,19 +808,19 @@ export global Dialogs {
     // Increases to close the dialog after it succeeds.
     in property <int> finished;
     in property <bool> busy;
+    // False while the picture is Spotify's mosaic of album covers, which must not be overlaid.
+    in property <bool> own-picture;
     in property <string> error;
     in-out property <string> name;
     in-out property <string> description;
     in property <[SongRow]> found;
     in property <string> found-note;
-    in-out property <PictureStep> step;
     in property <image> picture;
     callback choose-picture();
-    callback use-picture();
     callback sign-in-again();
     callback remove();
     callback closed();
-    // Leaves the picture popup for the details.
+    // Leaves the sign-in question for the details.
     callback back();
     // True while a file is held over a dialog that takes one.
     in property <bool> file-over;

@@ -304,7 +304,7 @@ impl Scene {
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
     }
 
-    /// Opens the picture popup and reads a made-up file into it.
+    /// Opens the details and reads a made-up picture into them.
     fn choose_picture(&mut self) {
         self.window.global::<Songs>().invoke_change_picture();
         self.settle();
@@ -482,7 +482,7 @@ const FULL: LogicalSize = LogicalSize::new(1440.0, 900.0);
 const SMALL: LogicalSize = LogicalSize::new(860.0, 560.0);
 
 /// Screens that are drawn in both themes and both sizes.
-const EVERYWHERE: [(&str, Arrange); 52] = [
+const EVERYWHERE: [(&str, Arrange); 53] = [
     ("artist-plain", |scene| {
         scene.mock.turn_extras_off();
         scene.open_item(&artist(1));
@@ -670,7 +670,15 @@ const EVERYWHERE: [(&str, Arrange); 52] = [
     ("details-picture", |scene| {
         scene.open_item(&playlist(0));
         scene.choose_picture();
-        scene.window.global::<Dialogs>().invoke_use_picture();
+    }),
+    ("details-picture-hover", |scene| {
+        scene.open_item(&playlist(0));
+        scene.press("Playlist details");
+        scene.settle();
+        // Parts of a popup report their place inside it, so this is the picture's place in the window.
+        let position = LogicalPosition::new(618.0, 342.0);
+        let window = scene.window.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
     }),
     ("banner-hover", |scene| {
         scene.hover(|label| label.starts_with("Carry on with "));
@@ -772,7 +780,7 @@ const HALFWAY: [Halfway; 10] = [
 /// Screens that are drawn once: the name, scenario, theme and size.
 type Screen = (&'static str, Scenario, bool, LogicalSize, Arrange);
 
-const ONCE: [Screen; 66] = [
+const ONCE: [Screen; 65] = [
     ("settings-dark", Scenario::Ready, true, FULL, |scene| {
         scene.open(Page::Settings);
     }),
@@ -933,14 +941,9 @@ const ONCE: [Screen; 66] = [
         scene.open_item(&playlist(0));
         scene.choose_picture();
         let dialogs = scene.window.global::<Dialogs>();
-        dialogs.invoke_use_picture();
         dialogs.invoke_submit(dialogs.get_name(), dialogs.get_description());
         scene.ui.event(Event::CanUploadCovers(Ok(false)));
         scene.answers = false;
-    }),
-    ("picture-ready", Scenario::Ready, true, SMALL, |scene| {
-        scene.open_item(&playlist(0));
-        scene.choose_picture();
     }),
     ("picture-drop", Scenario::Ready, true, FULL, |scene| {
         scene.open_item(&playlist(0));

@@ -7,20 +7,22 @@ export global Ears {
 }
 
 component Part inherits Path {
+    in property <color> tone;
     viewbox-width: 256;
     viewbox-height: 256;
     width: 100%;
     height: 100%;
-    fill: Theme.accent;
+    fill: root.tone;
 }
 
 export component Logo inherits Rectangle {
     in property <bool> playing;
+    in property <color> tone: Theme.accent;
     property <float> bend: playing ? 0 : 1;
     // Slint skips this if the system asks for less motion.
     animate bend { duration: 480ms; easing: cubic-bezier(0.33333, 1.46667, 0.66667, 1); }
 
-    Part { commands: "M128 92A76 76 0 1 1 128 244A76 76 0 1 1 128 92ZM128 149A19 19 0 1 0 128 187A19 19 0 1 0 128 149Z"; }
-    Part { commands: Ears.shape(root.bend, true); }
-    Part { commands: Ears.shape(root.bend, false); }
+    Part { tone: root.tone; commands: "M128 92A76 76 0 1 1 128 244A76 76 0 1 1 128 92ZM128 149A19 19 0 1 0 128 187A19 19 0 1 0 128 149Z"; }
+    Part { tone: root.tone; commands: Ears.shape(root.bend, true); }
+    Part { tone: root.tone; commands: Ears.shape(root.bend, false); }
 }

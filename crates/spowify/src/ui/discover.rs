@@ -64,12 +64,6 @@ impl DiscoverState {
                 shared.card_row(card, |sizes| sizes.card)
             }))
         };
-        let tiles = || -> Cards {
-            let shared = Rc::clone(shared);
-            Rc::new(Rows::new(move |card| {
-                shared.card_row(card, |sizes| sizes.tile)
-            }))
-        };
         let songs = Rc::clone(shared);
         Self {
             parts: Rc::new(VecModel::from(vec![PartState::Waiting; PARTS])),
@@ -84,9 +78,9 @@ impl DiscoverState {
             artists: cards(),
             releases: cards(),
             new_albums: cards(),
-            followed: tiles(),
+            followed: cards(),
             albums_by: std::array::from_fn(|_| cards()),
-            playlists_with: std::array::from_fn(|_| tiles()),
+            playlists_with: std::array::from_fn(|_| cards()),
         }
     }
 

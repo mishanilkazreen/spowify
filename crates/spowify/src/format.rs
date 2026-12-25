@@ -26,21 +26,6 @@ pub fn hours_and_minutes(ms: u64) -> String {
     }
 }
 
-pub fn albums(count: u32) -> String {
-    match count {
-        1 => "1 album".into(),
-        count => format!("{count} albums"),
-    }
-}
-
-/// Formats a number of singles and EPs, which Spotify counts together.
-pub fn singles_and_eps(count: u32) -> String {
-    match count {
-        1 => "1 single or EP".into(),
-        count => format!("{count} singles and EPs"),
-    }
-}
-
 /// Formats a number of songs.
 pub fn songs(count: u32) -> String {
     if count == 1 {

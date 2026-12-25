@@ -178,36 +178,38 @@ component Problem inherits Rectangle {
     }
 }
 
-// The names of the steps, above the card.
+// A circle for each step, joined by a line, above the card.
 component Progress inherits Rectangle {
-    property <[string]> names: ["App", "Sign in", "Extras", "Soloist", "Connect"];
-    width: row.preferred-width;
-    height: 40px;
-    border-radius: self.height / 2;
-    background: Look.card;
+    property <int> count: 5;
+    property <length> dot: 16px;
+    // The distance between the middles of the first and last circles.
+    property <length> span: self.width - dot;
+    height: dot;
     accessible-role: progress-indicator;
-    accessible-label: "Step " + Setup.step-number + " of " + names.length + ": " + names[Setup.step-number - 1];
-    row := HorizontalLayout {
-        padding-left: 20px;
-        padding-right: 20px;
-        spacing: Theme.gap-medium;
-        for name[index] in root.names: VerticalLayout {
-            alignment: center;
-            spacing: 5px;
-            Text {
-                text: name;
-                color: index + 1 == Setup.step-number ? Theme.text : Theme.muted;
-                font-size: Theme.text-small;
-                font-weight: index + 1 == Setup.step-number ? Theme.strong : 400;
-                horizontal-alignment: center;
-                accessible-role: none;
-            }
-            Rectangle {
-                height: 3px;
-                border-radius: 1.5px;
-                background: index < Setup.step-number ? Theme.accent : Look.line;
-            }
-        }
+    accessible-label: "Step " + Setup.step-number + " of " + count;
+    Rectangle {
+        x: root.dot / 2;
+        y: (root.height - self.height) / 2;
+        width: root.span;
+        height: 3px;
+        background: #ffffff59;
+    }
+    Rectangle {
+        x: root.dot / 2;
+        y: (root.height - self.height) / 2;
+        width: root.span * (Setup.step-number - 1) / (root.count - 1);
+        height: 3px;
+        background: Theme.accent;
+    }
+    for index in root.count: Rectangle {
+        x: index * root.span / (root.count - 1);
+        width: root.dot;
+        height: root.dot;
+        border-radius: self.width / 2;
+        // The dark rim keeps the circle apart from the green behind it.
+        border-width: 2px;
+        border-color: Look.card;
+        background: index < Setup.step-number ? Theme.accent : #c4d6cc;
     }
 }
 
@@ -327,7 +329,7 @@ component DeveloperApp inherits VerticalLayout {
 component SignIn inherits VerticalLayout {
     property <bool> blocked: Setup.blocked != Blocked.none;
     spacing: Theme.gap-large;
-    Title { text: "Sign in"; }
+    Title { text: "Sign in with Spotify"; }
     if Setup.choosing-account: Words {
         text: "To use another account, choose \"Not you?\" on Spotify's page.";
         color: Theme.text;
@@ -415,9 +417,12 @@ component Player inherits VerticalLayout {
     property <bool> missing: stage == SoloistStage.not-installed || stage == SoloistStage.expired;
     property <bool> can-go-on: !downloading && !missing && key-text != "" && !Setup.busy;
     property <string> key-text;
+    // True once a key was sent, so that an error is about the key.
+    property <bool> saved-key;
     spacing: Theme.gap-large;
     function next() {
         if (can-go-on) {
+            saved-key = true;
             Setup.save-key(key-text);
             key-text = "";
         }
@@ -452,14 +457,15 @@ component Player inherits VerticalLayout {
         Line { text: Setup.detail; color: Theme.danger; }
         HorizontalLayout {
             alignment: start;
-            Button { text: "Restart the player"; icon: Icons.reload; clicked => { Setup.restart(); } }
+            Button { text: "Restart the player"; icon: Icons.reload; clicked => { root.saved-key = false; Setup.restart(); } }
         }
     }
 
     if !root.missing: Box {
-        Label { text: "Your Soloist key"; font-weight: Theme.strong; }
         HorizontalLayout {
-            alignment: start;
+            spacing: Theme.gap;
+            cross-axis-alignment: center;
+            Label { text: "Your Soloist key"; font-weight: Theme.strong; horizontal-stretch: 1; }
             Button {
                 text: "Open the key page";
                 icon: Icons.open;
@@ -469,6 +475,7 @@ component Player inherits VerticalLayout {
         }
         KeyField {
             text <=> root.key-text;
+            invalid: root.saved-key && Setup.error != "" && root.key-text == "";
             accepted => { root.next(); }
             init => { self.take-focus(); }
         }
@@ -627,7 +634,10 @@ component BlockedCard inherits VerticalLayout {
 
 export component SetupScreen inherits Rectangle {
     property <length> margin: 14px;
-    property <length> room: self.height - Theme.top-height - margin;
+    property <bool> counted: Setup.step-number > 0 && Setup.blocked == Blocked.none;
+    // The height kept above the card for the progress circles.
+    property <length> stepper: counted ? 28px : 0px;
+    property <length> room: self.height - Theme.top-height - margin - stepper;
     property <SetupStep> step: Setup.step;
     changed step => { arrive(); }
     init => {
@@ -671,25 +681,15 @@ export component SetupScreen inherits Rectangle {
         scroll-event => { accept }
     }
     DragBar { y: 0px; height: Theme.top-height; }
-    if Setup.step != SetupStep.welcome: Rectangle {
+    if Setup.step != SetupStep.welcome: HorizontalLayout {
         x: Theme.gap-large + Frame.left-room;
-        y: (Theme.top-height - self.height) / 2;
-        width: brand.preferred-width;
-        height: 40px;
-        border-radius: self.height / 2;
-        background: Look.card;
-        brand := HorizontalLayout {
-            padding-left: Theme.gap;
-            padding-right: Theme.gap-large;
-            spacing: Theme.gap;
-            cross-axis-alignment: center;
-            Logo { width: 30px; height: 30px; playing: true; }
-            Text { text: "Spowify"; color: Theme.text; font-size: Theme.text-heading; font-weight: Theme.bold; }
-        }
-    }
-    if Setup.step-number > 0 && Setup.blocked == Blocked.none: Progress {
-        x: (root.width - self.width) / 2;
-        y: (Theme.top-height - self.height) / 2;
+        y: 0px;
+        width: self.preferred-width;
+        height: Theme.top-height;
+        spacing: Theme.gap;
+        cross-axis-alignment: center;
+        Logo { width: 30px; height: 30px; playing: true; tone: white; }
+        Text { text: "Spowify"; color: white; font-size: Theme.text-heading; font-weight: Theme.bold; }
     }
 
     card := Rectangle {
@@ -703,7 +703,7 @@ export component SetupScreen inherits Rectangle {
         width: min(wanted, root.width - 4 * Theme.gap-large);
         height: min(root.room, Setup.blocked != Blocked.none ? popup.preferred-height : inside.preferred-height);
         x: (root.width - self.width) / 2;
-        y: Theme.top-height + max(0px, (root.room - self.height) / 2 - Theme.gap) + root.rise;
+        y: Theme.top-height + root.stepper + max(0px, (root.room - self.height) / 2 - Theme.gap) + root.rise;
         background: Look.card;
         border-radius: 24px;
         border-width: 1px;
@@ -737,14 +737,18 @@ export component SetupScreen inherits Rectangle {
         }
     }
 
-    // Keeps the window buttons readable over the pale colours.
-    if Frame.own-buttons: Rectangle {
+    if root.counted: Progress {
+        x: card.x;
+        y: card.y - root.stepper;
+        width: card.width;
+    }
+
+    if Frame.own-buttons: WindowButtons {
         x: root.width - self.width;
         y: 0px;
-        width: buttons.preferred-width;
+        width: self.preferred-width;
         height: Theme.top-height;
-        border-bottom-left-radius: Theme.radius-hero;
-        background: Look.card;
-        buttons := WindowButtons { }
+        hover-fill: #ffffff2e;
+        press-fill: #ffffff4d;
     }
 }

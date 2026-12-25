@@ -69,25 +69,6 @@ pub struct Release {
     pub date: Option<String>,
 }
 
-/// Numbers about an artist's albums, singles and EPs.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ArtistFacts {
-    pub albums: u32,
-    /// Spotify counts EPs as singles.
-    pub singles_and_eps: u32,
-    /// `None` if Spotify's dates don't settle it.
-    pub latest: Option<Release>,
-    /// The year of the oldest date on Spotify, which can be a reissue's.
-    pub first_year: Option<String>,
-}
-
-/// One kind of release by an artist.
-struct Group {
-    total: u32,
-    newest: Option<Release>,
-    oldest: Option<Release>,
-}
-
 impl SpotifyClient {
     /// Loads up to 50 artists the user plays most.
     pub async fn top_artists(&self, range: TimeRange) -> Result<Vec<Card>> {
@@ -266,55 +247,6 @@ impl SpotifyClient {
         self.releases(id, group.as_str(), offset).await
     }
 
-    /// Counts an artist's releases and finds the latest and the oldest.
-    pub async fn artist_facts(&self, id: &str) -> Result<ArtistFacts> {
-        let (albums, singles) = tokio::try_join!(
-            self.release_group(id, "album"),
-            self.release_group(id, "single")
-        )?;
-        let groups = [&albums, &singles];
-        Ok(ArtistFacts {
-            albums: albums.total,
-            singles_and_eps: singles.total,
-            latest: latest(groups),
-            first_year: first_year(groups),
-        })
-    }
-
-    async fn release_group(&self, id: &str, group: &str) -> Result<Group> {
-        let first = self.releases(id, group, 0).await?;
-        let total = first.total;
-        if first.next_offset.is_none() {
-            return Ok(Group {
-                total,
-                newest: pick(&first.items, |a, b| a > b),
-                oldest: pick(&first.items, |a, b| a < b),
-            });
-        }
-        // Spotify doesn't document the order, so check that the newest come first.
-        if !is_newest_first(&first.items) {
-            return Ok(Group {
-                total,
-                newest: None,
-                oldest: None,
-            });
-        }
-        let last_offset = total
-            .saturating_sub(RELEASES_PER_PAGE)
-            .max(RELEASES_PER_PAGE);
-        let last = self.releases(id, group, last_offset).await.ok();
-        let oldest = last.and_then(|last| {
-            let ends = last.next_offset.is_none() && is_newest_first(&last.items);
-            let follows = first.items.last()?.date >= last.items.first()?.date;
-            last.items.last().filter(|_| ends && follows).cloned()
-        });
-        Ok(Group {
-            total,
-            newest: first.items.first().cloned(),
-            oldest,
-        })
-    }
-
     async fn releases(&self, id: &str, group: &str, offset: u32) -> Result<Page<Release>> {
         let path = format!("/artists/{}/albums", ids::id(id)?);
         let key = format!("{id}/{group}/{offset}");
@@ -342,52 +274,6 @@ fn release(album: wire::Album) -> Option<Release> {
     })
 }
 
-/// Returns the release whose date wins every comparison, or `None` if a date is unknown.
-fn pick(releases: &[Release], wins: fn(&str, &str) -> bool) -> Option<Release> {
-    let mut best = releases.first()?;
-    for release in releases {
-        if wins(release.date.as_deref()?, best.date.as_deref()?) {
-            best = release;
-        }
-    }
-    Some(best.clone())
-}
-
-fn is_newest_first(releases: &[Release]) -> bool {
-    releases.iter().all(|release| release.date.is_some())
-        && releases.is_sorted_by(|a, b| a.date >= b.date)
-}
-
-fn latest(groups: [&Group; 2]) -> Option<Release> {
-    let newest = one_from_each(groups, |group| group.newest.as_ref())?;
-    let latest = pick(&newest, |a, b| a > b)?;
-    let date = latest.date.as_deref()?;
-    // "2026" could be before or after "2026-05-01".
-    let unclear = newest.iter().any(|release| {
-        let other = release.date.as_deref().unwrap_or_default();
-        other != date && date.starts_with(other)
-    });
-    (!unclear).then_some(latest)
-}
-
-fn first_year(groups: [&Group; 2]) -> Option<String> {
-    let oldest = one_from_each(groups, |group| group.oldest.as_ref())?;
-    let first = pick(&oldest, |a, b| a < b)?;
-    first.date?.get(..4).map(str::to_owned)
-}
-
-/// Collects a release from each group that isn't empty. Returns `None` if one is unknown.
-fn one_from_each(
-    groups: [&Group; 2],
-    choose: fn(&Group) -> Option<&Release>,
-) -> Option<Vec<Release>> {
-    groups
-        .into_iter()
-        .filter(|group| group.total > 0)
-        .map(|group| choose(group).cloned())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
@@ -412,69 +298,6 @@ mod tests {
             .collect();
         let next = (offset + items.len() < dates.len()).then_some("more");
         Reply::json(&json!({"items": items, "total": dates.len(), "next": next}).to_string())
-    }
-
-    /// Loads the facts twice and returns them with the number of requests.
-    async fn facts(
-        albums: &'static [&'static str],
-        singles: &'static [&'static str],
-    ) -> (ArtistFacts, usize) {
-        let server = Server::api(move |request| {
-            let is_album = request.query("include_groups") == "album";
-            listing(request, if is_album { albums } else { singles })
-        })
-        .await;
-        let client = signed_in(&server);
-        client.artist_facts("a").await.unwrap();
-        let facts = client.artist_facts("a").await.unwrap();
-        (facts, server.api_requests().len())
-    }
-
-    #[tokio::test]
-    async fn artist_facts_use_few_requests() {
-        const LONG: &[&str] = &[
-            "2025-02-01",
-            "2024",
-            "2023",
-            "2022",
-            "2021",
-            "2020",
-            "2019",
-            "2018",
-            "2017",
-            "2016",
-            "2015",
-            "2014",
-            "2003-04",
-        ];
-        let (facts, requests) = facts(&["2020-01-01", "2024-05-01"], LONG).await;
-
-        assert_eq!((facts.albums, facts.singles_and_eps), (2, 13));
-        let latest = facts.latest.unwrap();
-        assert_eq!(latest.date.as_deref(), Some("2025-02-01"));
-        assert_eq!(latest.album.id, "asingle0");
-        assert_eq!(facts.first_year.as_deref(), Some("2003"));
-        assert_eq!(requests, 3);
-    }
-
-    #[tokio::test]
-    async fn artist_facts_leave_out_what_is_unclear() {
-        const MIXED: &[&str] = &[
-            "2010", "2024", "2023", "2022", "2021", "2020", "2019", "2018", "2017", "2016", "2015",
-        ];
-        let (unordered, _) = facts(MIXED, &["2025"]).await;
-        assert_eq!(unordered.albums, 11);
-        assert_eq!((unordered.latest, unordered.first_year), (None, None));
-
-        let (vague, _) = facts(&["2025"], &["2025-06-01"]).await;
-        assert_eq!(vague.latest, None);
-        assert_eq!(vague.first_year.as_deref(), Some("2025"));
-
-        let (undated, _) = facts(&["0000", "2020"], &[]).await;
-        assert_eq!((undated.latest, undated.first_year), (None, None));
-
-        let (nothing, _) = facts(&[], &[]).await;
-        assert_eq!((nothing.latest, nothing.first_year), (None, None));
     }
 
     fn days_ago(days: i64) -> String {

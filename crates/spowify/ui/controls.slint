@@ -69,6 +69,7 @@ export component Press inherits Rectangle {
     in property <bool> checkable;
     in property <bool> checked;
     out property <bool> hovered: touch.has-hover && enabled;
+    out property <bool> pressed: touch.pressed;
     out property <bool> has-focus: scope.has-focus;
     callback clicked();
     // Called when the button gets focus with the Tab key.

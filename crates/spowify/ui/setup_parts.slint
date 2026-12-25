@@ -1,9 +1,11 @@
 // The inputs that the setup and the settings share.
 import { Field } from "field.slint";
+import { Setup } from "state.slint";
 
 export component ClientIdField inherits Field {
     placeholder: "Client ID";
     label: "Spotify Client ID";
+    invalid: Setup.client-id-problem(self.text) != "";
 }
 
 export component KeyField inherits Field {

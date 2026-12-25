@@ -11,10 +11,9 @@ use spowify_core::lyrics::{Lyrics, LyricsSource, Song};
 use spowify_core::model::{PlayerState, Queue, RepeatMode, Track};
 use spowify_core::player::{AudioOutput, Player, audio_outputs};
 use spowify_core::spotify::{
-    AccountProblem, AlbumDetail, ArtistDetail, ArtistFacts, Card, ConnectDevice, HeardTrack, Page,
-    PlayRequest, Playback, PlaylistCover, PlaylistDetail, PlaylistEdit, PlaylistMove,
-    PlaylistSettings, Profile, Release, ReleaseGroup, RemoteCommand, SearchKind, SearchResults,
-    TimeRange, TrackRow,
+    AccountProblem, AlbumDetail, ArtistDetail, Card, ConnectDevice, HeardTrack, Page, PlayRequest,
+    Playback, PlaylistCover, PlaylistDetail, PlaylistEdit, PlaylistMove, PlaylistSettings, Profile,
+    Release, ReleaseGroup, RemoteCommand, SearchKind, SearchResults, TimeRange, TrackRow,
 };
 use spowify_core::{App, ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
 use spowify_extras::{Artist, Extras, Failure, Source, SpotifyLyrics, Status};
@@ -242,8 +241,6 @@ pub trait Backend: Send + Sync + 'static {
     /// Finds up to ten songs by an artist.
     fn artist_songs(&self, id: &str, name: &str)
     -> impl Future<Output = Result<Vec<Track>>> + Send;
-    /// Counts an artist's releases and finds the latest and the oldest.
-    fn artist_facts(&self, id: &str) -> impl Future<Output = Result<ArtistFacts>> + Send;
     /// Loads up to 50 artists the user plays most.
     fn top_artists(&self) -> impl Future<Output = Result<Vec<Card>>> + Send;
     /// Loads up to 50 songs the user plays most.
@@ -561,10 +558,6 @@ impl Backend for Live {
 
     async fn artist_songs(&self, id: &str, name: &str) -> Result<Vec<Track>> {
         self.app.spotify.artist_songs(id, name).await
-    }
-
-    async fn artist_facts(&self, id: &str) -> Result<ArtistFacts> {
-        self.app.spotify.in_background().artist_facts(id).await
     }
 
     async fn top_artists(&self) -> Result<Vec<Card>> {

@@ -108,11 +108,10 @@ pub fn client_id_problem(text: &str) -> String {
     if text.contains("://") || text.contains(".com") {
         return "That looks like a web address. Paste the Client ID from your app's page.".into();
     }
-    if !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return "That isn't a Client ID. It only has the digits 0 to 9 and the letters a to f."
-            .into();
+    if text.len() != 32 {
+        return "Invalid Character Length".into();
     }
-    format!("A Client ID has 32 characters. This has {}.", text.len())
+    "That isn't a Client ID. It only has the digits 0 to 9 and the letters a to f.".into()
 }
 
 pub fn is_client_id(text: &str) -> bool {
@@ -266,9 +265,10 @@ mod tests {
         assert_eq!(client_id_problem(id), "");
         assert_eq!(client_id_problem("   "), "");
         for (text, explained) in [
-            ("abc123", "This has 6."),
-            (&*format!("{id}0"), "This has 33."),
-            ("my secret", "isn't a Client ID"),
+            ("abc123", "Invalid Character Length"),
+            (&*format!("{id}0"), "Invalid Character Length"),
+            ("my secret", "Invalid Character Length"),
+            (&*"g".repeat(32), "isn't a Client ID"),
             ("https://developer.spotify.com/dashboard", "web address"),
             ("http://127.0.0.1:8989/login", "redirect address"),
         ] {

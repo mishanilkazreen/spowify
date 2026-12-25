@@ -7,9 +7,9 @@ use spowify_core::error::{AppError, ErrorKind, Result};
 use spowify_core::lyrics::Song;
 use spowify_core::model::Track;
 use spowify_core::spotify::{
-    AccountProblem, AlbumDetail, ArtistDetail, ArtistFacts, Card, ConnectDevice, HeardTrack, Page,
-    Playback, PlaylistCover, PlaylistDetail, PlaylistEdit, PlaylistSettings, Profile, Release,
-    ReleaseGroup, SearchKind, SearchResults, TimeRange, TrackRow,
+    AccountProblem, AlbumDetail, ArtistDetail, Card, ConnectDevice, HeardTrack, Page, Playback,
+    PlaylistCover, PlaylistDetail, PlaylistEdit, PlaylistSettings, Profile, Release, ReleaseGroup,
+    SearchKind, SearchResults, TimeRange, TrackRow,
 };
 use spowify_extras::Artist;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -128,8 +128,6 @@ pub enum Request {
     UserProfile(String),
     /// Loads the playing song's artist for the Now playing panel.
     NowArtist(String),
-    /// Loads numbers about the playing song's artist.
-    ArtistFacts(String),
     TopArtists,
     /// Loads a page of Liked songs to count them by artist.
     LikedPage {
@@ -270,10 +268,6 @@ pub enum Event {
     NowArtist {
         id: String,
         card: Result<Box<Card>>,
-    },
-    ArtistFacts {
-        id: String,
-        facts: Result<ArtistFacts>,
     },
     TopArtists(Result<Vec<Card>>),
     LikedPage {
@@ -480,10 +474,6 @@ pub async fn handle<B: Backend>(backend: &B, request: Request) -> Option<Event> 
         },
         Request::NowArtist(id) => Event::NowArtist {
             card: backend.artist_card(&id).await.map(Box::new),
-            id,
-        },
-        Request::ArtistFacts(id) => Event::ArtistFacts {
-            facts: backend.artist_facts(&id).await,
             id,
         },
         Request::TopArtists => Event::TopArtists(backend.top_artists().await),

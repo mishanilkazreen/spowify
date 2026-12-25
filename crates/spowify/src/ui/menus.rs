@@ -117,7 +117,7 @@ impl Ui {
         entries.retain(|(action, _)| group(*action) > 1);
         let can_reload = !matches!(self.songs.source(), Some(Source::LikedBy(_)));
         if can_reload && self.songs.list.borrow().edits.is_empty() {
-            entries.push((MenuAction::Reload, "Reload".into()));
+            entries.push((MenuAction::Reload, "Refresh".into()));
         }
         entries.sort_by_key(|(action, _)| group(*action));
         self.open_menu(Target::Item(uri), entries);
