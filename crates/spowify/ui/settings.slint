@@ -304,9 +304,9 @@ component SystemGroup inherits Group {
         }
     }
     if Options.autostart-supported: SettingRow {
-        name: "Open Spowify when you sign in";
+        name: "Open Spowify on startup";
         Toggle {
-            label: "Open Spowify when you sign in";
+            label: "Open Spowify on startup";
             checked: Options.autostart;
             clicked => { Options.set-autostart(!Options.autostart); }
         }

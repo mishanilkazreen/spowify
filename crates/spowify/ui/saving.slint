@@ -113,13 +113,15 @@ export component SaveButton inherits Press {
     in property <string> title;
     in property <Saved> saved;
     in property <length> size: Theme.icon-size;
+    // False hides it while keeping its place, for rows that aren't hovered or selected.
+    in property <bool> shown: true;
 
     width: Theme.control-height;
     height: Theme.control-height;
     border-radius: Theme.radius;
     background: root.hovered ? Theme.selected : transparent;
-    visible: saved != Saved.none;
-    enabled: saved != Saved.none;
+    visible: saved != Saved.none && shown;
+    enabled: saved != Saved.none && shown;
     tip: saved == Saved.yes ? "Change where it's saved" : "Add to Liked songs. Right-click for more";
     label: saved == Saved.yes ? "Change where " + title + " is saved" : "Add " + title + " to Liked songs";
 

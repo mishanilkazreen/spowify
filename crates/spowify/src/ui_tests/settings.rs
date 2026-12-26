@@ -71,7 +71,7 @@ fn the_sections_are_listed_and_the_computer_is_asked_about_itself() {
     }
     // Nothing is offered until the computer says it can.
     let absent = |label| ElementHandle::find_by_accessible_label(&app.window, label).count();
-    assert_eq!(absent("Open Spowify when you sign in"), 0);
+    assert_eq!(absent("Open Spowify on startup"), 0);
     assert_eq!(absent("Sound output"), 0);
 }
 
@@ -328,7 +328,7 @@ fn the_computers_options_are_shown_and_changed() {
     activate(&app, "Volume levelling");
     app.wait(400);
     activate(&app, "Volume levelling: Quiet");
-    activate(&app, "Open Spowify when you sign in");
+    activate(&app, "Open Spowify on startup");
     activate(&app, "Made by Mishanil");
 
     let commands = app.commands();

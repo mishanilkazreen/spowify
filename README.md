@@ -65,7 +65,9 @@ To save typing your keys into development builds, copy `.env.example` to `.env` 
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md). If you use a coding agent, read [AGENTS.md](AGENTS.md) too.
 
-[![Contributors](https://contrib.rocks/image?repo=mishanilkazreen/spowify)](https://github.com/mishanilkazreen/spowify/graphs/contributors)
+<a href="https://github.com/mishanilkazreen" title="mishanilkazreen"><img src="https://images.weserv.nl/?url=github.com/mishanilkazreen.png&w=96&h=96&fit=cover&mask=circle" width="48" height="48" alt="mishanilkazreen"></a>
+
+See everyone on the [contributors page](https://github.com/mishanilkazreen/spowify/graphs/contributors).
 
 ## License
 

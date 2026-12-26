@@ -237,7 +237,7 @@ component TableRow inherits ListRow {
             PageLink { to: song.album; font-size: Theme.text-size; }
         }
         if root.plays-width > 0px: Label { width: root.plays-width; text: song.plays; color: Theme.muted; horizontal-alignment: right; }
-        SaveButton { uri: song.uri; title: song.title; saved: song.saved; }
+        SaveButton { uri: song.uri; title: song.title; saved: song.saved; shown: root.hovered || root.selected; }
         Label { width: 44px; text: song.time; color: Theme.muted; horizontal-alignment: right; }
     }
 }

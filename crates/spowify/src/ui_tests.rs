@@ -503,6 +503,8 @@ fn a_plus_saves_a_song_and_only_then_turns_into_a_tick() {
         let rows = app.window.global::<Songs>().get_rows();
         rows.row_data(1).expect("row").saved
     };
+    // The button only shows on a hovered or selected row.
+    app.window.global::<Songs>().set_selected(1);
     app.element(&format!("Add {title} to Liked songs"))
         .invoke_accessible_default_action();
     assert!(matches!(

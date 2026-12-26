@@ -232,6 +232,7 @@ export component LibraryColumn inherits Rectangle {
             view := ScrollView {
                 content-y <=> Library.scroll;
                 // Puts the scroll bar at the column's edge.
+                x: 0px;
                 width: parent.width + Theme.gap;
                 bar-end: root.tray-room;
                 property <length> rows-height: Library.rows.length * Theme.library-row;
@@ -291,9 +292,9 @@ export component LibraryColumn inherits Rectangle {
     }
     tray := BurrowTray {
         folded: root.folded;
-        x: Theme.gap;
+        width: root.folded ? Theme.cover-library : root.width - 2 * Theme.gap;
+        x: (root.width - self.width) / 2;
         y: root.height - self.height - Theme.gap;
-        width: root.width - 2 * Theme.gap;
         list-room: min(220px, root.height * 35%);
     }
 }

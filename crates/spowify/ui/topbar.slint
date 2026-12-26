@@ -6,7 +6,7 @@ import { Badge, Detail, Icon, IconButton, Label, Line, Press } from "controls.sl
 import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
 import { Field } from "field.slint";
 import { Logo } from "logo.slint";
-import { Frame, Held, Nav, Notice, Page, Playback, Profile, Search, Setup, Side } from "state.slint";
+import { ColumnWidths, Frame, Held, Nav, Notice, Page, Playback, Profile, Search, Setup, Side } from "state.slint";
 
 component HomeButton inherits Press {
     label: "Home";
@@ -189,7 +189,10 @@ export component TopBar inherits Rectangle {
 
     DragBar { }
     HorizontalLayout {
-        x: Theme.gap-medium + Frame.left-room;
+        // Centres the logo over the folded library.
+        x: ColumnWidths.folded && Frame.left-room == 0px
+            ? Theme.panel-gap + (Theme.library-folded - Theme.play-small) / 2
+            : Theme.gap-medium + Frame.left-room;
         width: self.preferred-width;
         cross-axis-alignment: center;
         alignment: start;
