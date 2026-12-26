@@ -19,9 +19,9 @@ if (!CSS.supports("animation-timeline: view()")) {
     waiting = false;
     for (const section of features) {
       const { top, height } = section.getBoundingClientRect();
-      // From the section's top reaching mid-screen to 70% of the way through the pinned stretch.
-      const start = window.innerHeight / 2;
-      const progress = (start - top) / (start + 0.7 * (height - window.innerHeight));
+      // The same stretch of scrolling as the stylesheet's animation-range.
+      const start = 0.6 * window.innerHeight;
+      const progress = (start - top) / (start + 0.4 * (height - window.innerHeight));
       section.style.setProperty("--p", Math.min(Math.max(progress, 0), 0.999));
     }
   };
@@ -34,6 +34,58 @@ if (!CSS.supports("animation-timeline: view()")) {
   window.addEventListener("resize", queue);
   measure();
 }
+
+// Cycles the pictures of each reel while it is on screen.
+const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+function play(reel) {
+  const pictures = reel.querySelectorAll("img");
+  const views = reel.parentElement.querySelector(".views");
+  let current = 0;
+  let timer = 0;
+  let seen = false;
+  let chosen = false;
+
+  // The old picture stays solid underneath while the new one fades in on top.
+  const show = (next) => {
+    pictures.forEach((picture, i) => {
+      picture.classList.toggle("was", i === current);
+      picture.classList.toggle("on", i === next);
+    });
+    current = next;
+    views?.querySelectorAll("button").forEach((button, i) => button.setAttribute("aria-pressed", i === current));
+  };
+  const update = () => {
+    clearInterval(timer);
+    if (!seen || chosen || document.hidden || still.matches) return;
+    timer = setInterval(() => show((current + 1) % pictures.length), Number(reel.dataset.every));
+  };
+
+  if (views) {
+    pictures.forEach((picture, i) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = picture.dataset.name;
+      // Choosing a view stops the reel there.
+      button.addEventListener("click", () => {
+        chosen = true;
+        show(i);
+        update();
+      });
+      views.append(button);
+    });
+    views.hidden = false;
+    show(0);
+  }
+  new IntersectionObserver(([entry]) => {
+    seen = entry.isIntersecting;
+    update();
+  }).observe(reel);
+  document.addEventListener("visibilitychange", update);
+  still.addEventListener("change", update);
+}
+
+document.querySelectorAll(".reel").forEach(play);
 
 const menu = document.querySelector(".menu");
 if (menu) {

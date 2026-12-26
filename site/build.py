@@ -31,7 +31,7 @@ FOOTER = """<footer>
       by <a href="https://github.com/mishanilkazreen">Mishanil</a>.</p>
     <p>Unofficial. Not made or endorsed by Spotify. Spotify is a trademark of Spotify AB.</p>
     <p>Figtree by Erik Kennedy (SIL OFL 1.1). Lyrics from <a href="https://lrclib.net">LRCLIB</a>.
-      Screenshots use real song names with made-up lyrics and play counts.
+      Screenshots use real song names with made-up lyrics. Some play counts are made up too.
       Covers belong to their artists and labels. <a href="credits.html">Picture credits</a></p>
   </div>
   <a class="badge" href="https://slint.dev"><img src="img/made-with-slint.png" alt="Made with Slint"></a>
@@ -58,7 +58,7 @@ def page(current, title, body):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
-<meta name="description" content="Spowify is a light, open-source desktop player for Spotify Premium, written in Rust.">
+<meta name="description" content="Spowify is a light, open-source desktop player for Spotify, written in Rust.">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -150,7 +150,7 @@ def main():
         shutil.copytree(options.api, out / "api", ignore=shutil.ignore_patterns(".lock"))
 
     landing = (SITE / "landing.html").read_text(encoding="utf-8")
-    title = "Spowify - a light desktop player for Spotify Premium"
+    title = "Spowify - a light desktop player for Spotify"
     (out / "index.html").write_text(page("index.html", title, landing), encoding="utf-8")
     for name, label in DOCS:
         (out / f"{name}.html").write_text(doc_page(name, label), encoding="utf-8")

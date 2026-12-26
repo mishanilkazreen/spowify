@@ -1,6 +1,10 @@
 # Picture credits
 
-The website's screenshots show these pictures. They are not covered by Spowify's MIT License. None of them came from Spotify.
+The website's screenshots show these pictures. They are not covered by Spowify's MIT License.
+
+## Profile and playlist pictures
+
+Picture supplied by the project owner: avatar.jpg, playlist-burger-dog.jpg, playlist-cat-in-a-pot.jpg, playlist-headphones-dog.jpg, playlist-plush-monkey.jpg, playlist-skateboard-puppy.jpg and playlist-sleepy-puppy.jpg.
 
 ## Artist photos
 
@@ -35,3 +39,5 @@ From the Cover Art Archive, shown to illustrate the app.
 | album-12.jpg | Solar Power | Cover art © Lorde and their label | [Cover Art Archive](https://coverartarchive.org/release-group/c274479c-df3f-4566-b09f-04a82063219c) |
 | album-13.jpg | I Was / I Am | Cover art © Noah Kahan and their label | [Cover Art Archive](https://coverartarchive.org/release-group/7aaf9cfc-14f7-4add-a5de-4b82be82afd2) |
 | album-14.jpg | Illinois | Cover art © Sufjan Stevens and their label | [Cover Art Archive](https://coverartarchive.org/release-group/1fb75447-c513-38c4-ad8f-1bfc441aa74c) |
+| album-15.jpg | Lost Weekend | Cover art © Phoebe Bridgers and their label | [Cover Art Archive](https://coverartarchive.org/release-group/706578f8-fb48-47f2-806d-a047dc408332) |
+| album-16.jpg | Waiting Room | Cover art © Phoebe Bridgers and their label | [Cover Art Archive](https://coverartarchive.org/release-group/e863289a-48ed-4097-b3fa-e3d123dcbabe) |

@@ -3,7 +3,7 @@
   <div class="hero">
     <div class="hero-text">
       <h1>A light desktop player for your Spotify music.</h1>
-      <p class="lead">Spowify is a free, open-source app for Spotify Premium, written in Rust. It is unofficial. Spotify didn't make it and doesn't endorse it.</p>
+      <p class="lead">Spowify is a free, open-source app for Spotify, written in Rust. It is unofficial, and not endorsed by Spotify.</p>
       <div class="actions" id="download">
         <a class="button" data-asset="detected" href="https://github.com/mishanilkazreen/spowify/releases/latest">
           <svg class="icon" data-os="other" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v9.6l3.3-3.3 1.4 1.4L12 16.4l-5.7-5.7 1.4-1.4 3.3 3.3zM4 19h16v2H4z"/></svg>
@@ -22,8 +22,16 @@
         <a class="button quiet icon-only" href="https://github.com/mishanilkazreen/spowify" aria-label="Spowify on GitHub" title="GitHub"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg><span class="sr-only">GitHub</span></a>
       </div>
     </div>
-    <img class="shot preview" src="img/home.webp" width="1440" height="900"
-         alt="The Spowify home page: the library on the left, recent songs in the middle, what is playing on the right and the player along the bottom.">
+    <div class="preview">
+      <div class="reel shot" data-every="3500">
+        <img class="on" src="img/home.webp" width="2160" height="1350" data-name="Home"
+             alt="The Spowify home page: the library on the left, recent songs in the middle, what is playing on the right and the player along the bottom.">
+        <img loading="lazy" src="img/playlist.webp" width="2160" height="1350" data-name="Playlist" alt="A playlist page with its picture and songs.">
+        <img loading="lazy" src="img/artist.webp" width="2160" height="1350" data-name="Artist" alt="An artist page with popular songs and monthly listeners.">
+        <img loading="lazy" src="img/lyrics-1.webp" width="2160" height="1350" data-name="Lyrics" alt="Lyrics filling the window while a song plays.">
+      </div>
+      <div class="views" hidden></div>
+    </div>
   </div>
 
   <section class="feature">
@@ -32,7 +40,7 @@
         <h2>Collect first, decide later</h2>
         <p>Drag songs into the Burrow, a tray under your library. Play them, or save them as a playlist.</p>
       </div>
-      <img class="shot" loading="lazy" src="img/burrow.webp" width="1440" height="900"
+      <img class="shot" loading="lazy" src="img/burrow.webp" width="2160" height="1350"
            alt="A playlist page with six songs gathered in the Burrow at the bottom of the left column.">
     </div>
   </section>
@@ -43,7 +51,7 @@
         <h2>Artists, albums and playlists</h2>
         <p>Search, browse and edit your playlists. Turn on the extra features to see play counts and monthly listeners.</p>
       </div>
-      <img class="shot" loading="lazy" src="img/artist.webp" width="1440" height="900"
+      <img class="shot" loading="lazy" src="img/artist.webp" width="2160" height="1350"
            alt="An artist page with popular songs, their play counts and the number of monthly listeners.">
     </div>
   </section>
@@ -54,8 +62,13 @@
         <h2>Lyrics that fill the window</h2>
         <p>Follow along line by line. You can also keep them in the side panel while you browse.</p>
       </div>
-      <img class="shot" loading="lazy" src="img/lyrics.webp" width="1440" height="900"
-           alt="The lyrics screen with the current line highlighted on a warm background.">
+      <div class="reel shot" data-every="2500">
+        <img class="on" loading="lazy" src="img/lyrics-1.webp" width="2160" height="1350"
+             alt="The lyrics screen while a song plays, with the current line highlighted.">
+        <img loading="lazy" src="img/lyrics-2.webp" width="2160" height="1350" alt="">
+        <img loading="lazy" src="img/lyrics-3.webp" width="2160" height="1350" alt="">
+        <img loading="lazy" src="img/lyrics-4.webp" width="2160" height="1350" alt="">
+      </div>
     </div>
   </section>
 
@@ -66,8 +79,8 @@
         <p>Pick light, dark or your system's setting. Or write your own theme in a few lines of JSON.</p>
         <p><a href="themes.html">How themes work</a></p>
       </div>
-      <img class="shot" loading="lazy" src="img/theme.webp" width="1440" height="900"
-           alt="Settings with a custom purple theme and its JSON editor.">
+      <img class="shot" loading="lazy" src="img/theme.webp" width="2160" height="1350"
+           alt="Settings with a custom purple theme and its JSON editor, and the library folded to pictures.">
     </div>
   </section>
 
