@@ -1,0 +1,10 @@
+{
+    "name": "Spowify (Linux build and test)",
+    "build": { "dockerfile": "Dockerfile" },
+    "mounts": ["source=spowify-target,target=/target,type=volume"],
+    "customizations": {
+        "vscode": {
+            "extensions": ["rust-lang.rust-analyzer", "Slint.slint"]
+        }
+    }
+}

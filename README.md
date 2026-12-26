@@ -13,7 +13,7 @@ Spowify is an unofficial, independent project. It is not made by, endorsed by or
 - Seeing what is playing on your other devices, and moving it to this one
 - Lyrics (see [below](#lyrics))
 
-Spowify is developed and used on Windows. It is also meant to run on Linux and on Macs with Apple silicon, but nobody has tried it there yet.
+Spowify is developed and used on Windows. Linux builds are provided but nobody has tried them on a desktop yet. A Mac version will follow.
 
 ## What you need
 
@@ -33,7 +33,7 @@ Install a release, or [run Spowify from source](#run-from-source). The first tim
 
 You can leave the last three for later. To change the account or player afterwards, open "Account and player" from the profile menu at the top right. To choose about the extra features again, sign out and back in.
 
-The installers aren't signed. Windows may show "Windows protected your PC": choose "More info", then "Run anyway". macOS may refuse to open the app at first, because it only trusts signed downloads.
+The installers aren't signed. Windows may show "Windows protected your PC": choose "More info", then "Run anyway".
 
 On Windows, Spowify installs for your user only and needs no admin rights. Uninstalling it keeps your settings, pairing and sign-in. To remove those too, sign out first, then delete the `app.spowify.desktop` folders in `%APPDATA%` and `%LOCALAPPDATA%`.
 
@@ -65,7 +65,17 @@ SOLOIST_PATH=
 
 `SOLOIST_PATH` is optional and points to a copy of Soloist that you manage yourself. Git ignores `.env`: never commit it.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for tests, the project layout and releases.
+## Docs
+
+[User guide](docs/guide.md), [custom themes](docs/themes.md), [architecture](docs/architecture.md) and [crate API](docs/api.md).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). If you use a coding agent, read [AGENTS.md](AGENTS.md) too.
+
+## Third-party notices
+
+The licences of the Rust libraries are in [THIRD-PARTY-NOTICES.txt](crates/spowify/assets/THIRD-PARTY-NOTICES.txt), and in the app under Settings, About.
 
 ## License
 

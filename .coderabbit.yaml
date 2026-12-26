@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-GB
+reviews:
+  profile: chill
+  high_level_summary: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!Cargo.lock"
+    - "!crates/spowify/assets/THIRD-PARTY-NOTICES.txt"
+    - "!crates/spowify/ui/icons/**"
+  path_instructions:
+    - path: "**/*.rs"
+      instructions: |
+        Handle errors with Result and useful context. Flag unwrap or expect in code that ships.
+        No blocking calls in async code, and no needless clones or allocations.
+        Comments are short, plain and only where a reader would struggle without them. Doc comments start
+        with a verb. No comment repeats the code or describes the change.
+        Never log, print or commit keys, tokens or Soloist's data folder. Secrets go in the system credential store.
+    - path: "crates/spowify-core/src/player/**"
+      instructions: |
+        Soloist is only for playback and stays behind the player interface. Its WebSocket API has no login,
+        so it must bind to 127.0.0.1 with port 0. Keys are piped to `soloist setup-api-key`, never passed as
+        arguments. Never bundle or redistribute Soloist. A command_result only means a command was sent:
+        playback state comes from state events.
+    - path: "crates/spowify-core/src/spotify/**"
+      instructions: |
+        Respect Retry-After and cache what rarely changes.
+        Duplicate songs in a playlist are allowed and must never be removed silently.
+    - path: "crates/spowify-extras/**"
+      instructions: |
+        librespot is for data only: no audio and no DRM keys. It must never start with a free account,
+        and the app must still work when its session fails. Never log its tokens.
+    - path: "crates/spowify/{src,ui}/**"
+      instructions: |
+        Album covers must not be cropped, faded, overlaid or animated. Spotify content, including covers,
+        must not be written to disk. Tests run without a Spotify login or network.
+    - path: ".github/workflows/**"
+      instructions: Actions are pinned by full commit SHA with a version comment, and permissions are minimal.
+chat:
+  auto_reply: true

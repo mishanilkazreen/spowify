@@ -44,13 +44,47 @@ cargo test --workspace --locked
 
 Tests must run without a Spotify login or a network connection.
 
-CI runs these on Linux and Windows for pull requests that change code. macOS minutes are expensive, so macOS is checked after merging. To check it earlier, start the CI workflow by hand on your branch.
+CI runs these on Linux for pull requests that change code. To check Windows and macOS too, start the CI workflow by hand on your branch.
+
+Pull requests are also checked for spelling ([typos](https://github.com/crate-ci/typos)), workflow mistakes ([actionlint](https://github.com/rhysd/actionlint)) and, when dependencies change, licences and security advisories ([cargo-deny](https://github.com/EmbarkStudios/cargo-deny)). Run `typos` or `cargo deny check` to try them yourself. A new licence has to be added to both `deny.toml` and `about.toml`.
 
 ## Branches and commits
 
 - Work on a branch such as `feat/queue` or `fix/seek`.
 - Start each commit and pull request title with a type: `feat:`, `fix:`, `docs:`, `refactor:`, `perf:`, `test:`, `ci:` or `chore:`. Follow it with a short instruction, such as `feat: add queue reordering`.
 - Keep the history linear. Rebase your branch on `main`, and merge pull requests with "Rebase and merge".
+
+## Docker
+
+`.devcontainer/` holds a container for building and testing the Linux version. Open the folder in an editor that supports dev containers, or run:
+
+```
+docker build -t spowify-dev .devcontainer
+docker run --rm -it -v "$PWD:/work" -w /work spowify-dev cargo test
+```
+
+The app itself needs a desktop and a sound device, so run it outside the container.
+
+## Licence notices
+
+The app shows the licences of its dependencies from `crates/spowify/assets/THIRD-PARTY-NOTICES.txt`. The release workflow makes the file again before it builds. To update the copy in the repository:
+
+```
+cargo install cargo-about --version 0.9.3 --locked --features cli
+cargo about generate --locked --fail --workspace -o crates/spowify/assets/THIRD-PARTY-NOTICES.txt about.hbs
+```
+
+## Documentation and website
+
+The pages in `docs/` are published with the landing page in `site/`. To build them into `target/site`:
+
+```
+cargo doc --no-deps -p spowify-core -p spowify-extras
+pip install -r site/requirements.txt
+python site/build.py --api target/doc
+```
+
+The build fails on broken links. Screenshots in `site/img` come from the snapshot tests.
 
 ## Installers
 
@@ -61,7 +95,7 @@ cargo install cargo-packager --version 0.11.8 --locked
 cargo packager --release -p spowify
 ```
 
-They are saved in `target/release`: a setup program on Windows, and a `.dmg` on macOS. On Linux, add `--formats deb,appimage` to the second command.
+They are saved in `target/release`: a setup program on Windows. On Linux, add `--formats deb,appimage` to the second command. Releases don't include macOS yet.
 
 ## Releases
 

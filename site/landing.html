@@ -1,0 +1,99 @@
+<header class="hero">
+  <div class="field" aria-hidden="true"><i></i><i></i><i></i></div>
+  <nav class="top" aria-label="Site">
+    <a class="brand" href="index.html"><img src="icon.svg" alt="" width="32" height="32">Spowify</a>
+    <a href="guide.html">Guide</a>
+    <a href="themes.html">Themes</a>
+    <a href="architecture.html">Developers</a>
+    <a href="https://github.com/mishanilkazreen/spowify">GitHub</a>
+  </nav>
+  <div class="hero-body">
+    <div>
+      <h1>A light desktop player for your Spotify music.</h1>
+      <p class="lead">Spowify is a free, open-source client for Spotify Premium, written in Rust. It is unofficial and not made or endorsed by Spotify.</p>
+      <p class="actions">
+        <a class="button" href="https://github.com/mishanilkazreen/spowify/releases/latest">Download Spowify</a>
+        <a class="button quiet" href="guide.html">Read the guide</a>
+      </p>
+      <p class="small">For Windows, with Linux builds. Mac is coming later.</p>
+    </div>
+    <figure class="hare">
+      <svg viewBox="0 -8 256 264" role="img" aria-label="The Spowify hare">
+        <path d="M128 92A76 76 0 1 1 128 244A76 76 0 1 1 128 92ZM128 149A19 19 0 1 0 128 187A19 19 0 1 0 128 149Z"/>
+        <path id="ear-left" d="M 79.11 11.35 A 25 62 -12 1 1 104.89 132.65 A 25 62 -12 1 1 79.11 11.35 Z"/>
+        <path id="ear-right" d="M 176.89 11.35 A 25 62 12 1 1 151.11 132.65 A 25 62 12 1 1 176.89 11.35 Z"/>
+      </svg>
+      <figcaption>
+        <button type="button" id="ears" hidden>Pause</button>
+        <span>Its ears fold when the music stops.</span>
+      </figcaption>
+    </figure>
+  </div>
+</header>
+
+<main id="main">
+  <img class="shot first" src="img/home.webp" width="1440" height="900"
+       alt="The Spowify home page: the library on the left, recent songs in the middle, what is playing on the right and the player along the bottom.">
+
+  <section class="feature">
+    <div>
+      <h2>Collect first, decide later</h2>
+      <p>Drag songs into the Burrow, a tray under your library. Play them all, or turn them into a playlist.</p>
+    </div>
+    <img class="shot" loading="lazy" src="img/burrow.webp" width="1440" height="900"
+         alt="A playlist page with six songs gathered in the Burrow at the bottom of the left column.">
+  </section>
+
+  <section class="feature">
+    <div>
+      <h2>Artists, albums and playlists</h2>
+      <p>Browse, search and edit your playlists. The optional extra features add play counts and monthly listeners.</p>
+    </div>
+    <img class="shot" loading="lazy" src="img/artist.webp" width="1440" height="900"
+         alt="An artist page with popular songs, their play counts and the number of monthly listeners.">
+  </section>
+
+  <section class="feature">
+    <div>
+      <h2>Lyrics that fill the window</h2>
+      <p>Follow along line by line, or keep them in the side panel while you browse.</p>
+    </div>
+    <img class="shot" loading="lazy" src="img/lyrics.webp" width="1440" height="900"
+         alt="The lyrics screen with the current line highlighted on a warm background.">
+  </section>
+
+  <section class="feature">
+    <div>
+      <h2>Your colours</h2>
+      <p>Use the system theme, light, dark, or write your own in a few lines of JSON.</p>
+      <p><a href="themes.html">How themes work</a></p>
+    </div>
+    <img class="shot" loading="lazy" src="img/theme.webp" width="1440" height="900"
+         alt="Settings with a custom purple theme and its JSON editor.">
+  </section>
+
+  <section class="start">
+    <div>
+      <h2>What you need</h2>
+      <ul>
+        <li>Spotify Premium</li>
+        <li>Your own Spotify developer app, for its Client ID</li>
+        <li>Your own <a href="https://developer.spotify.com/documentation/soloist">Soloist</a> API key</li>
+        <li>Windows, or Linux</li>
+      </ul>
+    </div>
+    <div>
+      <h2>Setting it up</h2>
+      <ol>
+        <li>Create a developer app and paste its Client ID.</li>
+        <li>Sign in with Spotify in your browser.</li>
+        <li>Choose whether to turn on the unofficial extra features.</li>
+        <li>Let Spowify download Soloist and paste your key.</li>
+        <li>Pick Spowify in Spotify's device list, once.</li>
+      </ol>
+      <p><a href="guide.html#first-run-setup">The full steps</a></p>
+    </div>
+    <img class="shot" loading="lazy" src="img/setup.webp" width="1440" height="900"
+         alt="The Spowify welcome screen: the hare on a dark card over drifting green colours.">
+  </section>
+</main>

@@ -1,0 +1,16 @@
+# Settings for `typos`.
+[files]
+extend-exclude = [
+    "Cargo.lock",
+    # Invented songs in several languages, and test data.
+    "crates/spowify/src/mock.rs",
+    "crates/spowify/src/ui_tests.rs",
+    "crates/spowify/src/ui_tests/",
+    "crates/spowify-extras/src/testing.rs",
+    "crates/spowify/assets/THIRD-PARTY-NOTICES.txt",
+    "about.hbs",
+    "crates/spowify/ui/fonts/",
+    "crates/spowify/ui/icons/",
+    "assets/",
+    "*.png",
+]
