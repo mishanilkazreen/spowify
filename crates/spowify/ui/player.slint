@@ -137,7 +137,7 @@ export component Player inherits Rectangle {
     // A layout would limit how small the window can get.
     property <length> middle: min(560px, root.width * 40%);
     property <length> side: (root.width - middle) / 2 - Theme.gap-section;
-    background: Theme.background;
+    background: Theme.outer;
     height: Theme.player-height;
 
     Line { y: 0px; }

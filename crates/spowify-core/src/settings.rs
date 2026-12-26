@@ -23,8 +23,35 @@ pub struct Settings {
     pub device_name_chosen: bool,
     /// The ID of the sound output, or `None` for the system's default.
     pub audio_device: Option<String>,
-    /// The JSON of the user's theme, as they pasted it.
-    pub custom_theme: Option<String>,
+    /// The one theme that older versions saved, which `load` moves into `themes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) custom_theme: Option<String>,
+    pub themes: Themes,
+}
+
+/// The user's own themes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Themes {
+    pub profiles: Vec<ThemeProfile>,
+    /// The index of the profile that is used.
+    pub selected: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeProfile {
+    pub name: String,
+    pub json: String,
+}
+
+/// The size of everything in the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Zoom {
+    Small,
+    #[default]
+    Normal,
+    Large,
 }
 
 /// Which colours the app uses.
@@ -35,7 +62,7 @@ pub enum ThemeMode {
     System,
     Light,
     Dark,
-    /// The theme in [`Settings::custom_theme`].
+    /// The selected theme in [`Settings::themes`].
     Custom,
 }
 
@@ -84,6 +111,17 @@ pub struct Preferences {
     pub cache_limit_mb: Option<u32>,
     /// Draws on the GPU, in builds that can.
     pub hardware_acceleration: bool,
+    /// True if the library shows only pictures.
+    pub library_collapsed: bool,
+    /// Shows the main areas as separate panels.
+    pub contrast: bool,
+    pub zoom: Zoom,
+    /// Makes rows and gaps smaller.
+    pub compact: bool,
+    /// Looks for a new version once a day.
+    pub check_updates: bool,
+    /// When the app last looked by itself, in seconds since 1970.
+    pub last_update_check: Option<u64>,
 }
 
 /// How far the user got with setting up the player.
@@ -112,6 +150,12 @@ impl Default for Preferences {
             normalization: Normalization::Auto,
             cache_limit_mb: Some(1024),
             hardware_acceleration: true,
+            library_collapsed: false,
+            contrast: false,
+            zoom: Zoom::Normal,
+            compact: false,
+            check_updates: true,
+            last_update_check: None,
         }
     }
 }
@@ -149,10 +193,12 @@ impl Settings {
     /// Loads the settings, or the defaults if the file is missing or damaged.
     pub fn load(path: &Path) -> Self {
         match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                tracing::warn!(%error, "ignoring damaged settings");
-                Self::default()
-            }),
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Self::upgraded)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "ignoring damaged settings");
+                    Self::default()
+                }),
             Err(error) => {
                 if error.kind() != io::ErrorKind::NotFound {
                     tracing::warn!(%error, "could not read settings");
@@ -160,6 +206,24 @@ impl Settings {
                 Self::default()
             }
         }
+    }
+
+    /// Moves a theme saved by an older version into the profiles.
+    fn upgraded(mut self) -> Self {
+        if let Some(json) = self.custom_theme.take()
+            && self.themes.profiles.is_empty()
+        {
+            let name = serde_json::from_str::<serde_json::Value>(&json)
+                .ok()
+                .and_then(|theme| Some(theme.get("name")?.as_str()?.trim().to_owned()))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "Custom".to_owned());
+            self.themes = Themes {
+                profiles: vec![ThemeProfile { name, json }],
+                selected: 0,
+            };
+        }
+        self
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -256,6 +320,12 @@ mod tests {
                 normalization: Normalization::Quiet,
                 cache_limit_mb: None,
                 hardware_acceleration: false,
+                library_collapsed: true,
+                contrast: true,
+                zoom: Zoom::Large,
+                compact: true,
+                check_updates: false,
+                last_update_check: Some(1_800_000_000),
             },
             playlist_layout: PlaylistLayout {
                 pinned: vec!["a".into()],
@@ -264,7 +334,14 @@ mod tests {
             extras: ExtrasChoice::Declined,
             device_name_chosen: true,
             audio_device: Some("{0.0.0}.{abc}".into()),
-            custom_theme: Some(r#"{"base": "dark"}"#.into()),
+            custom_theme: None,
+            themes: Themes {
+                profiles: vec![ThemeProfile {
+                    name: "Plum".into(),
+                    json: r#"{"base": "dark"}"#.into(),
+                }],
+                selected: 0,
+            },
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
@@ -288,6 +365,28 @@ mod tests {
         std::fs::write(&path, "{").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_older_saved_theme_becomes_a_profile() {
+        let load = |json: &str| {
+            serde_json::from_str::<Settings>(json)
+                .expect("valid")
+                .upgraded()
+        };
+        let older = load(r#"{"customTheme": "{\"name\": \"Plum\", \"base\": \"dark\"}"}"#);
+        assert_eq!(older.themes.profiles[0].name, "Plum");
+        assert!(older.themes.profiles[0].json.contains("base"));
+        assert_eq!(older.custom_theme, None);
+        assert!(!older.preferences.library_collapsed);
+        assert!(older.preferences.check_updates);
+
+        let unnamed = load(r#"{"customTheme": "{}"}"#);
+        assert_eq!(unnamed.themes.profiles[0].name, "Custom");
+        let newer =
+            load(r#"{"customTheme": "{}", "themes": {"profiles": [{"name": "A", "json": "{}"}]}}"#);
+        assert_eq!(newer.themes.profiles.len(), 1);
+        assert_eq!(newer.themes.profiles[0].name, "A");
     }
 
     #[test]

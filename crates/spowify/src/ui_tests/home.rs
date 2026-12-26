@@ -1,6 +1,6 @@
 //! Tests the parts of Home that load by themselves.
 
-use spowify_core::spotify::HeardTrack;
+use spowify_core::spotify::{HeardTrack, Release};
 
 use super::*;
 use crate::PartState;
@@ -49,6 +49,10 @@ fn artists(count: usize) -> HomeFound {
 #[test]
 fn shift_and_the_wheel_move_a_shelf_by_one_card() {
     let app = harness();
+    // Short enough for the page to scroll.
+    app.window
+        .window()
+        .set_size(LogicalSize::new(1280.0, 620.0));
     app.load_library();
     let home = app.window.global::<Home>();
     home.invoke_need(1);
@@ -296,4 +300,47 @@ fn a_followed_artist_joins_home_without_loading_it_again() {
 
     assert_eq!(home.get_followed().row_count(), 1);
     assert!(app.home_requests().is_empty());
+}
+
+#[test]
+fn only_parts_with_content_show_and_new_releases_come_first() {
+    let app = harness();
+    app.window
+        .window()
+        .set_size(LogicalSize::new(1280.0, 3_000.0));
+    app.load_library();
+    app.wait(100);
+    let top = |title: &str| {
+        ElementHandle::find_by_accessible_label(&app.window, title)
+            .next()
+            .map(|title| title.absolute_position().y)
+    };
+    let releases = "New from artists you like";
+    for title in ["Your recent top songs", releases, "New albums"] {
+        assert_eq!(top(title), None, "{title}");
+    }
+    assert_eq!(app.home_requests(), [MONTH], "one part is asked for");
+
+    app.answer(MONTH, songs(0..3));
+    app.wait(100);
+    assert_eq!(app.home_requests(), [HomePart::Releases]);
+    assert_eq!(top(releases), None);
+
+    let release = Release {
+        album: album(1),
+        date: None,
+    };
+    app.answer(HomePart::Releases, HomeFound::Releases(vec![release]));
+    app.wait(100);
+    assert_eq!(app.home_requests(), [HomePart::TopArtists]);
+    app.answer(HomePart::TopArtists, artists(1));
+    app.wait(100);
+    app.answer(HomePart::NewAlbums, HomeFound::Cards(vec![album(2)]));
+    app.wait(100);
+
+    let (releases, albums) = (top(releases), top("New albums"));
+    assert!(
+        releases.is_some() && releases < albums,
+        "{releases:?} {albums:?}"
+    );
 }

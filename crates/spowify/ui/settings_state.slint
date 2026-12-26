@@ -8,17 +8,36 @@ export struct OutputRow {
 export global Options {
     // 0 follows the system, 1 is light, 2 is dark and 3 is the user's theme.
     in property <int> theme-mode;
-    // The name of the saved theme, or blank without one.
+    in property <[string]> theme-names;
+    // The selected theme, or -1 without one.
+    in property <int> theme-selected: -1;
     in property <string> theme-name;
-    // The JSON of the saved theme.
     in property <string> theme-json;
+    // Changes when the editor has to load the selected theme again.
+    in property <int> theme-revision;
     in property <string> theme-error;
+    in property <bool> contrast;
+    // Small, normal and large.
+    in property <int> zoom: 1;
+    in property <bool> compact;
+    in property <string> version;
+    // True while the page has little room.
+    in-out property <bool> tight;
+    // What the last check for updates found, or blank.
+    in property <string> update-status;
+    // The newer version that can be installed, or blank.
+    in property <string> update-version;
+    in property <bool> update-busy;
+    in property <bool> check-updates;
     in property <string> device-name;
     in property <string> name-error;
     // The sound outputs. Empty where the user can't choose one.
     in property <[OutputRow]> outputs;
     // The ID of the chosen output, or blank for the system's default.
     in property <string> output;
+    // The system's default and the outputs' names, and which of them is chosen.
+    in property <[string]> output-names;
+    in property <int> output-current;
     // True if the chosen output isn't plugged in.
     in property <bool> output-missing;
     // Off, quiet, normal, loud and auto.
@@ -36,10 +55,19 @@ export global Options {
 
     callback opened();
     callback set-theme(int);
+    callback select-theme(int);
+    callback new-theme();
+    callback delete-theme();
     // Return false and set the error if the text can't be used.
-    callback apply-theme(string) -> bool;
+    callback save-theme(string) -> bool;
+    callback rename-theme(string) -> bool;
+    callback set-contrast(bool);
+    callback set-zoom(int);
+    callback set-compact(bool);
+    callback set-check-updates(bool);
+    callback check-update();
+    callback install-update();
     callback rename(string) -> bool;
-    callback remove-theme();
     callback set-output(string);
     callback set-normalization(int);
     callback set-cache(int);

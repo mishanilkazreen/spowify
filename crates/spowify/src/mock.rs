@@ -21,13 +21,14 @@ use spowify_core::spotify::{
     PlaylistEdit, PlaylistSettings, Profile, Release, ReleaseGroup, RemoteCommand, SearchKind,
     SearchResults, TimeRange, TrackRow,
 };
-use spowify_core::{ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
+use spowify_core::{ExtrasChoice, PlaylistLayout, Preferences, SetupStatus, Themes};
 use spowify_extras::{Artist, PopularSong};
 use tokio::sync::watch;
 
 use crate::backend::{Backend, Command, FoundLyrics, Plays, SongEdit, SystemOptions};
 use crate::covers::Fetch;
 use crate::format::now_ms;
+use crate::updates::UpdateState;
 
 const SONGS: u32 = 230;
 const PLAYLISTS: u32 = 24;
@@ -466,13 +467,14 @@ pub struct Mock {
     extras_accepted: AtomicU32,
     /// What the settings changed about the player and the computer.
     options: Mutex<Options>,
+    update: watch::Sender<UpdateState>,
 }
 
 #[derive(Default)]
 struct Options {
     device_name: Option<String>,
     audio_device: Option<String>,
-    theme: Option<String>,
+    themes: Themes,
     autostart: bool,
 }
 
@@ -559,6 +561,7 @@ impl Mock {
             extras_account: Mutex::default(),
             extras_accepted: AtomicU32::new(0),
             options: Mutex::default(),
+            update: watch::Sender::default(),
             first_run: scenario == Scenario::Setup,
         };
         if signed_in {
@@ -822,8 +825,16 @@ impl Backend for Mock {
         PlaylistLayout::default()
     }
 
-    async fn custom_theme(&self) -> Option<String> {
-        lock(&self.options).theme.clone()
+    async fn themes(&self) -> Themes {
+        lock(&self.options).themes.clone()
+    }
+
+    async fn client_id(&self) -> Option<String> {
+        None
+    }
+
+    fn update_state(&self) -> watch::Receiver<UpdateState> {
+        self.update.subscribe()
     }
 
     async fn system_options(&self) -> SystemOptions {
@@ -1271,7 +1282,14 @@ impl Backend for Mock {
                 });
             }
             Command::SetAudioDevice(id) => lock(&self.options).audio_device = id,
-            Command::SaveTheme(json) => lock(&self.options).theme = json,
+            Command::SaveThemes(themes) => lock(&self.options).themes = themes,
+            Command::CheckForUpdate => {
+                self.update
+                    .send_replace(UpdateState::Available("9.9.9".into()));
+            }
+            Command::InstallUpdate => {
+                self.update.send_replace(UpdateState::Downloading(0.5));
+            }
             Command::SetAutostart(enabled) => lock(&self.options).autostart = enabled,
         }
         Ok(())

@@ -13,7 +13,7 @@ use crate::lyrics::Lrclib;
 use crate::model::SoloistStatus;
 use crate::paths::Paths;
 use crate::player::{self, AudioOutput, Launch, Player, Soloist};
-use crate::settings::{self, ExtrasChoice, PlaylistLayout, Preferences, Settings};
+use crate::settings::{self, ExtrasChoice, PlaylistLayout, Preferences, Settings, Themes};
 use crate::spotify::{ConnectDevice, PlayRequest, Playback, SpotifyClient};
 
 /// How often to check whether Soloist needs an update.
@@ -355,14 +355,19 @@ impl App {
         self.player.relaunch(launch(&settings).await).await
     }
 
-    pub async fn custom_theme(&self) -> Option<String> {
-        self.settings.lock().await.custom_theme.clone()
+    /// Returns the Client ID that was saved in the app.
+    pub async fn saved_client_id(&self) -> Option<String> {
+        self.settings.lock().await.client_id.clone()
     }
 
-    pub async fn save_custom_theme(&self, custom_theme: Option<String>) -> Result<()> {
+    pub async fn themes(&self) -> Themes {
+        self.settings.lock().await.themes.clone()
+    }
+
+    pub async fn save_themes(&self, themes: Themes) -> Result<()> {
         let mut settings = self.settings.lock().await;
         let changed = Settings {
-            custom_theme,
+            themes,
             ..settings.clone()
         };
         changed.save(&self.settings_path)?;

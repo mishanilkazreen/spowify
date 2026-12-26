@@ -39,6 +39,12 @@ tokio = { workspace = true, features = ["test-util"] }
 slint-build = "=1.19.1"
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Foundation",
+    "Media",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+] }
 windows-registry = "0.101"
 
 [target.'cfg(windows)'.build-dependencies]

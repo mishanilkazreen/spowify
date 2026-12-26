@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use i_slint_backend_testing::{ElementHandle, ElementQuery};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
@@ -21,7 +21,7 @@ use slint::{
 use spowify_core::error::{AppError, ErrorKind};
 use spowify_core::model::{PlaybackStatus, PlayerState, SoloistStatus, Track};
 use spowify_core::spotify::{AccountProblem, Card, Playback, PlaylistCover, Profile};
-use spowify_core::{ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
+use spowify_core::{ExtrasChoice, PlaylistLayout, Preferences, SetupStatus, ThemeMode, Zoom};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
@@ -32,8 +32,8 @@ use crate::frame::WindowInput;
 use crate::mock::{self, Mock, Scenario, album, artist, playlist, track_row};
 use crate::ui::Ui;
 use crate::{
-    AppWindow, Artist, Burrow, Dialogs, Library, Lyrics, Nav, Options, Page, ReleaseKind, Search,
-    Setup, Side, Songs,
+    AppWindow, Artist, Burrow, ColumnWidths, Dialogs, Library, Lyrics, Nav, Options, Page,
+    ReleaseKind, Search, Setup, Side, Songs,
 };
 
 /// Longer than the pauses before covers reload and searches start.
@@ -352,9 +352,10 @@ impl Scene {
     fn find(&self, matches: impl Fn(&str) -> bool + 'static) -> LogicalPosition {
         let element = ElementQuery::from_root(&self.window)
             .match_predicate(move |element| {
-                element
-                    .accessible_label()
-                    .is_some_and(|label| matches(&label))
+                element.accessible_role() != Some(AccessibleRole::Text)
+                    && element
+                        .accessible_label()
+                        .is_some_and(|label| matches(&label))
             })
             .find_first()
             .expect("an element with that label");
@@ -461,7 +462,7 @@ impl Scene {
 
     fn press(&self, label: &str) {
         ElementHandle::find_by_accessible_label(&self.window, label)
-            .next()
+            .find(|element| element.accessible_role() != Some(AccessibleRole::Text))
             .unwrap_or_else(|| panic!("nothing is labelled {label:?}"))
             .invoke_accessible_default_action();
     }
@@ -780,7 +781,7 @@ const HALFWAY: [Halfway; 10] = [
 /// Screens that are drawn once: the name, scenario, theme and size.
 type Screen = (&'static str, Scenario, bool, LogicalSize, Arrange);
 
-const ONCE: [Screen; 65] = [
+const ONCE: [Screen; 76] = [
     ("settings-dark", Scenario::Ready, true, FULL, |scene| {
         scene.open(Page::Settings);
     }),
@@ -803,31 +804,48 @@ const ONCE: [Screen; 65] = [
         scene.press("Jump to Library");
     }),
     (
-        "settings-theme-dark",
+        "settings-theme-editor",
         Scenario::Ready,
         true,
         FULL,
         |scene| {
             scene.open(Page::Settings);
-            let options = scene.window.global::<Options>();
-            options.invoke_apply_theme(
-            r##"{"name": "Plum", "base": "dark", "colors": {"background": "#1b1422", "surface": "#261c30", "selected": "#453256", "accent": "#c678dd", "on-accent": "#1b1422"}}"##.into(),
-        );
+            scene.ui.apply_preferences(Preferences {
+                theme: ThemeMode::Custom,
+                ..Preferences::default()
+            });
+            scene.press("New theme");
+            scene.settle();
+            scene.press("New theme");
         },
     ),
     (
-        "settings-theme-light",
+        "settings-theme-empty",
         Scenario::Ready,
         false,
-        FULL,
+        SMALL,
         |scene| {
             scene.open(Page::Settings);
-            let options = scene.window.global::<Options>();
-            options.invoke_apply_theme(
-            r##"{"name": "Sand", "base": "light", "colors": {"background": "#fbf6ee", "surface": "#f1e8d8", "accent": "#d9822b"}}"##.into(),
-        );
+            scene.ui.apply_preferences(Preferences {
+                theme: ThemeMode::Custom,
+                ..Preferences::default()
+            });
+            scene.press("Jump to Display");
         },
     ),
+    ("settings-theme-own", Scenario::Ready, true, FULL, |scene| {
+        scene.open(Page::Settings);
+        scene.ui.apply_preferences(Preferences {
+            theme: ThemeMode::Custom,
+            ..Preferences::default()
+        });
+        scene.press("New theme");
+        scene.settle();
+        let options = scene.window.global::<Options>();
+        options.invoke_save_theme(
+            r##"{"base": "dark", "colors": {"background": "#1b1422", "surface": "#261c30", "accent": "#c678dd", "on-accent": "#1b1422"}}"##.into(),
+        );
+    }),
     (
         "settings-theme-error",
         Scenario::Ready,
@@ -835,9 +853,94 @@ const ONCE: [Screen; 65] = [
         SMALL,
         |scene| {
             scene.open(Page::Settings);
+            scene.ui.apply_preferences(Preferences {
+                theme: ThemeMode::Custom,
+                ..Preferences::default()
+            });
             scene.press("Jump to Display");
+            scene.press("New theme");
+            scene.settle();
             let options = scene.window.global::<Options>();
-            options.invoke_apply_theme(r#"{"base": "dim"}"#.into());
+            options.invoke_save_theme(r#"{"base": "dim"}"#.into());
+        },
+    ),
+    ("settings-dropdown", Scenario::Ready, true, FULL, |scene| {
+        scene.open(Page::Settings);
+        scene.press("Jump to Player");
+        scene.settle();
+        scene.press("Volume levelling");
+    }),
+    (
+        "settings-quality-tip",
+        Scenario::Ready,
+        true,
+        FULL,
+        |scene| {
+            scene.open(Page::Settings);
+            scene.press("Jump to Player");
+            scene.settle();
+            scene.show_tip(|label| label == "Audio quality");
+        },
+    ),
+    ("settings-system", Scenario::Ready, true, SMALL, |scene| {
+        scene.open(Page::Settings);
+        scene.press("Jump to System");
+        scene.settle();
+        scene.press("Check for updates");
+    }),
+    ("contrast-home", Scenario::Ready, true, FULL, |scene| {
+        scene.ui.apply_preferences(Preferences {
+            contrast: true,
+            ..Preferences::default()
+        });
+    }),
+    (
+        "contrast-songs-light",
+        Scenario::Ready,
+        false,
+        FULL,
+        |scene| {
+            scene.ui.apply_preferences(Preferences {
+                contrast: true,
+                ..Preferences::default()
+            });
+            scene.open_item(&playlist(0));
+        },
+    ),
+    ("contrast-settings", Scenario::Ready, true, FULL, |scene| {
+        scene.ui.apply_preferences(Preferences {
+            contrast: true,
+            ..Preferences::default()
+        });
+        scene.open(Page::Settings);
+    }),
+    ("compact-songs", Scenario::Ready, true, FULL, |scene| {
+        scene.ui.apply_preferences(Preferences {
+            compact: true,
+            ..Preferences::default()
+        });
+        scene.open_item(&playlist(0));
+    }),
+    ("zoom-large", Scenario::Ready, true, FULL, |scene| {
+        scene.ui.apply_preferences(Preferences {
+            zoom: Zoom::Large,
+            ..Preferences::default()
+        });
+    }),
+    ("folded-library", Scenario::Ready, true, FULL, |scene| {
+        scene.window.global::<ColumnWidths>().set_folded(true);
+        scene.fill_burrow(1..3);
+        scene.window.global::<Burrow>().set_open(false);
+    }),
+    (
+        "folded-library-tip",
+        Scenario::Ready,
+        false,
+        SMALL,
+        |scene| {
+            scene.window.global::<ColumnWidths>().set_folded(true);
+            scene.settle();
+            scene.show_tip(|label| label.starts_with("Liked songs"));
         },
     ),
     ("tip-repeat", Scenario::Ready, true, SMALL, |scene| {

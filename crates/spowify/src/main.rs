@@ -19,6 +19,7 @@ mod library;
 mod links;
 mod lookahead;
 mod matching;
+mod media;
 #[cfg(any(debug_assertions, feature = "mock", test))]
 mod mock;
 mod models;
@@ -35,6 +36,7 @@ mod tint;
 mod ui;
 #[cfg(test)]
 mod ui_tests;
+mod updates;
 
 use std::error::Error;
 use std::rc::Rc;
@@ -45,6 +47,7 @@ use spowify_core::App;
 use spowify_core::instance::PLAYER_LOCK;
 use spowify_core::paths::Paths;
 use spowify_core::player::Soloist;
+use spowify_core::releases::GitHub;
 use spowify_extras::Extras;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -106,7 +109,7 @@ fn run_live(runtime: &Runtime) -> Result<(), Box<dyn Error>> {
     let extras = Extras::start(&paths, choice, app.clone())
         .inspect_err(|error| tracing::warn!(%error, "running without the extra features"))
         .ok();
-    let live = Arc::new(Live::new(app, extras));
+    let live = Arc::new(Live::new(app, extras, GitHub::new()?));
     let _extras = StopExtras(runtime, Arc::clone(&live));
 
     let _ui = wire(runtime, &window, live, Arc::new(Https::new()?))?;
@@ -196,13 +199,17 @@ fn wire<B: Backend, F: Fetch>(
     let ui = Ui::new(window, requests, loader);
     connect_file_picker(&ui, window);
     ui.apply_extras_choice(runtime.block_on(backend.extras_choice()));
-    ui.apply_custom_theme(runtime.block_on(backend.custom_theme()));
+    ui.apply_themes(runtime.block_on(backend.themes()));
+    ui.apply_client_id(runtime.block_on(backend.client_id()));
     ui.apply_preferences(runtime.block_on(backend.preferences()));
     ui.apply_layout(runtime.block_on(backend.playlist_layout()));
 
     let mut setup = backend.setup_updates();
     let mut player = backend.player_state();
     let mut queue = backend.queue_updates();
+    let mut update = backend.update_state();
+    ui.use_media_session(media::system(window));
+    ui.check_for_update_if_due(chrono::Utc::now().timestamp().unsigned_abs());
     runtime.spawn({
         let backend = Arc::clone(&backend);
         let events = events.clone();
@@ -241,6 +248,13 @@ fn wire<B: Backend, F: Fetch>(
             if player.changed().await.is_err() {
                 return;
             }
+        }
+    })?;
+    let shown = Rc::clone(&ui);
+    slint::spawn_local(async move {
+        while update.changed().await.is_ok() {
+            let state = update.borrow_and_update().clone();
+            shown.show_update(&state);
         }
     })?;
     let shown = Rc::clone(&ui);

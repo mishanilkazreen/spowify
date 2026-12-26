@@ -38,6 +38,10 @@ export global Theme {
     // 0 without a user's theme, 1 for one based on light, 2 for one based on dark.
     in property <int> custom;
     in property <ThemeColors> own;
+    // True if the main areas show as separate panels.
+    in property <bool> contrast;
+    // True for smaller rows and gaps.
+    in property <bool> compact;
     out property <bool> dark: night || custom == 2 || (custom == 0 && (mode == 2 || (mode == 0 && Palette.color-scheme == ColorScheme.dark)));
 
     // Returns the user's colour, or the app's if they set none.
@@ -46,6 +50,10 @@ export global Theme {
     }
 
     out property <color> background: pick(own.background, dark ? #111316 : #fafbfc);
+    // Behind the panels. Light themes can't use black, because the top bar's text is dark.
+    out property <color> outer: contrast ? (dark ? #000000 : #c3cad3) : background;
+    out property <length> panel-gap: contrast ? 8px : 0px;
+    out property <length> panel-radius: contrast ? 10px : 0px;
     out property <color> surface: pick(own.surface, dark ? #191c21 : #f0f2f5);
     out property <color> raised: pick(own.raised, dark ? #23272e : #e4e7ec);
     out property <color> selected: pick(own.selected, dark ? #2b3038 : #dbe0e7);
@@ -97,10 +105,10 @@ export global Theme {
     out property <length> gap-tiny: 2px;
     out property <length> gap-small: 4px;
     out property <length> gap: 8px;
-    out property <length> gap-medium: 12px;
-    out property <length> gap-large: 16px;
-    out property <length> gap-heading: 18px;
-    out property <length> gap-section: 20px;
+    out property <length> gap-medium: compact ? 10px : 12px;
+    out property <length> gap-large: compact ? 12px : 16px;
+    out property <length> gap-heading: compact ? 14px : 18px;
+    out property <length> gap-section: compact ? 14px : 20px;
     out property <length> radius-cover: 4px;
     out property <length> radius-cover-large: 8px;
     out property <length> radius: 9px;
@@ -142,11 +150,12 @@ export global Theme {
     out property <int> strong: 600;
     out property <int> bold: 700;
 
-    out property <length> row-height: 52px;
-    out property <length> song-height: 53px;
-    out property <length> compact-height: 50px;
-    out property <length> cover-row: 40px;
-    out property <length> cover-library: 44px;
+    out property <length> row-height: compact ? 46px : 52px;
+    out property <length> song-height: compact ? 46px : 53px;
+    out property <length> compact-height: compact ? 44px : 50px;
+    out property <length> cover-row: compact ? 36px : 40px;
+    out property <length> cover-library: compact ? 44px : 53px;
+    out property <length> library-row: compact ? 52px : 61px;
     out property <length> cover-tile: 48px;
     out property <length> cover-bar: 56px;
     out property <length> cover-hero: 124px;
@@ -167,6 +176,10 @@ export global Theme {
     out property <length> edge-width: 24px;
     // The limits for the columns when the user resizes them, and the least room for the page.
     out property <length> library-min: 216px;
+    // The width of the library while it shows only pictures.
+    out property <length> library-folded: 76px;
+    // Dragging the library this far below its least width leaves only pictures.
+    out property <length> fold-below: 40px;
     out property <length> library-max: 420px;
     out property <length> panel-min: 240px;
     out property <length> panel-max: 460px;

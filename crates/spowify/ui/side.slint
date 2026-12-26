@@ -226,6 +226,8 @@ export component SidePanel inherits Rectangle {
     // The panel to show, even while it slides out.
     in property <Side> side;
     background: Theme.surface;
+    border-radius: Theme.panel-radius;
+    clip: true;
     // Stops the refreshes when the panel starts to close.
     property <bool> connecting: Nav.side == Side.connect;
     changed connecting => { Devices.watch(connecting); }

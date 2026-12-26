@@ -41,19 +41,40 @@ component ColumnEdge inherits Rectangle {
     in property <string> label;
     // True if the column is on the right of the edge.
     in property <bool> on-right;
+    // True if the column can fold to a narrow strip.
+    in property <bool> folds;
+    in property <bool> folded;
     // Called with the new width, or 0 to follow the window again.
     callback resized(length);
+    callback fold(bool);
     property <bool> ring;
     // Where the pointer took hold of the edge.
     property <length> grip;
 
     function resize(to: length) {
+        if (folds && to < least - Theme.fold-below) {
+            fold(true);
+            return;
+        }
+        if (folded) {
+            fold(false);
+        }
         resized(clamp(to, least, most));
+    }
+    // Changes the width by a key press or a screen reader.
+    function nudge(by: length) {
+        if (folded) {
+            if (by > 0px) { resize(least); }
+        } else if (folds && by < 0px && size <= least) {
+            fold(true);
+        } else {
+            resize(size + by);
+        }
+        ColumnWidths.save();
     }
     function step(by: length) {
         ring = true;
-        resize(size + (on-right ? -by : by));
-        ColumnWidths.save();
+        nudge(on-right ? -by : by);
     }
 
     x: edge - self.width / 2;
@@ -62,11 +83,11 @@ component ColumnEdge inherits Rectangle {
     accessible-role: slider;
     accessible-label: label;
     accessible-value: round(size / 1px);
-    accessible-value-minimum: least / 1px;
+    accessible-value-minimum: (folds ? Theme.library-folded : least) / 1px;
     accessible-value-maximum: most / 1px;
     accessible-value-step: 16;
-    accessible-action-increment => { resize(size + 16px); ColumnWidths.save(); }
-    accessible-action-decrement => { resize(size - 16px); ColumnWidths.save(); }
+    accessible-action-increment => { nudge(16px); }
+    accessible-action-decrement => { nudge(-16px); }
 
     Rectangle {
         width: 2px;
@@ -79,6 +100,7 @@ component ColumnEdge inherits Rectangle {
             if (abs(moved) >= 1px) { root.resize(root.size + (root.on-right ? -moved : moved)); }
         }
         double-clicked => {
+            root.fold(false);
             root.resized(0px);
             ColumnWidths.save();
         }
@@ -168,10 +190,12 @@ component Slide {
 
 // Sets the column widths by hand, because they depend on the window.
 component Columns inherits Rectangle {
+    property <length> gap: Theme.panel-gap;
     property <length> panel-least: Theme.edge-width + (Theme.panel-min - Theme.edge-width) * ColumnWidths.slid;
     // The page keeps its room when both columns are wide or the window gets smaller.
     property <length> library-most: min(Theme.library-max, self.width - Theme.page-min - panel-least);
-    property <length> library-width: clamp(ColumnWidths.library > 0px ? ColumnWidths.library : clamp(self.width * 20.5%, 216px, 296px), Theme.library-min, library-most);
+    property <length> library-width: ColumnWidths.folded ? Theme.library-folded
+        : clamp(ColumnWidths.library > 0px ? ColumnWidths.library : clamp(self.width * 20.5%, 216px, 296px), Theme.library-min, library-most);
     property <length> panel-most: min(Theme.panel-max, self.width - Theme.page-min - library-width);
     property <length> panel-width: clamp(ColumnWidths.panel > 0px ? ColumnWidths.panel : clamp(self.width * 21%, 240px, 300px), Theme.panel-min, panel-most);
     changed panel-width => { ColumnWidths.open-panel = panel-width; }
@@ -187,25 +211,40 @@ component Columns inherits Rectangle {
     }
     vertical-stretch: 1;
     Slide { }
-    LibraryColumn { x: 0px; width: root.library-width; }
+    Rectangle {
+        x: root.gap;
+        width: root.library-width;
+        border-radius: Theme.panel-radius;
+        clip: true;
+        LibraryColumn { width: 100%; height: 100%; }
+    }
     public function focus-content() { content.focus(); }
-    content := Content { x: root.library-width; width: root.width - root.library-width - ColumnWidths.right-room; }
-    if ColumnWidths.slid < 1: PanelEdge { x: root.width - self.width; width: Theme.edge-width; height: 100%; }
+    Rectangle {
+        x: root.library-width + 2 * root.gap;
+        width: root.width - root.library-width - ColumnWidths.right-room - 4 * root.gap;
+        border-radius: Theme.panel-radius;
+        clip: true;
+        content := Content { width: 100%; height: 100%; }
+    }
+    if ColumnWidths.slid < 1: PanelEdge { x: root.width - self.width - root.gap; width: Theme.edge-width; height: 100%; }
     if ColumnWidths.slid > 0: SidePanel {
-        x: root.width - root.panel-width * ColumnWidths.slid;
+        x: root.width - (root.panel-width + root.gap) * ColumnWidths.slid;
         width: root.panel-width;
         side: root.side == Side.closed ? root.last-side : root.side;
     }
     ColumnEdge {
-        edge: root.library-width;
+        edge: root.library-width + 1.5 * root.gap;
         label: "Width of the library";
         least: Theme.library-min;
         most: root.library-most;
         size: root.library-width;
+        folds: true;
+        folded: ColumnWidths.folded;
+        fold(folded) => { ColumnWidths.folded = folded; }
         resized(size) => { ColumnWidths.library = size; }
     }
     if Nav.side != Side.closed: ColumnEdge {
-        edge: root.width - root.panel-width * ColumnWidths.slid;
+        edge: root.width - (root.panel-width + root.gap) * ColumnWidths.slid - root.gap / 2;
         label: "Width of the side panel";
         on-right: true;
         least: Theme.panel-min;
@@ -216,6 +255,8 @@ component Columns inherits Rectangle {
 }
 
 export component Shell inherits FocusScope {
+    // Shows through between the panels.
+    Rectangle { background: Theme.outer; }
     out property <bool> over-suggestions: Search.showing-suggestions && suggestions.hovered;
     public function leave-field() { columns.focus-content(); }
     focus-on-click: false;

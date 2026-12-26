@@ -206,9 +206,6 @@ component Progress inherits Rectangle {
         width: root.dot;
         height: root.dot;
         border-radius: self.width / 2;
-        // The dark rim keeps the circle apart from the green behind it.
-        border-width: 2px;
-        border-color: Look.card;
         background: index < Setup.step-number ? Theme.accent : #c4d6cc;
     }
 }
@@ -309,9 +306,9 @@ component DeveloperApp inherits VerticalLayout {
             accepted => { root.next(); }
             init => { self.take-focus(); }
         }
-        if root.problem != "" || root.keeps-saved: Small {
-            text: root.problem != "" ? root.problem : "Leave it empty to keep the one you saved.";
-            color: root.problem != "" ? Theme.danger : Theme.muted;
+        if root.problem != "": Small {
+            text: root.problem;
+            color: Theme.danger;
         }
     }
     if Setup.error != "": Problem { }

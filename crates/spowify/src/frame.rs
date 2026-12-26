@@ -65,6 +65,8 @@ pub enum WindowInput {
     FileOver,
     FileLeft,
     FileDropped(PathBuf),
+    /// The window was shown, resized or moved to another screen.
+    Shown,
 }
 
 /// Connects the top bar to the window, and reports presses and dragged files.
@@ -127,6 +129,10 @@ pub fn connect(window: &AppWindow, mut report: impl FnMut(WindowInput) + 'static
                 if let Some(window) = weak.upgrade() {
                     window.global::<Frame>().set_active(*active);
                 }
+                report(WindowInput::Shown);
+            }
+            WinitEvent::Resized(_) | WinitEvent::ScaleFactorChanged { .. } => {
+                report(WindowInput::Shown);
             }
             WinitEvent::HoveredFile(_) => report(WindowInput::FileOver),
             WinitEvent::HoveredFileCancelled => report(WindowInput::FileLeft),

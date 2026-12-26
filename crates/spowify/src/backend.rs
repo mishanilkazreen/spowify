@@ -10,15 +10,17 @@ use spowify_core::error::{AppError, ErrorKind, Result};
 use spowify_core::lyrics::{Lyrics, LyricsSource, Song};
 use spowify_core::model::{PlayerState, Queue, RepeatMode, Track};
 use spowify_core::player::{AudioOutput, Player, audio_outputs};
+use spowify_core::releases::GitHub;
 use spowify_core::spotify::{
     AccountProblem, AlbumDetail, ArtistDetail, Card, ConnectDevice, HeardTrack, Page, PlayRequest,
     Playback, PlaylistCover, PlaylistDetail, PlaylistEdit, PlaylistMove, PlaylistSettings, Profile,
     Release, ReleaseGroup, RemoteCommand, SearchKind, SearchResults, TimeRange, TrackRow,
 };
-use spowify_core::{App, ExtrasChoice, PlaylistLayout, Preferences, SetupStatus};
+use spowify_core::{App, ExtrasChoice, PlaylistLayout, Preferences, SetupStatus, Themes};
 use spowify_extras::{Artist, Extras, Failure, Source, SpotifyLyrics, Status};
 use tokio::sync::watch;
 
+use crate::updates::{UpdateState, Updates, run_installer};
 use crate::{autostart, links};
 
 /// How long to wait for the extra features before going on without them.
@@ -118,8 +120,10 @@ pub enum Command {
     RenameDevice(String),
     /// Chooses the sound output. `None` is the system's default.
     SetAudioDevice(Option<String>),
-    SaveTheme(Option<String>),
+    SaveThemes(Themes),
     SetAutostart(bool),
+    CheckForUpdate,
+    InstallUpdate,
 }
 
 /// A page of Spotify's website.
@@ -166,8 +170,10 @@ pub trait Backend: Send + Sync + 'static {
     fn account_problem(&self) -> impl Future<Output = Option<AccountProblem>> + Send;
     fn preferences(&self) -> impl Future<Output = Preferences> + Send;
     fn playlist_layout(&self) -> impl Future<Output = PlaylistLayout> + Send;
-    /// Returns the JSON of the saved theme.
-    fn custom_theme(&self) -> impl Future<Output = Option<String>> + Send;
+    fn themes(&self) -> impl Future<Output = Themes> + Send;
+    /// Returns the Client ID that was saved in the app.
+    fn client_id(&self) -> impl Future<Output = Option<String>> + Send;
+    fn update_state(&self) -> watch::Receiver<UpdateState>;
     fn system_options(&self) -> impl Future<Output = SystemOptions> + Send;
     fn profile(&self) -> impl Future<Output = Result<Profile>> + Send;
     fn history(&self) -> impl Future<Output = Result<Vec<HeardTrack>>> + Send;
@@ -287,11 +293,12 @@ pub struct Live {
     extras: Option<Extras>,
     /// True while the user has asked for the extra features and they haven't connected yet.
     unconnected: AtomicBool,
+    updates: Updates<GitHub>,
 }
 
 impl Live {
     /// Call this inside a tokio runtime.
-    pub fn new(app: Arc<App>, extras: Option<Extras>) -> Self {
+    pub fn new(app: Arc<App>, extras: Option<Extras>, github: GitHub) -> Self {
         if let Some(extras) = &extras {
             tokio::spawn(log_failures(extras.status()));
         }
@@ -299,6 +306,7 @@ impl Live {
             app,
             extras,
             unconnected: AtomicBool::new(false),
+            updates: Updates::new(github, std::env::temp_dir().join("spowify-update")),
         }
     }
 
@@ -423,8 +431,16 @@ impl Backend for Live {
         self.app.playlist_layout().await
     }
 
-    async fn custom_theme(&self) -> Option<String> {
-        self.app.custom_theme().await
+    async fn themes(&self) -> Themes {
+        self.app.themes().await
+    }
+
+    async fn client_id(&self) -> Option<String> {
+        self.app.saved_client_id().await
+    }
+
+    fn update_state(&self) -> watch::Receiver<UpdateState> {
+        self.updates.watch()
     }
 
     async fn system_options(&self) -> SystemOptions {
@@ -657,7 +673,12 @@ impl Backend for Live {
             Command::PlayOn { device, request } => app.spotify.play_on(&device, &request).await,
             Command::RenameDevice(name) => app.rename_device(&name).await,
             Command::SetAudioDevice(id) => app.set_audio_device(id).await,
-            Command::SaveTheme(json) => app.save_custom_theme(json).await,
+            Command::SaveThemes(themes) => app.save_themes(themes).await,
+            Command::CheckForUpdate => {
+                self.updates.check().await;
+                Ok(())
+            }
+            Command::InstallUpdate => self.updates.install(open_in_browser, run_installer).await,
             Command::SetAutostart(enabled) => autostart::set(enabled),
             Command::OpenHelp(page) => open_in_browser(links::help_address(page)),
             Command::OpenInSpotify(uri) => match links::web_address(&uri) {

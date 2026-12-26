@@ -10,7 +10,7 @@ const SCALE: u32 = 4;
 /// The most drawn pixels in each direction, which limits the cost on large screens.
 const MOST: u32 = 480;
 /// The colour where no blob is near.
-const BETWEEN: [f32; 3] = [14.0, 74.0, 48.0];
+const BETWEEN: [f32; 3] = [18.0, 86.0, 57.0];
 /// How strongly `BETWEEN` shows through.
 const BETWEEN_WEIGHT: f32 = 9.0;
 /// A larger value gives wider and fainter blobs.
@@ -49,13 +49,13 @@ fn wander(turns: f32) -> f32 {
 const BLOBS: [Blob; 6] = [
     // dark green-black
     Blob {
-        colour: [5.0, 18.0, 13.0],
+        colour: [11.0, 36.0, 26.0],
         at: (0.06, 0.04),
         period: (23.0, 29.0),
     },
     // deep forest
     Blob {
-        colour: [10.0, 62.0, 34.0],
+        colour: [15.0, 76.0, 44.0],
         at: (0.0, 0.62),
         period: (31.0, 21.0),
     },

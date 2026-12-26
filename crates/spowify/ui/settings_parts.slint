@@ -1,5 +1,6 @@
 // The building blocks of the settings page.
 import { Theme } from "theme.slint";
+import { Options } from "settings_state.slint";
 import { Area, Held } from "state.slint";
 import { Label, Pill, Press } from "controls.slint";
 
@@ -12,13 +13,15 @@ export component Note inherits Text {
 // A titled box of settings.
 export component Group inherits VerticalLayout {
     in property <string> title;
+    // For pages with little room.
+    in property <bool> tight: Options.tight;
     spacing: Theme.gap;
     Label { text: root.title; font-size: Theme.text-heading; font-weight: Theme.bold; }
     Rectangle {
         background: Theme.surface;
         border-radius: Theme.radius-card;
         VerticalLayout {
-            padding: Theme.gap-large;
+            padding: root.tight ? Theme.gap-medium : Theme.gap-large;
             spacing: Theme.gap-section;
             @children
         }
@@ -32,9 +35,10 @@ export component SettingRow inherits HorizontalLayout {
     spacing: Theme.gap-large;
     VerticalLayout {
         horizontal-stretch: 1;
+        min-width: 90px;
         alignment: center;
         spacing: Theme.gap-tiny;
-        Label { text: root.name; font-weight: Theme.strong; }
+        Label { text: root.name; font-weight: Theme.strong; wrap: word-wrap; }
         if root.about != "": Note { text: root.about; }
     }
     VerticalLayout {
@@ -116,6 +120,7 @@ export component SectionLink inherits Press {
 export component TextBox inherits Rectangle {
     in property <string> name;
     in property <string> placeholder;
+    in property <string> font-family: Theme.font;
     in-out property <string> text <=> input.text;
     property <Area> area: {
         x: self.absolute-position.x,
@@ -157,6 +162,7 @@ export component TextBox inherits Rectangle {
             wrap: word-wrap;
             color: Theme.text;
             font-size: Theme.text-small;
+            font-family: root.font-family;
             selection-background-color: Theme.accent;
             selection-foreground-color: Theme.on-accent;
             accessible-role: text-input;

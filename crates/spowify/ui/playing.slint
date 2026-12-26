@@ -10,8 +10,8 @@ export component PlayingMark inherits Rectangle {
     animate level { duration: 300ms; easing: ease-out; }
     // True if the system asks for less motion.
     property <bool> still;
-    property <bool> active: Frame.active && !Frame.minimized;
-    changed active => { still = false; }
+    property <bool> focused: Frame.active;
+    changed focused => { still = false; }
 
     width: Theme.icon-small;
     height: Theme.icon-small;
@@ -22,7 +22,7 @@ export component PlayingMark inherits Rectangle {
     motion := MotionCheck { }
     Timer {
         interval: 66ms;
-        running: Playback.playing && root.active && !root.still && !Lyrics.open;
+        running: Playback.playing && !Frame.minimized && !root.still && !Lyrics.open;
         triggered => {
             // Checks once per round, because each check costs a redraw.
             if (root.turn == 0deg && motion.is-reduced()) {

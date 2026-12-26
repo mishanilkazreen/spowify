@@ -4,9 +4,10 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Button, Cover, Detail, Icon, IconButton, Label, Press } from "controls.slint";
 import { SongNames } from "song_row.slint";
-import { Burrow } from "state.slint";
+import { Burrow, ColumnWidths } from "state.slint";
 
 component Tab inherits Press {
+    in property <bool> folded;
     property <string> status: Burrow.dragging
         ? (Burrow.duplicate ? "Already in here" : Burrow.over ? "Let go to add" : "Drop it here")
         : Burrow.songs.length > 0 ? Burrow.count : Burrow.open ? "" : "Drag songs";
@@ -14,9 +15,27 @@ component Tab inherits Press {
     height: Theme.tray-tab;
     border-radius: Theme.radius-card;
     accessible-expandable: true;
-    accessible-expanded: Burrow.open;
-    clicked => { Burrow.open = !Burrow.open; }
-    HorizontalLayout {
+    accessible-expanded: Burrow.open && !folded;
+    tip: folded ? Burrow.name : "";
+    clicked => {
+        if (folded) {
+            ColumnWidths.folded = false;
+            ColumnWidths.save();
+            Burrow.open = true;
+        } else {
+            Burrow.open = !Burrow.open;
+        }
+    }
+    if root.folded: HorizontalLayout {
+        alignment: center;
+        cross-axis-alignment: center;
+        Icon {
+            source: Icons.tray;
+            size: Theme.icon-large;
+            tone: Burrow.dragging || Burrow.songs.length > 0 ? Theme.accent-text : Theme.muted;
+        }
+    }
+    if !root.folded: HorizontalLayout {
         padding-left: Theme.gap-medium;
         padding-right: Theme.gap-medium;
         spacing: 10px;
@@ -33,14 +52,16 @@ component Tab inherits Press {
 }
 
 export component BurrowTray inherits Rectangle {
+    // Shows only the icon, which unfolds the library.
+    in property <bool> folded;
     // The most room for the list of songs.
     in property <length> list-room;
     // The height once the tray has stopped moving.
-    out property <length> settled-height: Burrow.open ? content.preferred-height : Burrow.dragging ? Theme.tray-ready : Theme.tray-tab;
+    out property <length> settled-height: Burrow.open && !folded ? content.preferred-height : Burrow.dragging ? Theme.tray-ready : Theme.tray-tab;
     // Keeps the songs until the tray has closed.
     property <float> shown: Burrow.open ? 1 : 0;
     animate shown { duration: Theme.motion; easing: ease-out; }
-    property <bool> unfolded: Burrow.open || shown > 0;
+    property <bool> unfolded: !folded && (Burrow.open || shown > 0);
     property <bool> takes: !Burrow.duplicate;
     property <bool> dragging: Burrow.dragging;
     changed dragging => { report(); }
@@ -67,7 +88,7 @@ export component BurrowTray inherits Rectangle {
     content := VerticalLayout {
         y: 0px;
         height: self.preferred-height;
-        Tab { }
+        Tab { folded: root.folded; }
         if root.unfolded && Burrow.songs.length == 0: HorizontalLayout {
             padding: Theme.gap-medium;
             padding-top: 0px;

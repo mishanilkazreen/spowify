@@ -37,7 +37,7 @@ use slint::{
 use spowify_core::error::Result;
 use spowify_core::model::{PlayerState, SoloistStatus, Track};
 use spowify_core::spotify::{Card, Profile, ReleaseGroup};
-use spowify_core::{PlayerSetup, Preferences, SetupStatus};
+use spowify_core::{PlayerSetup, Preferences, SetupStatus, Themes};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::backend::Command;
@@ -48,7 +48,7 @@ use crate::format::{now_ms, wall_clock};
 use crate::frame::{self, WindowInput};
 use crate::history::History;
 use crate::links;
-use crate::theme::CustomTheme;
+use crate::media::{MediaSession, NowPlaying};
 use crate::{
     AppWindow, ColumnWidths, CoverSizes, Ears, Held, Library, Lyrics, MessageRow, Nav, Notice,
     Page, Saving, Search, Setup, SetupStep, SoloistStage, Theme,
@@ -147,7 +147,12 @@ pub struct Ui {
     sign_ins_waiting: Cell<u32>,
     stage: Cell<SoloistStage>,
     preferences: Cell<Preferences>,
-    custom_theme: RefCell<Option<CustomTheme>>,
+    themes: RefCell<Themes>,
+    /// How much the window has been zoomed.
+    zoomed: Cell<f32>,
+    media: RefCell<Option<Box<dyn MediaSession>>>,
+    /// What the media controls were last told.
+    media_shown: RefCell<Option<NowPlaying>>,
     lyrics: LyricsState,
     onboarding: OnboardingState,
 }
@@ -190,7 +195,10 @@ impl Ui {
             sign_ins_waiting: Cell::new(0),
             stage: Cell::new(SoloistStage::Checking),
             preferences: Cell::default(),
-            custom_theme: RefCell::default(),
+            themes: RefCell::default(),
+            zoomed: Cell::new(1.0),
+            media: RefCell::default(),
+            media_shown: RefCell::default(),
             lyrics: LyricsState::default(),
             onboarding: OnboardingState::default(),
         });
@@ -286,8 +294,9 @@ impl Ui {
     }
 
     pub fn apply_preferences(&self, preferences: Preferences) {
+        let before = self.preferences.replace(preferences);
         // Painting only on a change keeps a scheme that was forced on the window.
-        if self.preferences.replace(preferences).theme != preferences.theme {
+        if before.theme != preferences.theme {
             self.paint_theme();
         }
         self.with_window(|window| {
@@ -295,12 +304,22 @@ impl Ui {
             let widths = window.global::<ColumnWidths>();
             widths.set_library(preferences.library_width.unwrap_or(0.0));
             widths.set_panel(preferences.panel_width.unwrap_or(0.0));
+            widths.set_folded(preferences.library_collapsed);
+            let theme = window.global::<Theme>();
+            theme.set_contrast(preferences.contrast);
+            theme.set_compact(preferences.compact);
             window
                 .global::<Lyrics>()
                 .set_enabled(preferences.show_lyrics);
             let setup = window.global::<Setup>();
             setup.set_blocked(onboarding::blocked(preferences.account_problem));
         });
+        if before.compact != preferences.compact {
+            self.resize_covers();
+        }
+        if before.zoom != preferences.zoom {
+            self.keep_zoom();
+        }
     }
 
     /// Saves preferences if they have changed.
@@ -322,6 +341,7 @@ impl Ui {
         self.change_preferences(|preferences| {
             preferences.library_width = chosen(widths.get_library());
             preferences.panel_width = chosen(widths.get_panel());
+            preferences.library_collapsed = widths.get_folded();
         });
     }
 
@@ -382,6 +402,15 @@ impl Ui {
             WindowInput::FileOver => self.file_over(true),
             WindowInput::FileLeft => self.file_over(false),
             WindowInput::FileDropped(path) => self.file_dropped(path),
+            WindowInput::Shown => {
+                // Slint handles the event after this.
+                let ui = self.myself.clone();
+                Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(ui) = ui.upgrade() {
+                        ui.keep_zoom();
+                    }
+                });
+            }
         }
     }
 

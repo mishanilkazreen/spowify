@@ -112,6 +112,19 @@ impl Harness {
 }
 
 #[test]
+fn the_saved_client_id_is_filled_in() {
+    let app = unasked_user(PlayerSetup::Pending);
+    app.ui.apply_client_id(Some(ID.into()));
+    app.update(false, false, SoloistStatus::NotInstalled);
+    app.press(Key::Return);
+    assert_eq!(app.step(), SetupStep::App);
+
+    let field = app.element("Spotify Client ID");
+    assert_eq!(field.accessible_value().expect("text"), ID);
+    assert!(app.can_activate("Next"));
+}
+
+#[test]
 fn a_new_user_walks_through_every_step() {
     let app = unasked_user(PlayerSetup::Pending);
     app.update(false, false, SoloistStatus::NotInstalled);

@@ -2,13 +2,13 @@
 import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, Cover, Detail, Icon, IconButton, Label, LikedCover, Pill } from "controls.slint";
+import { Button, Cover, Detail, Icon, IconButton, Label, LikedCover, Pill, Tip } from "controls.slint";
 import { MenuFrame, MenuHeading, MenuItem } from "menu.slint";
 import { BurrowTray } from "burrow.slint";
 import { Field } from "field.slint";
 import { DropLine, KeyList, ListRow } from "list.slint";
 import { PlayingMark } from "playing.slint";
-import { Burrow, CardRow, DialogKind, Dialogs, Drag, Kind, Library, Menu, Origin, Setup, Sort } from "state.slint";
+import { Burrow, CardRow, ColumnWidths, DialogKind, Dialogs, Drag, Kind, Library, Menu, Origin, Setup, Sort } from "state.slint";
 
 component Chip inherits Pill {
     in property <Kind> kind;
@@ -93,32 +93,42 @@ component FilterButton inherits IconButton {
 
 component LibraryRow inherits ListRow {
     in property <CardRow> card;
+    // Shows only the picture.
+    in property <bool> folded;
     property <bool> target: Drag.library-target == self.index;
     drag-uri: card.movable ? card.uri : "";
     origin: Origin.library;
     background: target ? Theme.accent.with-alpha(22%) : self.lit ? Theme.selected : transparent;
     border-width: self.ring || target ? 2px : 0px;
     border-color: target ? Theme.accent-text : Theme.ring;
+    height: Theme.library-row;
+    if folded: Tip { text: card.name; }
     HorizontalLayout {
-        padding-left: Theme.gap-small;
-        padding-right: Theme.gap;
+        padding-left: folded ? 0px : Theme.gap-small;
+        padding-right: folded ? 0px : Theme.gap;
         spacing: 10px;
+        alignment: folded ? center : stretch;
         cross-axis-alignment: center;
         if card.is-liked-songs: LikedCover { side: Theme.cover-library; }
         if !card.is-liked-songs: Cover { side: Theme.cover-library; source: card.cover; }
-        VerticalLayout {
+        if !folded: VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
             spacing: 1px;
             Label { text: card.name; font-weight: Theme.strong; color: card.playing ? Theme.accent-text : Theme.text; }
             Detail { text: card.detail; }
         }
-        if card.playing: PlayingMark { }
-        if (card.is-liked-songs || card.pinned) && !card.playing: Icon { source: Icons.pin; size: 15px; tone: Theme.muted; }
+        if !folded && card.playing: PlayingMark { }
+        if !folded && (card.is-liked-songs || card.pinned) && !card.playing: Icon { source: Icons.pin; size: 15px; tone: Theme.muted; }
     }
 }
 
 export component LibraryColumn inherits Rectangle {
+    property <bool> folded: ColumnWidths.folded;
+    function unfold() {
+        ColumnWidths.folded = false;
+        ColumnWidths.save();
+    }
     property <bool> searching: Library.text != "";
     property <length> tray-room: tray.settled-height + 2 * Theme.gap;
     property <bool> dragging: Drag.active;
@@ -142,7 +152,29 @@ export component LibraryColumn inherits Rectangle {
         padding: Theme.gap;
         padding-bottom: 0px;
         spacing: 6px;
-        HorizontalLayout {
+        if root.folded: VerticalLayout {
+            spacing: Theme.gap-small;
+            HorizontalLayout {
+                alignment: center;
+                IconButton {
+                    icon: Icons.library;
+                    size: Theme.icon-large;
+                    label: "Your Library";
+                    clicked => { root.unfold(); }
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                IconButton {
+                    icon: Icons.plus;
+                    size: Theme.icon-large;
+                    label: "New playlist";
+                    enabled: Setup.signed-in;
+                    clicked => { Dialogs.open(DialogKind.new-playlist); }
+                }
+            }
+        }
+        if !root.folded: HorizontalLayout {
             height: 34px;
             padding-left: 10px;
             cross-axis-alignment: center;
@@ -170,7 +202,7 @@ export component LibraryColumn inherits Rectangle {
                 clicked => { Dialogs.open(DialogKind.new-playlist); }
             }
         }
-        if root.searching: Field {
+        if root.searching && !root.folded: Field {
             height: Theme.pill-height;
             icon: Icons.search;
             placeholder: "Search your library";
@@ -178,12 +210,13 @@ export component LibraryColumn inherits Rectangle {
             edited(text) => { Library.search(text); }
             init => { self.take-focus(); }
         }
-        Chips { }
-        if Library.rows.length == 0 && !Library.loading && !Library.failed && Library.text != "": HorizontalLayout {
+        if !root.folded: Chips { }
+        if !root.folded && Library.rows.length == 0 && !Library.loading && !Library.failed && Library.text != "": HorizontalLayout {
             padding: 10px;
             Text { text: "Nothing in your library matches \"" + Library.text + "\"."; color: Theme.muted; font-size: Theme.text-small; wrap: word-wrap; }
         }
         keys := KeyList {
+            row-height: Theme.library-row;
             vertical-stretch: 1;
             label: "Your Library";
             count: Library.rows.length;
@@ -201,9 +234,9 @@ export component LibraryColumn inherits Rectangle {
                 // Puts the scroll bar at the column's edge.
                 width: parent.width + Theme.gap;
                 bar-end: root.tray-room;
-                property <length> rows-height: Library.rows.length * Theme.row-height;
-                property <int> first: clamp(floor(-self.content-y / Theme.row-height), 0, Library.rows.length);
-                property <int> in-sight: min(ceil(self.visible-height / Theme.row-height) + 1, Library.rows.length - first);
+                property <length> rows-height: Library.rows.length * Theme.library-row;
+                property <int> first: clamp(floor(-self.content-y / Theme.library-row), 0, Library.rows.length);
+                property <int> in-sight: min(ceil(self.visible-height / Theme.library-row) + 1, Library.rows.length - first);
                 content-width: self.visible-width;
                 // Lets the last rows scroll out from under the tray.
                 content-height: rows-height + (Library.loading || Library.failed ? 42px : 0px) + root.tray-room;
@@ -211,8 +244,9 @@ export component LibraryColumn inherits Rectangle {
                 for slot in view.in-sight: LibraryRow {
                     property <int> at: view.first + slot;
                     x: 0px;
-                    y: self.at * Theme.row-height;
+                    y: self.at * Theme.library-row;
                     width: view.visible-width - Theme.gap;
+                    folded: root.folded;
                     card: Library.rows[self.at];
                     index: self.at;
                     label: self.card.name + ", " + self.card.detail + (self.card.pinned ? ", pinned" : "") + (self.card.playing ? ", playing" : "");
@@ -234,17 +268,17 @@ export component LibraryColumn inherits Rectangle {
                 }
                 if Drag.library-line >= 0: DropLine {
                     x: 0px;
-                    y: Drag.library-line * Theme.row-height - self.height / 2;
+                    y: Drag.library-line * Theme.library-row - self.height / 2;
                     width: view.visible-width - Theme.gap;
                 }
                 HorizontalLayout {
                     x: 0px;
                     y: view.rows-height + Theme.gap-small;
                     height: Theme.pill-height;
-                    padding-left: 10px;
+                    padding-left: root.folded ? 0px : 10px;
                     alignment: start;
-                    if Library.loading: Detail { text: "Loading..."; }
-                    if Library.failed: Button { text: "Try loading your library again"; clicked => { Library.retry(); } }
+                    if Library.loading: Detail { text: root.folded ? "..." : "Loading..."; }
+                    if Library.failed: Button { text: root.folded ? "Retry" : "Try loading your library again"; label: "Try loading your library again"; clicked => { Library.retry(); } }
                 }
             }
         }
@@ -256,6 +290,7 @@ export component LibraryColumn inherits Rectangle {
         background: Theme.surface;
     }
     tray := BurrowTray {
+        folded: root.folded;
         x: Theme.gap;
         y: root.height - self.height - Theme.gap;
         width: root.width - 2 * Theme.gap;

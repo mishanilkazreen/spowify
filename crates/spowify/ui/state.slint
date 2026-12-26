@@ -120,6 +120,8 @@ export global CoverSizes {
 export global ColumnWidths {
     in-out property <length> library;
     in-out property <length> panel;
+    // True while the library shows only pictures.
+    in-out property <bool> folded;
     // Called after a change, but not while dragging.
     callback save();
 
@@ -748,7 +750,7 @@ export global Drag {
 
     // The visible part of the library's rows.
     in-out property <Area> library;
-    property <float> library-row: (Burrow.pointer.y - library.y - Library.scroll) / Theme.row-height;
+    property <float> library-row: (Burrow.pointer.y - library.y - Library.scroll) / Theme.library-row;
     // The playlist that the song would be added to, or -1.
     out property <int> library-target: Burrow.dragging && covers(library) && library-row >= 0 && library-row < Library.rows.length && Library.rows[floor(library-row)].takes-songs ? floor(library-row) : -1;
     // The row that the playlist would go before, or -1.

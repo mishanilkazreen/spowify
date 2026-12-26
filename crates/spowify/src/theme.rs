@@ -5,13 +5,28 @@ use slint::Color;
 
 use crate::ThemeColors;
 
-const MAX_NAME: usize = 32;
-const DEFAULT_NAME: &str = "Custom";
+/// What a new theme starts as: every colour, with the dark values.
+pub const TEMPLATE: &str = r##"{
+  "base": "dark",
+  "colors": {
+    "background": "#111316",
+    "surface": "#191c21",
+    "raised": "#23272e",
+    "selected": "#2b3038",
+    "text": "#f1f3f5",
+    "muted": "#a9b1bb",
+    "border": "#343a43",
+    "accent": "#28c760",
+    "on-accent": "#05200f",
+    "accent-text": "#28c760",
+    "highlight": "#9cc3ff",
+    "danger": "#ff9b8f"
+  }
+}"##;
 
 /// A theme the user wrote. Colours they left out are transparent, so the base's are used.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CustomTheme {
-    pub name: String,
     pub dark: bool,
     pub colors: ThemeColors,
 }
@@ -23,7 +38,8 @@ pub fn parse(json: &str) -> Result<CustomTheme, String> {
     let Value::Object(mut theme) = value else {
         return Err("A theme is a JSON object, inside { and }.".to_owned());
     };
-    let name = read_name(theme.remove("name"))?;
+    // The profile has its own name, so one in the JSON is only allowed.
+    theme.remove("name");
     let dark = match theme.remove("base").as_ref().and_then(Value::as_str) {
         Some("dark") => true,
         Some("light") => false,
@@ -37,20 +53,7 @@ pub fn parse(json: &str) -> Result<CustomTheme, String> {
     if let Some(key) = theme.keys().next() {
         return Err(format!("\"{key}\" isn't part of a theme."));
     }
-    Ok(CustomTheme { name, dark, colors })
-}
-
-fn read_name(value: Option<Value>) -> Result<String, String> {
-    let name = match value {
-        Some(Value::String(name)) => name,
-        None => return Ok(DEFAULT_NAME.to_owned()),
-        Some(_) => return Err("\"name\" must be text.".to_owned()),
-    };
-    let short: String = name.trim().chars().take(MAX_NAME).collect();
-    Ok(match short.is_empty() {
-        true => DEFAULT_NAME.to_owned(),
-        false => short,
-    })
+    Ok(CustomTheme { dark, colors })
 }
 
 fn read_colors(colors: &Map<String, Value>) -> Result<ThemeColors, String> {
@@ -105,11 +108,34 @@ mod tests {
         )
         .expect("valid");
 
-        assert_eq!((theme.name.as_str(), theme.dark), ("Sunset", false));
+        assert!(!theme.dark);
         assert_eq!(theme.colors.accent, Color::from_rgb_u8(255, 136, 0));
         assert_eq!(theme.colors.on_accent, Color::from_rgb_u8(0, 0, 0));
         assert_eq!(theme.colors.background.alpha(), 0);
-        assert_eq!(parse(r#"{"base": "dark"}"#).expect("valid").name, "Custom");
+    }
+
+    #[test]
+    fn a_new_theme_sets_every_colour() {
+        let theme = parse(TEMPLATE).expect("valid");
+
+        assert!(theme.dark);
+        let colors = theme.colors;
+        for color in [
+            colors.background,
+            colors.surface,
+            colors.raised,
+            colors.selected,
+            colors.text,
+            colors.muted,
+            colors.border,
+            colors.accent,
+            colors.on_accent,
+            colors.accent_text,
+            colors.highlight,
+            colors.danger,
+        ] {
+            assert_eq!(color.alpha(), 255);
+        }
     }
 
     #[test]

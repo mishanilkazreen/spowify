@@ -297,8 +297,18 @@ impl Ui {
         if keeps_saved && self.setup_step() == SetupStep::App {
             return self.show_step(SetupStep::SignIn);
         }
+        // The setup's field has to show what was saved in the settings too.
+        if onboarding::is_client_id(id) {
+            self.apply_client_id(Some(id.to_owned()));
+        }
         self.start_action();
         self.run(Command::SaveClientId(id.to_owned()));
+    }
+
+    /// Fills the setup's field with the saved Client ID.
+    pub fn apply_client_id(&self, id: Option<String>) {
+        let Some(id) = id else { return };
+        self.with_window(|window| window.global::<Setup>().set_client_id(id.into()));
     }
 
     pub(super) fn setup_ended(&self, action: SetupAction, result: Result<()>) {

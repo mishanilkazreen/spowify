@@ -4,8 +4,9 @@ use slint::Color;
 use super::*;
 use crate::Options;
 use crate::backend::{HelpPage, SystemOptions};
-use spowify_core::ThemeMode;
+use crate::updates::UpdateState;
 use spowify_core::player::AudioOutput;
+use spowify_core::{ThemeMode, Themes};
 
 const PLUM: &str = r##"{"name": "Plum", "base": "dark", "colors": {"accent": "#c678dd"}}"##;
 
@@ -24,10 +25,16 @@ fn open_settings() -> Harness {
     app
 }
 
-/// Activates a control, skipping texts that repeat its label.
-fn activate(app: &Harness, label: &str) {
+/// Returns the controls with a label, leaving out texts that repeat it.
+fn controls(app: &Harness, label: &str) -> Vec<ElementHandle> {
     ElementHandle::find_by_accessible_label(&app.window, label)
-        .find(|element| element.accessible_role() != Some(AccessibleRole::Text))
+        .filter(|element| element.accessible_role() != Some(AccessibleRole::Text))
+        .collect()
+}
+
+fn activate(app: &Harness, label: &str) {
+    controls(app, label)
+        .first()
         .unwrap_or_else(|| panic!("nothing is labelled {label:?}"))
         .invoke_accessible_default_action();
 }
@@ -46,7 +53,7 @@ fn the_sections_are_listed_and_the_computer_is_asked_about_itself() {
     let asked = app.sent();
     assert!(asked.iter().any(|r| matches!(r, Request::SystemOptions)));
     for section in [
-        "Account", "Display", "Player", "Library", "Storage", "About",
+        "Account", "Display", "Player", "Library", "System", "Storage", "About",
     ] {
         app.element(&format!("Jump to {section}"));
     }
@@ -54,17 +61,18 @@ fn the_sections_are_listed_and_the_computer_is_asked_about_itself() {
         "Sign out",
         "Theme: System",
         "New player name",
-        "Volume levelling: Auto",
+        "Volume levelling",
         "Show lyrics",
-        "Player cache: 1 GB",
+        "Player cache",
+        "Check for updates",
         "Made by Mishanil",
     ] {
         app.element(control);
     }
     // Nothing is offered until the computer says it can.
     let absent = |label| ElementHandle::find_by_accessible_label(&app.window, label).count();
-    assert_eq!(absent("Jump to System"), 0);
-    assert_eq!(absent("System default"), 0);
+    assert_eq!(absent("Open Spowify when you sign in"), 0);
+    assert_eq!(absent("Sound output"), 0);
 }
 
 #[test]
@@ -97,41 +105,188 @@ fn a_theme_is_picked_and_saved() {
     assert_eq!(saved_theme(&app.commands()), Some(ThemeMode::Dark));
 }
 
+fn saved_themes(commands: &[Command]) -> Option<&Themes> {
+    commands.iter().find_map(|command| match command {
+        Command::SaveThemes(themes) => Some(themes),
+        _ => None,
+    })
+}
+
 #[test]
-fn a_pasted_theme_applies_until_it_is_removed() {
+fn the_editor_only_shows_for_custom_themes() {
+    let app = open_settings();
+    assert_eq!(controls(&app, "New theme").len(), 0);
+
+    activate(&app, "Theme: Custom");
+    app.wait(100);
+
+    assert_eq!(controls(&app, "New theme").len(), 1);
+    assert_eq!(saved_theme(&app.commands()), Some(ThemeMode::Custom));
+}
+
+#[test]
+fn themes_are_made_edited_renamed_and_deleted() {
     let app = open_settings();
     let theme = app.window.global::<Theme>();
     let options = app.window.global::<Options>();
     let usual = theme.get_accent();
+    activate(&app, "Theme: Custom");
+    app.wait(100);
+    app.commands();
 
-    assert!(!options.invoke_apply_theme(r#"{"base": "dark", "colors": {"sky": 1}}"#.into()));
+    activate(&app, "New theme");
+    app.wait(100);
+    let commands = app.commands();
+    let themes = saved_themes(&commands).expect("saved");
+    assert_eq!(themes.profiles[0].name, "My theme");
+    assert_eq!(themes.profiles[0].json, crate::theme::TEMPLATE);
+    let editor = app.element("Theme JSON");
+    assert_eq!(
+        editor.accessible_value().expect("text"),
+        crate::theme::TEMPLATE
+    );
+
+    editor.set_accessible_value(r#"{"base": "dark", "colors": {"sky": 1}}"#);
+    activate(&app, "Save theme");
     assert!(options.get_theme_error().contains("\"sky\""));
     assert!(app.commands().is_empty());
 
-    assert!(options.invoke_apply_theme(PLUM.into()));
+    app.element("Theme JSON").set_accessible_value(PLUM);
+    activate(&app, "Save theme");
     app.wait(100);
     let plum = Color::from_rgb_u8(0xc6, 0x78, 0xdd);
     assert_eq!(theme.get_accent(), plum);
-    assert_eq!(theme.get_accent_text(), plum);
     assert_eq!(options.get_theme_error(), "");
-    let commands = app.commands();
-    assert!(
-        commands
-            .iter()
-            .any(|c| matches!(c, Command::SaveTheme(Some(json)) if json == PLUM))
-    );
-    assert_eq!(saved_theme(&commands), Some(ThemeMode::Custom));
-    app.element("Theme: Plum");
 
-    activate(&app, "Remove theme");
-    assert_eq!(theme.get_accent(), usual);
+    activate(&app, "New theme");
+    app.wait(100);
+    assert_eq!(theme.get_accent(), usual, "the new theme is selected");
+    activate(&app, "My theme");
+    app.wait(100);
+    assert_eq!(theme.get_accent(), plum);
+    app.commands();
+
+    app.element("Theme name").set_accessible_value("  Plum  ");
+    activate(&app, "Rename theme");
+    app.wait(100);
+    let commands = app.commands();
+    let themes = saved_themes(&commands).expect("saved");
+    assert_eq!(themes.profiles[0].name, "Plum");
+    assert_eq!(themes.profiles.len(), 2);
+
+    activate(&app, "Delete theme");
+    app.wait(100);
+    activate(&app, "Delete theme");
+    app.wait(100);
     let commands = app.commands();
     assert!(
         commands
             .iter()
-            .any(|c| matches!(c, Command::SaveTheme(None)))
+            .any(|c| matches!(c, Command::SaveThemes(t) if t.profiles.is_empty()))
     );
-    assert_eq!(saved_theme(&commands), Some(ThemeMode::System));
+    assert_eq!(theme.get_accent(), usual);
+}
+
+#[test]
+fn contrast_compact_and_zoom_apply_at_once() {
+    let app = open_settings();
+    let theme = app.window.global::<Theme>();
+    let row = theme.get_row_height();
+    let window = app.window.window();
+    let scale = window.scale_factor();
+
+    activate(&app, "Contrast mode");
+    assert!(theme.get_contrast());
+    assert_ne!(theme.get_outer(), theme.get_background());
+    activate(&app, "Compact");
+    assert!(theme.get_row_height() < row);
+    activate(&app, "Zoom: Large");
+    assert!((window.scale_factor() - scale * 1.15).abs() < 0.001);
+    activate(&app, "Zoom: Small");
+    assert!((window.scale_factor() - scale * 0.9).abs() < 0.001);
+    activate(&app, "Zoom: Normal");
+    assert!((window.scale_factor() - scale).abs() < 0.001);
+
+    let saved = app.commands();
+    assert!(matches!(
+        saved.last(),
+        Some(Command::SavePreferences(p)) if p.contrast && p.compact
+    ));
+}
+
+#[test]
+fn a_dropdown_is_worked_with_the_keyboard() {
+    let app = open_settings();
+    app.commands();
+
+    activate(&app, "Volume levelling");
+    app.wait(400);
+    app.press(Key::UpArrow);
+    app.press(Key::UpArrow);
+    app.press(Key::Return);
+    app.wait(100);
+
+    assert!(matches!(
+        &app.commands()[..],
+        [Command::SavePreferences(p)] if p.normalization == spowify_core::Normalization::Normal
+    ));
+}
+
+#[test]
+fn the_audio_quality_is_only_shown() {
+    let app = open_settings();
+    let quality = controls(&app, "Audio quality").remove(0);
+    assert_eq!(quality.accessible_enabled(), Some(false));
+
+    quality.invoke_accessible_default_action();
+    app.wait(400);
+
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app.window, "Audio quality: Set in Spotify")
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn a_newer_version_is_offered_and_installed_on_request() {
+    let app = open_settings();
+    app.commands();
+
+    activate(&app, "Check for updates");
+    app.ui.show_update(&UpdateState::Available("9.0.0".into()));
+    app.wait(100);
+    activate(&app, "Update to v9.0.0");
+
+    assert!(matches!(
+        &app.commands()[..],
+        [Command::CheckForUpdate, Command::InstallUpdate]
+    ));
+}
+
+#[test]
+fn updates_are_looked_for_once_a_day_unless_turned_off() {
+    let app = harness();
+    let checked = |app: &Harness| {
+        app.commands()
+            .iter()
+            .filter(|c| matches!(c, Command::CheckForUpdate))
+            .count()
+    };
+    app.sent();
+
+    app.ui.check_for_update_if_due(1_000_000);
+    app.ui.check_for_update_if_due(1_000_100);
+    assert_eq!(checked(&app), 1);
+    app.ui.check_for_update_if_due(1_000_000 + 86_400);
+    assert_eq!(checked(&app), 1);
+
+    app.ui.apply_preferences(Preferences {
+        check_updates: false,
+        ..Preferences::default()
+    });
+    app.ui.check_for_update_if_due(9_000_000);
+    assert_eq!(checked(&app), 0);
 }
 
 #[test]
@@ -166,7 +321,12 @@ fn the_computers_options_are_shown_and_changed() {
     app.wait(100);
     assert!(app.window.global::<Options>().get_output_missing());
 
-    activate(&app, "USB DAC");
+    activate(&app, "Sound output");
+    app.wait(400);
+    activate(&app, "Sound output: USB DAC");
+    app.wait(100);
+    activate(&app, "Volume levelling");
+    app.wait(400);
     activate(&app, "Volume levelling: Quiet");
     activate(&app, "Open Spowify when you sign in");
     activate(&app, "Made by Mishanil");

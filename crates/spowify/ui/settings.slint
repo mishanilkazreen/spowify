@@ -7,6 +7,7 @@ import { Field } from "field.slint";
 import { ClientIdField, KeyField } from "setup_parts.slint";
 import { Lyrics, Nav, Page, Profile, Setup, SoloistStage } from "state.slint";
 import { Options } from "settings_state.slint";
+import { Dropdown } from "dropdown.slint";
 import { Choices, Group, Note, PickRow, SectionLink, SettingBlock, SettingRow, TextBox } from "settings_parts.slint";
 
 component AccountGroup inherits Group {
@@ -21,7 +22,7 @@ component AccountGroup inherits Group {
     }
     if Setup.known && !Setup.signed-in: SettingRow {
         name: "Signed out";
-        about: Setup.signing-in ? "Waiting for your browser..." : "Signing in opens your browser.";
+        about: Setup.signing-in ? "Waiting for your browser..." : "";
         Button {
             text: Setup.signing-in ? "Open the browser again" : "Sign in";
             primary: true;
@@ -31,7 +32,6 @@ component AccountGroup inherits Group {
     }
     if Setup.known && Setup.has-client-id: SettingRow {
         name: "Developer app";
-        about: "Changing the Client ID signs you out.";
         Button {
             text: root.changing ? "Cancel" : "Change Client ID";
             clicked => { root.changing = !root.changing; }
@@ -39,7 +39,7 @@ component AccountGroup inherits Group {
     }
     if asks-client-id: VerticalLayout {
         spacing: Theme.gap;
-        Note { text: "Create an app at developer.spotify.com/dashboard, add the redirect address " + Setup.redirect-address + ", then paste its Client ID here."; }
+        Note { text: "Create an app at developer.spotify.com/dashboard. Add the redirect address " + Setup.redirect-address + " and paste the Client ID here."; }
         HorizontalLayout {
             spacing: Theme.gap;
             client-id := ClientIdField {
@@ -54,6 +54,75 @@ component AccountGroup inherits Group {
     }
 }
 
+// The user's themes, one of which is selected.
+component ThemeList inherits VerticalLayout {
+    alignment: start;
+    spacing: Theme.gap;
+    VerticalLayout {
+        for name[i] in Options.theme-names: PickRow {
+            text: name;
+            checked: i == Options.theme-selected;
+            clicked => { Options.select-theme(i); }
+        }
+    }
+    Button { text: "New theme"; outlined: true; clicked => { Options.new-theme(); } }
+}
+
+// The name and JSON of the selected theme.
+component ThemeCode inherits VerticalLayout {
+    property <bool> has-theme: Options.theme-selected >= 0;
+    property <int> revision: Options.theme-revision;
+    function load() {
+        json.text = Options.theme-json;
+        theme-name.text = Options.theme-name;
+    }
+    changed revision => { load(); }
+    init => { load(); }
+
+    alignment: start;
+    spacing: Theme.gap;
+    if !root.has-theme: Note { text: "Create a theme to start."; }
+    theme-name := Field {
+        visible: root.has-theme;
+        height: root.has-theme ? Theme.field-height : 0px;
+        label: "Theme name";
+        placeholder: "Theme name";
+        accepted(text) => { Options.rename-theme(text); }
+    }
+    if root.has-theme: HorizontalLayout {
+        alignment: start;
+        spacing: Theme.gap;
+        Button { text: "Rename"; label: "Rename theme"; clicked => { Options.rename-theme(theme-name.text); } }
+        Button { text: "Delete"; label: "Delete theme"; outlined: true; clicked => { Options.delete-theme(); } }
+    }
+    json := TextBox {
+        visible: root.has-theme;
+        height: root.has-theme ? 320px : 0px;
+        name: "Theme JSON";
+        font-family: "Consolas";
+    }
+    if Options.theme-error != "": Note { text: Options.theme-error; color: Theme.danger; }
+    if root.has-theme: HorizontalLayout {
+        alignment: start;
+        Button { text: "Save theme"; primary: true; clicked => { Options.save-theme(json.text); } }
+    }
+}
+
+// The list beside the editor, or above it where there is little room.
+component ThemeEditor inherits VerticalLayout {
+    property <bool> wide: !Options.tight;
+    if root.wide: HorizontalLayout {
+        spacing: Theme.gap-large;
+        ThemeList { width: 160px; }
+        ThemeCode { horizontal-stretch: 1; }
+    }
+    if !root.wide: VerticalLayout {
+        spacing: Theme.gap-large;
+        ThemeList { }
+        ThemeCode { }
+    }
+}
+
 component DisplayGroup inherits Group {
     title: "Display";
 
@@ -61,31 +130,35 @@ component DisplayGroup inherits Group {
         name: "Theme";
         Choices {
             name: "Theme";
-            options: Options.theme-name == ""
-                ? ["System", "Light", "Dark"]
-                : ["System", "Light", "Dark", Options.theme-name];
+            options: ["System", "Light", "Dark", "Custom"];
             current: Options.theme-mode;
             picked(i) => { Options.set-theme(i); }
         }
     }
+    if Options.theme-mode == 3: ThemeEditor { }
     SettingBlock {
-        name: "Your own theme";
-        about: "Paste a theme as JSON. \"base\" is \"dark\" or \"light\", and \"colors\" can set background, surface, raised, selected, text, muted, border, accent, on-accent, accent-text, highlight and danger as \"#rrggbb\".";
-        json := TextBox {
-            name: "Theme JSON";
-            placeholder: "For example: {\"name\": \"Plum\", \"base\": \"dark\", \"colors\": {\"accent\": \"#c678dd\"}}";
-            init => { self.text = Options.theme-json; }
+        name: "Zoom";
+        Choices {
+            name: "Zoom";
+            options: ["Small", "Normal", "Large"];
+            current: Options.zoom;
+            picked(i) => { Options.set-zoom(i); }
         }
-        if Options.theme-error != "": Note { text: Options.theme-error; color: Theme.danger; }
-        HorizontalLayout {
-            alignment: start;
-            spacing: Theme.gap;
-            Button { text: "Apply theme"; clicked => { Options.apply-theme(json.text); } }
-            if Options.theme-name != "": Button {
-                text: "Remove theme";
-                outlined: true;
-                clicked => { Options.remove-theme(); json.text = ""; }
-            }
+    }
+    SettingRow {
+        name: "Compact";
+        Toggle {
+            label: "Compact";
+            checked: Options.compact;
+            clicked => { Options.set-compact(!Options.compact); }
+        }
+    }
+    SettingRow {
+        name: "Contrast mode";
+        Toggle {
+            label: "Contrast mode";
+            checked: Options.contrast;
+            clicked => { Options.set-contrast(!Options.contrast); }
         }
     }
 }
@@ -96,28 +169,28 @@ component PlayerGroup inherits Group {
     property <bool> asks-key: new-key || Setup.soloist == SoloistStage.needs-key;
     property <string> status:
         Setup.soloist == SoloistStage.checking || Setup.soloist == SoloistStage.starting ? "Starting..."
-        : Setup.soloist == SoloistStage.not-installed ? "Playback needs Soloist, Spotify's own player. It is downloaded from Spotify."
-        : Setup.soloist == SoloistStage.installing ? "Downloading Soloist: " + Setup.detail
-        : Setup.soloist == SoloistStage.needs-key ? "Paste your own Soloist API key. It is handed to Soloist and not kept by Spowify."
-        : Setup.soloist == SoloistStage.needs-pairing ? "Pair once: open Spotify on your phone or computer, open the device list and choose \"" + Setup.detail + "\"."
-        : Setup.soloist == SoloistStage.ready ? "Ready."
-        : Setup.soloist == SoloistStage.expired ? "This copy of Soloist has expired. Download the current one."
+        : Setup.soloist == SoloistStage.not-installed ? "Not downloaded. Playback needs Soloist, Spotify's own player."
+        : Setup.soloist == SoloistStage.installing ? "Downloading: " + Setup.detail
+        : Setup.soloist == SoloistStage.needs-key ? "Needs your Soloist API key."
+        : Setup.soloist == SoloistStage.needs-pairing ? "Not paired. In Spotify, pick \"" + Setup.detail + "\" in the device list."
+        : Setup.soloist == SoloistStage.ready ? "Connected"
+        : Setup.soloist == SoloistStage.expired ? "Out of date"
         : Setup.detail;
 
     SettingRow {
-        name: "Player";
+        name: "Status";
         about: root.status;
         if Setup.soloist == SoloistStage.not-installed: Button { text: "Download Soloist"; primary: true; clicked => { Setup.install(); } }
         if Setup.soloist == SoloistStage.expired: Button { text: "Update Soloist"; primary: true; clicked => { Setup.install(); } }
         if Setup.soloist == SoloistStage.ready || Setup.soloist == SoloistStage.failed || Setup.soloist == SoloistStage.needs-pairing: Button {
-            text: "Restart the player";
+            text: "Restart player";
             clicked => { Setup.restart(); }
         }
     }
     if Setup.soloist == SoloistStage.ready: SettingRow {
         name: "API key";
         Button {
-            text: root.new-key ? "Cancel" : "New key";
+            text: root.new-key ? "Cancel" : "Edit key";
             clicked => { root.new-key = !root.new-key; }
         }
     }
@@ -133,10 +206,9 @@ component PlayerGroup inherits Group {
             clicked => { Setup.save-key(key.text); key.text = ""; root.new-key = false; }
         }
     }
-    Note { text: "Changing the name, output, volume levelling or cache size restarts the player, so playback pauses briefly."; }
     SettingBlock {
         name: "Player name";
-        about: "What other devices see in Spotify's device list.";
+        about: "Shown in Spotify's device list.";
         HorizontalLayout {
             spacing: Theme.gap;
             device-name := Field {
@@ -153,35 +225,34 @@ component PlayerGroup inherits Group {
         property <string> saved: Options.device-name;
         changed saved => { device-name.text = self.saved; }
     }
-    if Options.outputs.length > 0: SettingBlock {
+    if Options.outputs.length > 0: SettingRow {
         name: "Sound output";
         about: Options.output-missing ? "The chosen output isn't connected." : "";
-        VerticalLayout {
-            PickRow {
-                text: "System default";
-                checked: Options.output == "";
-                clicked => { Options.set-output(""); }
-            }
-            for output in Options.outputs: PickRow {
-                text: output.name;
-                checked: Options.output == output.id;
-                clicked => { Options.set-output(output.id); }
-            }
+        Dropdown {
+            name: "Sound output";
+            options: Options.output-names;
+            current: Options.output-current;
+            picked(i) => { Options.set-output(i == 0 ? "" : Options.outputs[i - 1].id); }
         }
     }
-    SettingBlock {
+    SettingRow {
         name: "Volume levelling";
-        about: "Plays songs at a similar loudness. Auto is Soloist's own choice.";
-        Choices {
+        Dropdown {
             name: "Volume levelling";
             options: ["Off", "Quiet", "Normal", "Loud", "Auto"];
             current: Options.normalization;
             picked(i) => { Options.set-normalization(i); }
         }
     }
-    SettingBlock {
-        name: Options.quality == "" ? "Audio quality" : "Audio quality: " + Options.quality;
-        about: "You choose it in Spotify's own app.";
+    SettingRow {
+        name: "Audio quality";
+        Dropdown {
+            name: "Audio quality";
+            options: [Options.quality == "" ? "Set in Spotify" : Options.quality];
+            current: 0;
+            locked: true;
+            hint: "Open Spotify to change audio quality";
+        }
     }
 }
 
@@ -190,7 +261,6 @@ component LibraryGroup inherits Group {
 
     SettingRow {
         name: "Show lyrics";
-        about: "Shows Spotify's lyrics if you turned on the extra features during setup. Otherwise, or if Spotify has none, it finds them on LRCLIB by sending it the song's title, artist, album and length. Spotify's rules don't allow apps to show lyrics from other services, so this could put your developer access at risk.";
         Toggle {
             label: "Show lyrics";
             checked: Lyrics.enabled;
@@ -199,7 +269,6 @@ component LibraryGroup inherits Group {
     }
     SettingRow {
         name: "Your own playlist order";
-        about: "Lists playlists as you arranged them in Spowify.";
         Toggle {
             label: "Your own playlist order";
             checked: Options.own-order;
@@ -208,27 +277,68 @@ component LibraryGroup inherits Group {
     }
 }
 
+component SystemGroup inherits Group {
+    title: "System";
+
+    SettingRow {
+        name: "Version " + Options.version;
+        about: Options.update-status;
+        if Options.update-version == "": Button {
+            text: "Check for updates";
+            enabled: !Options.update-busy;
+            clicked => { Options.check-update(); }
+        }
+        if Options.update-version != "": Button {
+            text: "Update to v" + Options.update-version;
+            primary: true;
+            clicked => { Options.install-update(); }
+        }
+    }
+    SettingRow {
+        name: "Check for updates daily";
+        Toggle {
+            label: "Check for updates daily";
+            checked: Options.check-updates;
+            clicked => { Options.set-check-updates(!Options.check-updates); }
+        }
+    }
+    if Options.autostart-supported: SettingRow {
+        name: "Open Spowify when you sign in";
+        Toggle {
+            label: "Open Spowify when you sign in";
+            checked: Options.autostart;
+            clicked => { Options.set-autostart(!Options.autostart); }
+        }
+    }
+    if Options.gpu-supported: SettingRow {
+        name: "Hardware acceleration";
+        about: "Applies after a restart.";
+        Toggle {
+            label: "Hardware acceleration";
+            checked: Options.gpu;
+            clicked => { Options.set-gpu(!Options.gpu); }
+        }
+    }
+}
+
 component StorageGroup inherits Group {
     title: "Storage";
 
-    SettingBlock {
+    SettingRow {
         name: "Player cache";
-        about: "The most disk space Soloist's cache can use.";
-        Choices {
+        Dropdown {
             name: "Player cache";
             options: ["200 MB", "1 GB", "4 GB", "No limit"];
             current: Options.cache;
             picked(i) => { Options.set-cache(i); }
         }
     }
-    SettingBlock {
-        name: "Covers";
-        about: "Kept in memory only, up to 24 MB.";
-    }
 }
 
 export component SettingsPage inherits Rectangle {
     property <Page> page: Nav.page;
+    property <bool> tight: self.width < Theme.narrow;
+    changed tight => { Options.tight = tight; }
     // The section marked in the list.
     property <int> current;
     function scroll-to(y: length) {
@@ -254,13 +364,14 @@ export component SettingsPage inherits Rectangle {
     }
     changed page => { go-to-section(); }
     init => {
+        Options.tight = tight;
         Options.opened();
         go-to-section();
     }
 
     HorizontalLayout {
         VerticalLayout {
-            width: root.width < Theme.narrow ? 120px : 180px;
+            width: root.tight ? 104px : 180px;
             alignment: start;
             padding: Theme.gap;
             padding-top: Theme.gap-large;
@@ -269,7 +380,7 @@ export component SettingsPage inherits Rectangle {
             SectionLink { text: "Display"; current: root.current == 1; clicked => { root.jump(1, display.y); } }
             SectionLink { text: "Player"; current: root.current == 2; clicked => { root.jump(2, player.y); } }
             SectionLink { text: "Library"; current: root.current == 3; clicked => { root.jump(3, library.y); } }
-            if Options.autostart-supported || Options.gpu-supported: SectionLink {
+            SectionLink {
                 text: "System";
                 current: root.current == 4;
                 clicked => { root.jump(4, system.y); }
@@ -286,7 +397,7 @@ export component SettingsPage inherits Rectangle {
                 let top = -self.content-y + Theme.gap-large;
                 root.current = self.visible-height - self.content-y >= self.content-height - 1px ? 6
                     : top >= storage.y ? 5
-                    : top >= system.y && (Options.autostart-supported || Options.gpu-supported) ? 4
+                    : top >= system.y ? 4
                     : top >= library.y ? 3
                     : top >= player.y ? 2
                     : top >= display.y ? 1
@@ -295,35 +406,14 @@ export component SettingsPage inherits Rectangle {
 
             sections := VerticalLayout {
                 alignment: start;
-                padding: Theme.gap-large;
+                padding: root.tight ? Theme.gap : Theme.gap-large;
                 spacing: Theme.gap-section;
 
                 account := AccountGroup { }
                 display := DisplayGroup { }
                 player := PlayerGroup { }
                 library := LibraryGroup { }
-                system := VerticalLayout {
-                    if Options.autostart-supported || Options.gpu-supported: Group {
-                        title: "System";
-                        if Options.autostart-supported: SettingRow {
-                            name: "Open Spowify when you sign in";
-                            Toggle {
-                                label: "Open Spowify when you sign in";
-                                checked: Options.autostart;
-                                clicked => { Options.set-autostart(!Options.autostart); }
-                            }
-                        }
-                        if Options.gpu-supported: SettingRow {
-                            name: "Hardware acceleration";
-                            about: "Draws with the graphics card. Takes effect after a restart.";
-                            Toggle {
-                                label: "Hardware acceleration";
-                                checked: Options.gpu;
-                                clicked => { Options.set-gpu(!Options.gpu); }
-                            }
-                        }
-                    }
-                }
+                system := SystemGroup { }
                 storage := StorageGroup { }
                 about := About { }
             }

@@ -16,6 +16,7 @@ use crate::backend::Command;
 use crate::covers::Shape;
 use crate::format::{clock, now_ms, position_ms, start_times, wall_clock};
 use crate::library::play_tracks;
+use crate::media::{MediaSession, NowPlaying};
 use crate::models::Rows;
 use crate::{AppWindow, NameLink, Playback, Repeat, Saved, SongRow, links};
 
@@ -231,10 +232,31 @@ impl Ui {
             playback.set_duration_ms(duration as f32);
             playback.set_duration_text(clock(duration).into());
         });
+        let now = state.track.as_ref().map(|track| NowPlaying {
+            title: track.name.clone(),
+            artist: artists(track).into(),
+            playing: is_playing(state.status),
+        });
         drop(state);
+        self.tell_media(now);
         self.show_playing_saved();
         self.show_source();
         self.show_player_covers();
+    }
+
+    pub fn use_media_session(&self, session: Option<Box<dyn MediaSession>>) {
+        self.media.replace(session);
+        self.media_shown.take();
+    }
+
+    fn tell_media(&self, now: Option<NowPlaying>) {
+        if *self.media_shown.borrow() == now {
+            return;
+        }
+        if let Some(media) = self.media.borrow_mut().as_mut() {
+            media.show(now.as_ref());
+        }
+        self.media_shown.replace(now);
     }
 
     pub(super) fn show_playing_saved(&self) {

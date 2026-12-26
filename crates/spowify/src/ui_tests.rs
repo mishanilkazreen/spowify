@@ -4,10 +4,12 @@ mod artist;
 mod devices;
 mod home;
 mod measure;
+mod media;
 mod playlists;
 mod search;
 mod settings;
 mod setup;
+mod sidebar;
 mod tips;
 
 use std::cell::RefCell;
@@ -2795,7 +2797,7 @@ fn the_focus_ring_only_follows_the_keyboard() {
 }
 
 #[test]
-fn the_playing_mark_only_moves_while_the_window_is_used() {
+fn the_playing_mark_moves_until_the_window_is_minimised() {
     let app = harness();
     app.load_library();
     app.ui.player(PlayerState {
@@ -2811,17 +2813,27 @@ fn the_playing_mark_only_moves_while_the_window_is_used() {
     frame.set_active(true);
     app.wait(500);
     let before = heights();
-    assert_eq!(before.len(), 8, "in the library and on the tile");
+    assert_eq!(
+        before.len(),
+        12,
+        "in the library, on the tile and on the card"
+    );
     app.wait(300);
     assert_ne!(heights(), before);
 
     frame.set_active(false);
     app.wait(500);
+    let unfocused = heights();
+    app.wait(300);
+    assert_ne!(heights(), unfocused, "the window can still be seen");
+
+    frame.set_minimized(true);
+    app.wait(500);
     let resting = heights();
     app.wait(500);
     assert_eq!(heights(), resting);
 
-    frame.set_active(true);
+    frame.set_minimized(false);
     app.ui.player(PlayerState {
         context_uri: Some(playlist(1).uri),
         ..playing(PlaybackStatus::Paused)

@@ -1,0 +1,111 @@
+// A button that opens a list to pick one choice from.
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Icon, Label, Press } from "controls.slint";
+import { MenuFrame } from "menu.slint";
+import { ScrollView } from "scroll.slint";
+
+export component Dropdown inherits Press {
+    // Says what is chosen here, for screen readers.
+    in property <string> name;
+    in property <[string]> options;
+    in property <int> current;
+    // Greys the control out, which then shows `hint` on hover.
+    in property <bool> locked;
+    in property <string> hint;
+    callback picked(int);
+
+    property <string> shown: current >= 0 && current < options.length ? options[current] : "";
+
+    label: name;
+    accessible-value: shown;
+    accessible-expandable: true;
+    accessible-enabled: !locked;
+    tip: locked ? hint : "";
+    opacity: locked ? 0.5 : 1;
+    min-width: 120px;
+    preferred-width: 200px;
+    max-width: 200px;
+    height: Theme.field-height;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: root.hovered && !root.locked ? Theme.selected : Theme.background;
+    clicked => { if (!locked) { popup.show(); } }
+
+    HorizontalLayout {
+        padding-left: Theme.gap-medium;
+        padding-right: Theme.gap;
+        spacing: Theme.gap;
+        cross-axis-alignment: center;
+        Label { text: root.shown; horizontal-stretch: 1; accessible-role: none; }
+        Icon { source: Icons.down; size: Theme.icon-small; tone: Theme.muted; }
+    }
+
+    popup := PopupWindow {
+        y: root.height + Theme.gap-small;
+        width: root.width;
+        close-policy: close-on-click-outside;
+        MenuFrame {
+            keys := FocusScope {
+                // The row that the arrow keys are on.
+                property <int> at: max(0, root.current);
+                property <length> line: Theme.menu-row-height;
+                init => { self.focus(); }
+                function move(by: int) {
+                    at = clamp(at + by, 0, root.options.length - 1);
+                    list.content-y = clamp(list.content-y, -at * line, list.height - (at + 1) * line);
+                }
+                height: min(8, root.options.length) * self.line;
+                key-pressed(event) => {
+                    if (event.text == Key.UpArrow) {
+                        self.move(-1);
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow) {
+                        self.move(1);
+                        return accept;
+                    }
+                    if (event.text == Key.Return || event.text == " ") {
+                        root.picked(self.at);
+                        popup.close();
+                        return accept;
+                    }
+                    if (event.text == Key.Escape) {
+                        popup.close();
+                        return accept;
+                    }
+                    reject
+                }
+                list := ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.visible-width;
+                    content-height: root.options.length * keys.line;
+                    for option[i] in root.options: Press {
+                        label: root.name + ": " + option;
+                        checkable: true;
+                        checked: i == root.current;
+                        y: i * keys.line;
+                        width: list.visible-width;
+                        height: keys.line;
+                        border-radius: Theme.radius;
+                        background: self.hovered || keys.at == i ? Theme.selected : transparent;
+                        clicked => {
+                            root.picked(i);
+                            popup.close();
+                        }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: Theme.gap;
+                            cross-axis-alignment: center;
+                            Label { text: option; horizontal-stretch: 1; accessible-role: none; }
+                            if i == root.current: Icon { source: Icons.check; size: Theme.icon-small; tone: Theme.accent-text; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

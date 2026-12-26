@@ -41,6 +41,10 @@ On Windows, Spowify installs for your user only and needs no admin rights. Unins
 
 Lyrics are on by default, and you can turn them off under "Account and player". If you turned on the extra features during setup, Spotify's own lyrics are shown first. Otherwise, or if Spotify has none, they come from [LRCLIB](https://lrclib.net), a separate service that receives the title, artist, album and length of each song. Spotify's rules don't allow apps to show lyrics from other services, so leaving them on could put your developer access at risk.
 
+## Updates
+
+Spowify asks GitHub once a day whether there is a newer version, which you can turn off under Settings, System. On Windows it downloads the installer, checks it against the release's `SHA256SUMS` file and runs it. On macOS and Linux it opens the release page.
+
 ## Run from source
 
 Install [Rust](https://rustup.rs). On Debian or Ubuntu, also run `sudo apt install build-essential libfontconfig-dev libxkbcommon-dev`. Then:
