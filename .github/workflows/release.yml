@@ -55,11 +55,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libfontconfig-dev libxkbcommon-dev
       - run: rustup toolchain install stable --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo install cargo-packager --version 0.11.8 --locked
       - run: cargo install cargo-about --version 0.9.3 --locked --features cli
       # The app and its installer include this file, so make it from this build's Cargo.lock.
       - name: Make the licence notices
         run: cargo about generate --locked --fail --workspace -o crates/spowify/assets/THIRD-PARTY-NOTICES.txt about.hbs
+      # cargo-packager copies AppRun with mode 744, which appimagetool now refuses.
+      - name: Fetch AppRun with mode 755
+        if: runner.os == 'Linux'
+        run: |
+          tools="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/AppRun-x86_64" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 755 "$tools/AppRun-x86_64"
       - run: cargo packager --release -p spowify --formats ${{ matrix.formats }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
