@@ -30,6 +30,8 @@ use crate::covers::Fetch;
 use crate::format::now_ms;
 use crate::updates::UpdateState;
 
+mod showcase;
+
 const SONGS: u32 = 230;
 const PLAYLISTS: u32 = 24;
 const ALBUMS_MADE: u32 = 29;
@@ -95,7 +97,7 @@ pub fn track_row(position: u32) -> TrackRow {
     if n % 4 == 1 {
         artists.push(named(&artist((main + 1 + n / 4 % 4) % ARTISTS.len())));
     }
-    TrackRow {
+    let mut row = TrackRow {
         track: Track {
             id: Some(format!("m{n}")),
             uri: format!("spotify:track:m{n}"),
@@ -110,7 +112,20 @@ pub fn track_row(position: u32) -> TrackRow {
         },
         added_at: None,
         position,
+    };
+    if showcase::on() {
+        show_real_song(&mut row.track, n);
     }
+    row
+}
+
+fn show_real_song(track: &mut Track, n: usize) {
+    let (title, on) = showcase::SONGS[n % showcase::SONGS.len()];
+    track.name = title.into();
+    track.artists = vec![named(&artist(artist_of(on)))];
+    track.album = Some(named(&album(on)));
+    track.explicit = false;
+    track.playable = true;
 }
 
 fn named(card: &Card) -> NamedRef {
@@ -127,13 +142,18 @@ fn artist_of(album: u32) -> usize {
 }
 
 pub fn playlist(n: u32) -> Card {
+    let mixes = if showcase::on() {
+        &showcase::MIXES
+    } else {
+        &MIXES
+    };
     Card {
         kind: CardKind::Playlist,
         id: format!("p{n}"),
         uri: format!("spotify:playlist:p{n}"),
         name: match n as usize / MIXES.len() {
-            0 => MIXES[n as usize].into(),
-            again => format!("{} {}", MIXES[n as usize % MIXES.len()], again + 1),
+            0 => mixes[n as usize].into(),
+            again => format!("{} {}", mixes[n as usize % mixes.len()], again + 1),
         },
         subtitle: owner(n).into(),
         image_url: Some(format!("https://covers.invalid/{}", 40 + n)),
@@ -174,7 +194,7 @@ fn songs_of(playlist: u32) -> Vec<u32> {
 }
 
 pub fn album(n: u32) -> Card {
-    Card {
+    let mut card = Card {
         kind: CardKind::Album,
         id: format!("a{n}"),
         uri: format!("spotify:album:a{n}"),
@@ -192,15 +212,28 @@ pub fn album(n: u32) -> Card {
         release_year: Some((2025 - n % 9).to_string()),
         artists: vec![named(&artist(artist_of(n)))],
         playlist: None,
+    };
+    if showcase::on() {
+        let (name, year) = showcase::ALBUMS[n as usize % showcase::ALBUMS.len()];
+        card.name = name.into();
+        card.subtitle = artist(artist_of(n)).name;
+        card.album_kind = Some(AlbumKind::Album);
+        card.release_year = Some(year.to_string());
     }
+    card
 }
 
 pub fn artist(n: usize) -> Card {
+    let names = if showcase::on() {
+        &showcase::ARTISTS
+    } else {
+        &ARTISTS
+    };
     Card {
         kind: CardKind::Artist,
         id: format!("r{n}"),
         uri: format!("spotify:artist:r{n}"),
-        name: ARTISTS.get(n).copied().unwrap_or("New Here").into(),
+        name: names.get(n).copied().unwrap_or("New Here").into(),
         subtitle: "Artist".into(),
         image_url: (n < ARTISTS.len()).then(|| format!("https://covers.invalid/{}", 110 + n)),
         image_sizes: Vec::new(),
@@ -252,7 +285,11 @@ pub fn artist_extras(n: usize) -> Artist {
     let others = (0..ARTISTS.len()).filter(|other| *other != n);
     Artist {
         name: artist(n).name,
-        monthly_listeners: Some(12_345_678 / (n as u64 + 1)),
+        monthly_listeners: Some(if showcase::on() {
+            1_000_000
+        } else {
+            12_345_678 / (n as u64 + 1)
+        }),
         followers: None,
         world_rank: None,
         biography: None,
@@ -261,7 +298,11 @@ pub fn artist_extras(n: usize) -> Artist {
         popular: popular
             .map(|(track, place)| PopularSong {
                 // One count is missing, as happens with new songs.
-                plays: (place != 2).then(|| 98_765_432 / (place + 1)),
+                plays: if showcase::on() {
+                    Some(100_000 * 10u64.saturating_sub(place))
+                } else {
+                    (place != 2).then(|| 98_765_432 / (place + 1))
+                },
                 track,
             })
             .collect(),
@@ -284,8 +325,17 @@ fn user_profile(id: &str) -> Option<Profile> {
     })
 }
 
+/// Returns how many albums have their own name.
+fn distinct_albums() -> u32 {
+    if showcase::on() {
+        showcase::ALBUMS.len() as u32
+    } else {
+        ALBUMS_MADE
+    }
+}
+
 fn albums_by(artist: usize, offset: u32) -> Page<Card> {
-    let theirs: Vec<u32> = (0..ALBUMS_MADE)
+    let theirs: Vec<u32> = (0..distinct_albums())
         .filter(|n| artist_of(*n) == artist)
         .collect();
     let total = u32::try_from(theirs.len()).unwrap_or(u32::MAX);
@@ -318,7 +368,7 @@ fn all_releases(artist: usize, group: ReleaseGroup) -> Vec<Card> {
         ReleaseGroup::Compilations => Vec::new(),
         ReleaseGroup::Albums | ReleaseGroup::Singles => {
             let wants_single = group == ReleaseGroup::Singles;
-            (0..ALBUMS_MADE)
+            (0..distinct_albums())
                 .filter(|n| artist_of(*n) == artist)
                 .map(album)
                 .filter(|card| (card.album_kind == Some(AlbumKind::Single)) == wants_single)
@@ -1117,7 +1167,11 @@ impl Backend for Mock {
     async fn recent_releases(&self) -> Result<Vec<Release>> {
         let release = |n| Release {
             album: album(n),
-            date: Some(format!("2026-12-{:02}", 20 - n)),
+            date: if showcase::on() {
+                album(n).release_year
+            } else {
+                Some(format!("2026-12-{:02}", 20 - n))
+            },
         };
         Ok((2..14).map(release).collect())
     }
