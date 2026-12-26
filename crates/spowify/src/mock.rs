@@ -126,6 +126,7 @@ fn show_real_song(track: &mut Track, n: usize) {
     track.album = Some(named(&album(on)));
     track.explicit = false;
     track.playable = true;
+    track.image_url = album(on).image_url;
 }
 
 fn named(card: &Card) -> NamedRef {
@@ -142,6 +143,7 @@ fn artist_of(album: u32) -> usize {
 }
 
 pub fn playlist(n: u32) -> Card {
+    let number = 40 + n;
     let mixes = if showcase::on() {
         &showcase::MIXES
     } else {
@@ -156,7 +158,11 @@ pub fn playlist(n: u32) -> Card {
             again => format!("{} {}", mixes[n as usize % mixes.len()], again + 1),
         },
         subtitle: owner(n).into(),
-        image_url: Some(format!("https://covers.invalid/{}", 40 + n)),
+        image_url: Some(if showcase::on() {
+            showcase::picture_url(&format!("mosaic-{n}"), number)
+        } else {
+            format!("https://covers.invalid/{number}")
+        }),
         image_sizes: Vec::new(),
         editable: n % 3 != 2,
         owned: n % 3 != 2,
@@ -219,6 +225,8 @@ pub fn album(n: u32) -> Card {
         card.subtitle = artist(artist_of(n)).name;
         card.album_kind = Some(AlbumKind::Album);
         card.release_year = Some(year.to_string());
+        let art = format!("album-{}", n as usize % showcase::ALBUMS.len());
+        card.image_url = Some(showcase::picture_url(&art, 70 + n));
     }
     card
 }
@@ -229,7 +237,7 @@ pub fn artist(n: usize) -> Card {
     } else {
         &ARTISTS
     };
-    Card {
+    let mut card = Card {
         kind: CardKind::Artist,
         id: format!("r{n}"),
         uri: format!("spotify:artist:r{n}"),
@@ -244,7 +252,12 @@ pub fn artist(n: usize) -> Card {
         release_year: None,
         artists: Vec::new(),
         playlist: None,
+    };
+    if showcase::on() && n < ARTISTS.len() {
+        let number = 110 + n as u32;
+        card.image_url = Some(showcase::picture_url(&format!("artist-{n}"), number));
     }
+    card
 }
 
 pub fn album_detail(n: u32) -> AlbumDetail {
@@ -461,6 +474,9 @@ fn two_colours(name: &str) -> Option<[Rgb<u8>; 2]> {
 
 impl Fetch for Covers {
     async fn fetch(&self, url: &str) -> std::result::Result<Vec<u8>, String> {
+        if let Some(picture) = showcase::picture(url).await {
+            return Ok(picture);
+        }
         let name = url.rsplit('/').next().unwrap_or_default();
         let chosen = two_colours(name);
         let number = chosen.map(|_| 0).or_else(|| name.parse().ok());
