@@ -31,8 +31,8 @@ FOOTER = """<footer>
       by <a href="https://github.com/mishanilkazreen">Mishanil</a>.</p>
     <p>Unofficial. Not made or endorsed by Spotify. Spotify is a trademark of Spotify AB.</p>
     <p>Figtree by Erik Kennedy (SIL OFL 1.1). Lyrics from <a href="https://lrclib.net">LRCLIB</a>.
-      Screenshots use real song names with made-up pictures,
-      lyrics and play counts.</p>
+      Screenshots use real song names with made-up lyrics and play counts.
+      Covers belong to their artists and labels. <a href="credits.html">Picture credits</a></p>
   </div>
   <a class="badge" href="https://slint.dev"><img src="img/made-with-slint.png" alt="Made with Slint"></a>
 </footer>"""
@@ -154,6 +154,11 @@ def main():
     (out / "index.html").write_text(page("index.html", title, landing), encoding="utf-8")
     for name, label in DOCS:
         (out / f"{name}.html").write_text(doc_page(name, label), encoding="utf-8")
+
+    credits = markdown.markdown((SITE / "art" / "CREDITS.md").read_text(encoding="utf-8"), extensions=["tables"])
+    credits = credits.replace("<table>", '<div class="table"><table>').replace("</table>", "</table></div>")
+    body = f'<main id="main" class="credits">{credits}</main>'
+    (out / "credits.html").write_text(page("credits.html", "Picture credits - Spowify", body), encoding="utf-8")
 
     problems = broken(out, options.api is not None)
     for problem in problems:

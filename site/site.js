@@ -1,5 +1,3 @@
-const still = window.matchMedia("(prefers-reduced-motion: reduce)");
-
 // Hides the top bar on the way down and brings it back on the way up.
 const bar = document.querySelector(".bar");
 let lastScroll = window.scrollY;
@@ -10,18 +8,31 @@ window.addEventListener("scroll", () => {
   lastScroll = scroll;
 }, { passive: true });
 
-if (!still.matches && "IntersectionObserver" in window) {
-  const observer = new IntersectionObserver((entries) => {
-    for (const entry of entries) {
-      // A section above the window has been scrolled past, for example by following a link.
-      if (entry.isIntersecting || entry.boundingClientRect.top < 0) {
-        entry.target.classList.add("seen");
-        observer.unobserve(entry.target);
-      }
+// Turns on the pinned feature sections, which the stylesheet limits to large screens.
+const features = document.querySelectorAll(".feature");
+document.documentElement.classList.add("pins");
+
+// Browsers without scroll-driven animations get the progress through each section from here.
+if (!CSS.supports("animation-timeline: view()")) {
+  let waiting = false;
+  const measure = () => {
+    waiting = false;
+    for (const section of features) {
+      const { top, height } = section.getBoundingClientRect();
+      // From the section's top reaching mid-screen to 70% of the way through the pinned stretch.
+      const start = window.innerHeight / 2;
+      const progress = (start - top) / (start + 0.7 * (height - window.innerHeight));
+      section.style.setProperty("--p", Math.min(Math.max(progress, 0), 0.999));
     }
-  }, { threshold: 0.15 });
-  document.querySelectorAll(".feature").forEach((section) => observer.observe(section));
-  document.documentElement.classList.add("reveal");
+  };
+  const queue = () => {
+    if (waiting) return;
+    waiting = true;
+    requestAnimationFrame(measure);
+  };
+  window.addEventListener("scroll", queue, { passive: true });
+  window.addEventListener("resize", queue);
+  measure();
 }
 
 const menu = document.querySelector(".menu");
@@ -68,3 +79,17 @@ async function linkInstallers() {
 }
 
 linkInstallers().catch(() => {});
+
+// The count stays hidden if GitHub doesn't give one.
+async function showStars() {
+  const count = document.querySelector(".star .count");
+  if (!count) return;
+  const response = await fetch("https://api.github.com/repos/mishanilkazreen/spowify");
+  if (!response.ok) return;
+  const { stargazers_count: stars } = await response.json();
+  if (!Number.isInteger(stars)) return;
+  count.textContent = stars.toLocaleString("en");
+  count.hidden = false;
+}
+
+showStars().catch(() => {});

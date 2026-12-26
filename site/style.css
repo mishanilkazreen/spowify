@@ -84,14 +84,40 @@ p { max-width: 62ch; }
 
 main { max-width: 84rem; margin: 0 auto; padding: 0 1.5rem; }
 .docs main { padding: 0; }
+main.credits { max-width: 60rem; padding-top: 2rem; }
 .shot { display: block; width: 100%; border-radius: 12px; border: 1px solid var(--line); box-shadow: 0 2rem 4rem rgb(0 0 0 / 0.45); }
 .preview { animation: arrive 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
 @keyframes arrive { from { opacity: 0; transform: translateY(1.5rem) scale(0.97); } }
 .feature { display: grid; grid-template-columns: 1fr 2fr; gap: 3rem; align-items: center; margin-top: 7rem; }
-.feature:nth-of-type(even) > div { order: 2; }
+.stage { display: contents; }
+.feature:nth-of-type(even) .words { order: 2; }
 .feature:nth-of-type(even) { grid-template-columns: 2fr 1fr; }
-.reveal .feature { transition: opacity 0.6s ease, transform 0.6s ease; }
-.reveal .feature:not(.seen) { opacity: 0; transform: translateY(2rem); }
+
+/* Each feature stays on screen while the page scrolls through it, and --p says how far through it is. */
+@media (min-width: 60rem) and (min-height: 36rem) and (prefers-reduced-motion: no-preference) {
+  .pins main .feature { display: block; height: 230vh; margin-top: 0; view-timeline: --pin; view-timeline-inset: 0; }
+  .pins .stage { position: sticky; top: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 2rem; height: 100vh; height: 100svh; padding-top: 4rem; }
+  .pins .feature .words { order: 0; display: flex; flex-direction: column; align-items: center; min-height: 9rem; text-align: center; }
+  .pins .words h2 { font-size: clamp(2rem, 4.5vw, 3.5rem); }
+  .pins .words p { margin: 0 0 0.25rem; }
+  /* The screenshot keeps its shape and fits under the words. */
+  .pins .feature .shot { width: min(100%, (100vh - 18rem) * 1.6); width: min(100%, (100svh - 18rem) * 1.6); }
+  .pins .feature .shot, .pins .words > * { animation: 1s linear both paused; animation-delay: calc(var(--p, 0) * -1s); }
+  .pins .feature .shot { animation-name: settle; }
+  .pins .words > * { animation-name: rise; }
+  .pins .words > :focus-within { animation: none; }
+  @supports (animation-timeline: view()) {
+    .pins .feature .shot, .pins .words > * { animation-duration: auto; animation-delay: 0s; animation-play-state: running; animation-timeline: --pin; animation-range: entry 50% contain 70%; }
+  }
+}
+@keyframes settle {
+  0% { transform: translateY(8vh) scale(0.7); }
+  85%, 100% { transform: none; }
+}
+@keyframes rise {
+  0%, 15% { opacity: 0; transform: translateY(2.5rem); }
+  60%, 100% { opacity: 1; transform: none; }
+}
 
 .start { display: grid; grid-template-columns: 2fr 3fr; gap: 4rem; align-items: start; margin-top: 8rem; border-top: 1px solid var(--line); padding-top: 4rem; }
 .start h2 { margin-bottom: 1.5rem; }
@@ -108,6 +134,9 @@ main { max-width: 84rem; margin: 0 auto; padding: 0 1.5rem; }
 .ask { display: flex; flex-wrap: wrap; gap: 1.5rem 3rem; align-items: center; justify-content: space-between; margin-top: 5rem; padding: 2.5rem; background: var(--deep); border: 1px solid var(--line); border-radius: 20px; }
 .ask p { margin-bottom: 0; }
 .ask .actions { margin: 0; }
+.star { display: flex; justify-content: center; max-width: none; margin: 4rem 0 0; }
+.count { padding-left: 0.6rem; border-left: 1px solid var(--line); }
+.count[hidden] { display: none; }
 
 .docs { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 3rem; max-width: 70rem; margin: 0 auto; padding: 2.5rem 1.5rem 0; }
 .docs aside { display: flex; flex-direction: column; gap: 0.25rem; align-self: start; position: sticky; top: 5.5rem; }
@@ -124,7 +153,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.9em; backgro
 pre { background: var(--deep); border: 1px solid var(--line); border-radius: 8px; padding: 1rem; overflow-x: auto; }
 pre code { padding: 0; }
 
-footer { max-width: 84rem; margin: 6rem auto 0; padding: 2rem 1.5rem 3rem; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 1.5rem; justify-content: space-between; align-items: center; color: var(--muted); font-size: 0.95rem; }
+footer { max-width: 84rem; margin: 4rem auto 0; padding: 2rem 1.5rem 3rem; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 1.5rem; justify-content: space-between; align-items: center; color: var(--muted); font-size: 0.95rem; }
 footer p { margin: 0.25rem 0; }
 .badge img { display: block; width: 8.5rem; border-radius: 8px; }
 
@@ -134,7 +163,7 @@ footer p { margin: 0.25rem 0; }
 @media (max-width: 52rem) {
   .feature, .feature:nth-of-type(even), .start, .docs { grid-template-columns: minmax(0, 1fr); }
   .feature { gap: 1rem; margin-top: 4rem; }
-  .feature:nth-of-type(even) > div { order: 0; }
+  .feature:nth-of-type(even) .words { order: 0; }
   .start { gap: 2rem; margin-top: 5rem; }
   .ask { padding: 1.5rem; }
   .docs aside { position: static; flex-direction: row; flex-wrap: wrap; }
