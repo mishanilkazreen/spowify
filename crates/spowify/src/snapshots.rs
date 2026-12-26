@@ -2,6 +2,7 @@
 //! `SPOWIFY_SNAPSHOTS=<folder> cargo test -p spowify -- --ignored`
 //!
 //! `SPOWIFY_SNAPSHOT_FILTER=album,small` only draws those whose name contains one of the words.
+//! `SPOWIFY_SNAPSHOT_SCALE=1.5` draws them sharper, for larger pictures.
 
 use std::cell::Cell;
 use std::num::NonZero;
@@ -428,6 +429,33 @@ impl Scene {
         self.settle();
     }
 
+    /// Shows lyrics in the whole window while the song plays.
+    fn play_lyrics_at(&mut self, position_ms: u64) {
+        let state = self.mock.player_state().borrow().clone();
+        self.ui.player(PlayerState {
+            position_ms,
+            status: PlaybackStatus::Playing,
+            ..state
+        });
+        self.window.global::<Lyrics>().set_open(true);
+        self.settle();
+    }
+
+    /// Opens Settings and saves a purple theme.
+    fn save_own_theme(&mut self) {
+        self.open(Page::Settings);
+        self.ui.apply_preferences(Preferences {
+            theme: ThemeMode::Custom,
+            ..Preferences::default()
+        });
+        self.press("New theme");
+        self.settle();
+        let options = self.window.global::<Options>();
+        options.invoke_save_theme(
+            r##"{"base": "dark", "colors": {"background": "#1b1422", "surface": "#261c30", "accent": "#c678dd", "on-accent": "#1b1422"}}"##.into(),
+        );
+    }
+
     /// Types into the search field.
     fn type_search(&self, text: &str) {
         self.click(self.find(|label| label == "Search Spotify"));
@@ -781,7 +809,7 @@ const HALFWAY: [Halfway; 10] = [
 /// Screens that are drawn once: the name, scenario, theme and size.
 type Screen = (&'static str, Scenario, bool, LogicalSize, Arrange);
 
-const ONCE: [Screen; 77] = [
+const ONCE: [Screen; 82] = [
     ("settings-dark", Scenario::Ready, true, FULL, |scene| {
         scene.open(Page::Settings);
     }),
@@ -834,17 +862,29 @@ const ONCE: [Screen; 77] = [
         },
     ),
     ("settings-theme-own", Scenario::Ready, true, FULL, |scene| {
-        scene.open(Page::Settings);
-        scene.ui.apply_preferences(Preferences {
-            theme: ThemeMode::Custom,
-            ..Preferences::default()
-        });
-        scene.press("New theme");
-        scene.settle();
-        let options = scene.window.global::<Options>();
-        options.invoke_save_theme(
-            r##"{"base": "dark", "colors": {"background": "#1b1422", "surface": "#261c30", "accent": "#c678dd", "on-accent": "#1b1422"}}"##.into(),
-        );
+        scene.save_own_theme();
+    }),
+    (
+        "settings-theme-folded",
+        Scenario::Ready,
+        true,
+        FULL,
+        |scene| {
+            scene.save_own_theme();
+            scene.window.global::<ColumnWidths>().set_folded(true);
+        },
+    ),
+    ("lyrics-playing-1", Scenario::Ready, true, FULL, |scene| {
+        scene.play_lyrics_at(38_000);
+    }),
+    ("lyrics-playing-2", Scenario::Ready, true, FULL, |scene| {
+        scene.play_lyrics_at(43_000);
+    }),
+    ("lyrics-playing-3", Scenario::Ready, true, FULL, |scene| {
+        scene.play_lyrics_at(53_000);
+    }),
+    ("lyrics-playing-4", Scenario::Ready, true, FULL, |scene| {
+        scene.play_lyrics_at(58_000);
     }),
     (
         "settings-theme-error",
@@ -1366,9 +1406,22 @@ fn shots() -> Vec<Shot> {
     shots
 }
 
+/// Returns how many pixels a snapshot draws for each logical one, from `SPOWIFY_SNAPSHOT_SCALE`.
+fn snapshot_scale() -> f32 {
+    let set = std::env::var("SPOWIFY_SNAPSHOT_SCALE").ok();
+    set.and_then(|scale| scale.parse().ok()).unwrap_or(1.0)
+}
+
 fn shoot(shot: &Shot, screen: &MinimalSoftwareWindow, folder: &Path) {
     let mut scene = Scene::new(shot.scenario);
-    screen.set_size(shot.size);
+    let scale = snapshot_scale();
+    screen.dispatch_event(WindowEvent::ScaleFactorChanged {
+        scale_factor: scale,
+    });
+    screen.set_size(slint::PhysicalSize::new(
+        (shot.size.width * scale) as u32,
+        (shot.size.height * scale) as u32,
+    ));
     scene.window.invoke_force_scheme(shot.dark);
     scene.window.show().expect("shows");
     scene.start();

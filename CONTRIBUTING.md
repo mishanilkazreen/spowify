@@ -86,7 +86,7 @@ python site/build.py --api target/doc
 
 The build fails on broken links.
 
-Screenshots in `site/img` come from the snapshot tests, drawn with `SPOWIFY_SHOWCASE=1` so that songs and artists have real names. Their covers and photos come from `site/art`, listed with their licences in `site/art/CREDITS.md`, never from Spotify. Lyrics and counts stay made up.
+Screenshots in `site/img` come from the snapshot tests, drawn with `SPOWIFY_SHOWCASE=1` so that songs and artists have real names. Their covers and photos come from `site/art`, listed with their licences in `site/art/CREDITS.md`, never from Spotify. Lyrics stay made up, and so do most counts. `SPOWIFY_SNAPSHOT_SCALE=1.5` draws the pictures at the size the website uses.
 
 ## Installers
 

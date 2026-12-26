@@ -1,6 +1,6 @@
 //! Real names and pictures for the website's screenshots, used when `SPOWIFY_SHOWCASE` is set.
 //!
-//! Pictures come from `site/art`. Lyrics and counts stay made up.
+//! Pictures come from `site/art`. Lyrics stay made up, and so do most counts.
 
 use std::path::Path;
 use std::sync::LazyLock;
@@ -11,6 +11,28 @@ use image::imageops::{self, FilterType};
 const ART: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/art");
 /// The side of each of the four covers in a playlist picture.
 const TILE: u32 = 250;
+/// The pictures of the first playlists. The others get four album covers.
+const PLAYLIST_PICTURES: [Option<&str>; 8] = [
+    Some("playlist-sleepy-puppy"),
+    Some("playlist-cat-in-a-pot"),
+    Some("playlist-skateboard-puppy"),
+    None,
+    Some("playlist-burger-dog"),
+    None,
+    Some("playlist-headphones-dog"),
+    Some("playlist-plush-monkey"),
+];
+
+pub const PHOEBE_BRIDGERS: usize = 1;
+pub const PHOEBE_LISTENERS: u64 = 15_700_000;
+/// Phoebe Bridgers' popular songs and their play counts.
+pub const PHOEBE_POPULAR: [(&str, u64); 5] = [
+    ("Scott Street", 689_405_732),
+    ("Motion Sickness", 634_094_952),
+    ("Waiting Room", 354_093_215),
+    ("I Know the End", 351_957_130),
+    ("The Governor's Waltz", 47_073_487),
+];
 
 /// Returns whether the mock shows real names.
 pub fn on() -> bool {
@@ -21,6 +43,20 @@ pub fn on() -> bool {
 /// Returns the address of a picture, ending in the number of its stand-in.
 pub fn picture_url(name: &str, number: u32) -> String {
     format!("https://covers.invalid/art/{name}/{number}")
+}
+
+/// Returns the address of a playlist's picture.
+pub fn playlist_picture_url(playlist: u32, number: u32) -> String {
+    let own = PLAYLIST_PICTURES.get(playlist as usize).copied().flatten();
+    match own {
+        Some(name) => picture_url(name, number),
+        None => picture_url(&format!("mosaic-{playlist}"), number),
+    }
+}
+
+/// Returns the number of the song with a title.
+pub fn song_number(title: &str) -> Option<usize> {
+    SONGS.iter().position(|(name, _)| *name == title)
 }
 
 /// Loads the picture behind an address from [`picture_url`], if it can be read.
@@ -73,27 +109,29 @@ pub const MIXES: [&str; 8] = [
     "Desk hours",
 ];
 
-/// Album names and years. Album `i` is by artist `i % 5`.
-pub const ALBUMS: [(&str, u32); 15] = [
-    ("Collage", 2016),
-    ("Punisher", 2020),
-    ("Melodrama", 2017),
-    ("Stick Season", 2022),
-    ("Call Me by Your Name", 2017),
-    ("Memories...Do Not Open", 2017),
-    ("Stranger in the Alps", 2017),
-    ("Pure Heroine", 2013),
-    ("Busyhead", 2019),
-    ("Carrie & Lowell", 2015),
-    ("Sick Boy", 2018),
-    ("Copycat Killer", 2020),
-    ("Solar Power", 2021),
-    ("I Was / I Am", 2021),
-    ("Illinois", 2005),
+/// Album names, years and the number of each album's artist.
+pub const ALBUMS: [(&str, u32, usize); 17] = [
+    ("Collage", 2016, 0),
+    ("Punisher", 2020, 1),
+    ("Melodrama", 2017, 2),
+    ("Stick Season", 2022, 3),
+    ("Call Me by Your Name", 2017, 4),
+    ("Memories...Do Not Open", 2017, 0),
+    ("Stranger in the Alps", 2017, 1),
+    ("Pure Heroine", 2013, 2),
+    ("Busyhead", 2019, 3),
+    ("Carrie & Lowell", 2015, 4),
+    ("Sick Boy", 2018, 0),
+    ("Copycat Killer", 2020, 1),
+    ("Solar Power", 2021, 2),
+    ("I Was / I Am", 2021, 3),
+    ("Illinois", 2005, 4),
+    ("Lost Weekend", 2026, 1),
+    ("Waiting Room", 2014, 1),
 ];
 
-/// Song titles with their album's number, taking the artists in turn.
-pub const SONGS: [(&str, u32); 50] = [
+/// Song titles with their album's number.
+pub const SONGS: [(&str, u32); 52] = [
     ("Closer", 0),
     ("Motion Sickness", 6),
     ("Ribs", 7),
@@ -144,6 +182,8 @@ pub const SONGS: [(&str, u32); 50] = [
     ("Mood Ring", 12),
     ("Godlight", 13),
     ("John Wayne Gacy, Jr.", 14),
+    ("The Governor's Waltz", 15),
+    ("Waiting Room", 16),
 ];
 
 #[cfg(test)]
@@ -160,11 +200,29 @@ mod tests {
     }
 
     #[test]
-    fn every_song_is_on_an_album_by_its_artist() {
-        for (number, (title, album)) in SONGS.iter().enumerate() {
-            let artists = ARTISTS.len();
-            assert_eq!(*album as usize % artists, number % artists, "{title}");
-            assert!((*album as usize) < ALBUMS.len(), "{title}");
+    fn every_song_and_album_points_to_one_that_exists() {
+        for (title, album) in SONGS {
+            assert!((album as usize) < ALBUMS.len(), "{title}");
+        }
+        for (name, _, artist) in ALBUMS {
+            assert!(artist < ARTISTS.len(), "{name}");
+        }
+    }
+
+    #[test]
+    fn popular_songs_are_phoebes_and_go_from_most_played() {
+        for (title, _) in PHOEBE_POPULAR {
+            let number = song_number(title).expect(title);
+            let album = SONGS[number].1 as usize;
+            assert_eq!(ALBUMS[album].2, PHOEBE_BRIDGERS, "{title}");
+        }
+        assert!(PHOEBE_POPULAR.is_sorted_by(|a, b| a.1 >= b.1));
+    }
+
+    #[test]
+    fn every_playlist_picture_can_be_read() {
+        for name in PLAYLIST_PICTURES.into_iter().flatten().chain(["avatar"]) {
+            assert!(image::open(file(name)).is_ok(), "{name}");
         }
     }
 }

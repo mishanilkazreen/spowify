@@ -139,6 +139,9 @@ fn named(card: &Card) -> NamedRef {
 
 /// Returns the number of the artist who made an album.
 fn artist_of(album: u32) -> usize {
+    if showcase::on() {
+        return showcase::ALBUMS[album as usize % showcase::ALBUMS.len()].2;
+    }
     album as usize % ARTISTS.len()
 }
 
@@ -159,7 +162,7 @@ pub fn playlist(n: u32) -> Card {
         },
         subtitle: owner(n).into(),
         image_url: Some(if showcase::on() {
-            showcase::picture_url(&format!("mosaic-{n}"), number)
+            showcase::playlist_picture_url(n, number)
         } else {
             format!("https://covers.invalid/{number}")
         }),
@@ -220,7 +223,7 @@ pub fn album(n: u32) -> Card {
         playlist: None,
     };
     if showcase::on() {
-        let (name, year) = showcase::ALBUMS[n as usize % showcase::ALBUMS.len()];
+        let (name, year, _) = showcase::ALBUMS[n as usize % showcase::ALBUMS.len()];
         card.name = name.into();
         card.subtitle = artist(artist_of(n)).name;
         card.album_kind = Some(AlbumKind::Album);
@@ -296,7 +299,7 @@ pub fn artist_extras(n: usize) -> Artist {
         .filter(|song| song.artists.iter().any(|a| a.id.as_ref() == Some(&id)));
     let popular = theirs.rev().take(FOUND).zip(0u64..);
     let others = (0..ARTISTS.len()).filter(|other| *other != n);
-    Artist {
+    let mut extras = Artist {
         name: artist(n).name,
         monthly_listeners: Some(if showcase::on() {
             1_000_000
@@ -325,7 +328,25 @@ pub fn artist_extras(n: usize) -> Artist {
                 ..artist(other)
             })
             .collect(),
+    };
+    if showcase::on() && n == showcase::PHOEBE_BRIDGERS {
+        show_real_counts(&mut extras);
     }
+    extras
+}
+
+fn show_real_counts(artist: &mut Artist) {
+    artist.monthly_listeners = Some(showcase::PHOEBE_LISTENERS);
+    artist.popular = showcase::PHOEBE_POPULAR
+        .iter()
+        .filter_map(|(title, plays)| {
+            let number = u32::try_from(showcase::song_number(title)?).ok()?;
+            Some(PopularSong {
+                track: track_row(number).track,
+                plays: Some(*plays),
+            })
+        })
+        .collect();
 }
 
 /// Returns another user's profile.
@@ -927,7 +948,11 @@ impl Backend for Mock {
         Ok(Profile {
             id: "robin".into(),
             name: PEOPLE[0].into(),
-            image_url: Some("https://covers.invalid/151".into()),
+            image_url: Some(if showcase::on() {
+                showcase::picture_url("avatar", 151)
+            } else {
+                "https://covers.invalid/151".into()
+            }),
         })
     }
 
