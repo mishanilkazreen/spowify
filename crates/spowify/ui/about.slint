@@ -27,6 +27,10 @@ export component About inherits VerticalLayout {
         }
         HorizontalLayout {
             alignment: start;
+            TextButton { text: "Open-source licences"; tone: Theme.accent-text; clicked => { Options.show-licences(); } }
+        }
+        HorizontalLayout {
+            alignment: start;
             TextButton { text: "Contributors: mishanilkazreen"; tone: Theme.accent-text; clicked => { Options.open-contributors(); } }
         }
     }

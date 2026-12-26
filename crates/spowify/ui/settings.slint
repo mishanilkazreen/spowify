@@ -2,6 +2,7 @@
 import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { About } from "about.slint";
+import { Licences } from "licences.slint";
 import { Button, Toggle } from "controls.slint";
 import { Field } from "field.slint";
 import { ClientIdField, KeyField } from "setup_parts.slint";
@@ -362,14 +363,19 @@ export component SettingsPage inherits Rectangle {
             jump(0, 0px);
         }
     }
-    changed page => { go-to-section(); }
+    changed page => {
+        Options.licences-open = false;
+        go-to-section();
+    }
     init => {
+        Options.licences-open = false;
         Options.tight = tight;
         Options.opened();
         go-to-section();
     }
 
     HorizontalLayout {
+        visible: !Options.licences-open;
         VerticalLayout {
             width: root.tight ? 104px : 180px;
             alignment: start;
@@ -418,5 +424,9 @@ export component SettingsPage inherits Rectangle {
                 about := About { }
             }
         }
+    }
+    if Options.licences-open: Licences {
+        width: parent.width;
+        height: parent.height;
     }
 }

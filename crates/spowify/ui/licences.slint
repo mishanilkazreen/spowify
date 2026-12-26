@@ -1,0 +1,63 @@
+// The open-source licences, which cover the settings page while they are open.
+import { ListView } from "scroll.slint";
+import { Theme } from "theme.slint";
+import { Button, Label } from "controls.slint";
+import { Options } from "settings_state.slint";
+
+export component Licences inherits Rectangle {
+    function close() {
+        Options.licences-open = false;
+        Options.licence-lines = [];
+    }
+
+    background: Theme.background;
+    // Keeps clicks from reaching the settings underneath.
+    TouchArea { }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+            } else if (event.text == Key.UpArrow || event.text == Key.PageUp) {
+                list.scroll-by(event.text == Key.UpArrow ? 40px : list.visible-height);
+            } else if (event.text == Key.DownArrow || event.text == Key.PageDown) {
+                list.scroll-by(event.text == Key.DownArrow ? -40px : -list.visible-height);
+            } else {
+                return reject;
+            }
+            accept
+        }
+    }
+    init => { keys.focus(); }
+
+    VerticalLayout {
+        padding: Theme.gap-large;
+        spacing: Theme.gap-medium;
+        HorizontalLayout {
+            spacing: Theme.gap-medium;
+            cross-axis-alignment: center;
+            Label { text: "Open-source licences"; font-size: Theme.text-title; font-weight: Theme.bold; horizontal-stretch: 1; }
+            Button { text: "Back"; label: "Back to settings"; clicked => { root.close(); } }
+        }
+        Rectangle {
+            background: Theme.surface;
+            border-radius: Theme.radius-card;
+            vertical-stretch: 1;
+            list := ListView {
+                function scroll-by(distance: length) {
+                    self.content-y = max(min(0px, self.visible-height - self.content-height), min(0px, self.content-y + distance));
+                }
+                x: Theme.gap-medium;
+                y: Theme.gap-medium;
+                width: parent.width - 2 * Theme.gap-medium;
+                height: parent.height - 2 * Theme.gap-medium;
+                accessible-label: "Licence texts";
+                for line in Options.licence-lines: Text {
+                    text: line;
+                    color: Theme.text;
+                    font-size: Theme.text-small;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

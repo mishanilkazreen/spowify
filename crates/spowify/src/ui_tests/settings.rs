@@ -342,3 +342,25 @@ fn the_computers_options_are_shown_and_changed() {
         ] if id == "dac" && preferences.normalization == spowify_core::Normalization::Quiet
     ));
 }
+
+#[test]
+fn the_licences_open_from_about_and_close_again() {
+    let app = open_settings();
+
+    activate(&app, "Open-source licences");
+
+    let options = app.window.global::<Options>();
+    assert!(options.get_licences_open());
+    let lines: Vec<_> = options.get_licence_lines().iter().collect();
+    for wanted in ["SLINT", "RUST LIBRARIES", "FIGTREE TYPEFACE", "ISC License"] {
+        assert!(
+            lines.iter().any(|line| line == wanted),
+            "{wanted} is missing"
+        );
+    }
+
+    activate(&app, "Back to settings");
+
+    assert!(!options.get_licences_open());
+    assert_eq!(options.get_licence_lines().row_count(), 0);
+}

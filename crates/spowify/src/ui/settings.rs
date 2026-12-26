@@ -33,6 +33,13 @@ const LEVELS: [Normalization; 5] = [
 const CACHE_LIMITS: [Option<u32>; 4] = [Some(200), Some(1024), Some(4096), None];
 const MAX_THEME_NAME: usize = 32;
 const DAY_SECS: u64 = 24 * 60 * 60;
+const LICENCES: [&str; 5] = [
+    include_str!("../../assets/THIRD-PARTY-NOTICES.txt"),
+    "\nFIGTREE TYPEFACE\n",
+    include_str!("../../ui/fonts/OFL.txt"),
+    "\nLUCIDE ICONS\n",
+    include_str!("../../ui/icons/LICENSE"),
+];
 
 impl Ui {
     pub(super) fn connect_settings(self: &Rc<Self>, window: &AppWindow) {
@@ -40,6 +47,7 @@ impl Ui {
         options.set_gpu_supported(cfg!(feature = "femtovg"));
         options.set_version(env!("CARGO_PKG_VERSION").into());
         options.on_opened(self.on(|ui| ui.send(Request::SystemOptions)));
+        options.on_show_licences(self.on(|ui| ui.show_licences()));
         options.on_set_theme(self.on_index(|ui, index| {
             if let Some(theme) = chosen(&THEMES, index) {
                 ui.change_preferences(|preferences| preferences.theme = theme);
@@ -188,6 +196,19 @@ impl Ui {
         {
             tracing::warn!(%error, "could not close the window");
         }
+    }
+
+    fn show_licences(&self) {
+        let lines: Vec<SharedString> = LICENCES
+            .iter()
+            .flat_map(|part| part.lines())
+            .map(Into::into)
+            .collect();
+        self.with_window(|window| {
+            let options = window.global::<Options>();
+            options.set_licence_lines(ModelRc::new(VecModel::from(lines)));
+            options.set_licences_open(true);
+        });
     }
 
     /// Takes over the saved themes.

@@ -53,7 +53,12 @@ export global Options {
     in property <bool> gpu-supported;
     in property <bool> gpu;
 
+    // The open-source licences, one line each, while they are shown.
+    in-out property <[string]> licence-lines;
+    in-out property <bool> licences-open;
+
     callback opened();
+    callback show-licences();
     callback set-theme(int);
     callback select-theme(int);
     callback new-theme();

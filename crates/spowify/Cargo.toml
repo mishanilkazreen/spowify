@@ -62,6 +62,7 @@ long-description = "Plays music from Spotify Premium through Soloist, Spotify's 
 icons = ["icons/window.png", "icons/icon-512.png"]
 resources = [
     { src = "../../LICENSE", target = "licenses/Spowify-MIT.txt" },
+    { src = "assets/THIRD-PARTY-NOTICES.txt", target = "licenses/Third-party-notices.txt" },
     { src = "ui/fonts/OFL.txt", target = "licenses/Figtree-OFL.txt" },
     { src = "ui/icons/LICENSE", target = "licenses/Lucide-ISC.txt" },
 ]

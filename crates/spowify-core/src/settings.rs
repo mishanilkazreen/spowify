@@ -62,7 +62,7 @@ pub enum ThemeMode {
     System,
     Light,
     Dark,
-    /// The selected theme in [`Settings::themes`].
+    /// The selected theme in [`Themes`].
     Custom,
 }
 

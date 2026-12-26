@@ -781,7 +781,7 @@ const HALFWAY: [Halfway; 10] = [
 /// Screens that are drawn once: the name, scenario, theme and size.
 type Screen = (&'static str, Scenario, bool, LogicalSize, Arrange);
 
-const ONCE: [Screen; 76] = [
+const ONCE: [Screen; 77] = [
     ("settings-dark", Scenario::Ready, true, FULL, |scene| {
         scene.open(Page::Settings);
     }),
@@ -1196,6 +1196,10 @@ const ONCE: [Screen; 76] = [
     }),
     ("settings", Scenario::Ready, false, FULL, |scene| {
         scene.open(Page::Settings);
+    }),
+    ("licences", Scenario::Ready, true, FULL, |scene| {
+        scene.open(Page::About);
+        scene.press("Open-source licences");
     }),
     ("error", Scenario::Error, true, FULL, |scene| {
         scene.click(scene.find(|label| label.starts_with("Notifications")));
