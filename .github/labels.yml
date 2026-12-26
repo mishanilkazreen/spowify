@@ -1,0 +1,16 @@
+# The labels of this repository. Nothing applies this file: create or change a label with
+# `gh label create NAME --color COLOR --description TEXT --force`.
+- { name: bug, color: d73a4a, description: Something doesn't work }
+- { name: enhancement, color: 28c760, description: A new feature or an improvement }
+- { name: documentation, color: 0075ca, description: Guides and other documentation }
+- { name: ci, color: 5319e7, description: Workflows and GitHub setup }
+- { name: dependencies, color: 0366d6, description: Updates to dependencies }
+- { name: ui, color: 1d76db, description: The app's interface }
+- { name: player, color: 0e8a16, description: Playback through Soloist }
+- { name: spotify-api, color: 006b75, description: Sign-in and Web API requests }
+- { name: extras, color: 8250df, description: The unofficial extra features }
+- { name: website, color: 80deaa, description: The project website }
+- { name: security, color: b60205, description: Keys, tokens and other security matters }
+- { name: good first issue, color: 7057ff, description: A small task for a new contributor }
+- { name: help wanted, color: 008672, description: Help from others is welcome }
+- { name: needs triage, color: fbca04, description: Not looked at yet }

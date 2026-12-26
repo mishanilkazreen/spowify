@@ -17,19 +17,41 @@ ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "site"
 DOCS = [("guide", "User guide"), ("themes", "Custom themes"), ("architecture", "Architecture"), ("api", "Crate API")]
 
+NAV = [
+    ("guide.html", "Guide"),
+    ("themes.html", "Themes"),
+    ("architecture.html", "Developers"),
+    ("api.html", "API"),
+    ("https://github.com/mishanilkazreen/spowify", "GitHub"),
+]
+
 FOOTER = """<footer>
   <div>
     <p>Spowify is under the <a href="https://github.com/mishanilkazreen/spowify/blob/main/LICENSE">MIT License</a>,
       by <a href="https://github.com/mishanilkazreen">Mishanil</a>.</p>
     <p>Unofficial. Not made or endorsed by Spotify. Spotify is a trademark of Spotify AB.</p>
     <p>Figtree by Erik Kennedy (SIL OFL 1.1). Lyrics from <a href="https://lrclib.net">LRCLIB</a>.
-      Screenshots show invented music.</p>
+      Screenshots use real song names with made-up pictures,
+      lyrics and play counts.</p>
   </div>
   <a class="badge" href="https://slint.dev"><img src="img/made-with-slint.png" alt="Made with Slint"></a>
 </footer>"""
 
 
-def page(title, body, script=""):
+def top_bar(current):
+    links = "".join(
+        f'<a href="{href}"{" aria-current=page" if href == current else ""}>{label}</a>' for href, label in NAV
+    )
+    return f"""<header class="bar">
+  <nav class="top" aria-label="Site">
+    <a class="brand" href="index.html"><img src="icon.svg" alt="" width="32" height="32">Spowify</a>
+    {links}
+    <a class="get" data-asset="detected" href="https://github.com/mishanilkazreen/spowify/releases/latest">Download</a>
+  </nav>
+</header>"""
+
+
+def page(current, title, body):
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -42,9 +64,10 @@ def page(title, body, script=""):
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
+{top_bar(current)}
 {body}
 {FOOTER}
-{script}
+<script src="site.js"></script>
 </body>
 </html>
 """
@@ -59,16 +82,11 @@ def doc_page(name, title):
         f'<a href="{other}.html"{" aria-current=page" if other == name else ""}>{label}</a>'
         for other, label in DOCS
     )
-    body = f"""<div class="docs-head"><nav class="top" aria-label="Site">
-  <a class="brand" href="index.html"><img src="icon.svg" alt="" width="32" height="32">Spowify</a>
-  <a href="https://github.com/mishanilkazreen/spowify/releases/latest">Download</a>
-  <a href="https://github.com/mishanilkazreen/spowify">GitHub</a>
-</nav></div>
-<div class="docs">
+    body = f"""<div class="docs">
 <aside aria-label="Documentation">{links}</aside>
 <main id="main"><article>{html}</article></main>
 </div>"""
-    return page(f"{title} - Spowify", body)
+    return page(f"{name}.html", f"{title} - Spowify", body)
 
 
 class Links(HTMLParser):
@@ -127,13 +145,13 @@ def main():
         shutil.copy(font, out / "fonts")
     shutil.copy(ROOT / "assets" / "icon.svg", out)
     shutil.copy(SITE / "style.css", out)
-    shutil.copy(SITE / "hare.js", out)
+    shutil.copy(SITE / "site.js", out)
     if options.api:
         shutil.copytree(options.api, out / "api", ignore=shutil.ignore_patterns(".lock"))
 
     landing = (SITE / "landing.html").read_text(encoding="utf-8")
     title = "Spowify - a light desktop player for Spotify Premium"
-    (out / "index.html").write_text(page(title, landing, '<script src="hare.js"></script>'), encoding="utf-8")
+    (out / "index.html").write_text(page("index.html", title, landing), encoding="utf-8")
     for name, label in DOCS:
         (out / f"{name}.html").write_text(doc_page(name, label), encoding="utf-8")
 

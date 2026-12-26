@@ -12,7 +12,7 @@ A theme is a JSON object.
 | `colors` | No | An object with any of the colours below, each written as `#rrggbb`. |
 | `name` | No | Allowed but ignored. The name is set in the app. |
 
-Any other key is an error, as is a colour name that isn't listed.
+Any other key is an error. So is a colour name that isn't in this list.
 
 | Colour | Used for |
 |---|---|
@@ -42,4 +42,4 @@ Any other key is an error, as is a colour name that isn't listed.
 }
 ```
 
-Keep text readable: aim for a contrast of at least 4.5 to 1 between text and what is behind it.
+Keep text readable. Aim for a contrast of at least 4.5 to 1 between text and its background.

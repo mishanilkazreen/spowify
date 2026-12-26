@@ -1,0 +1,49 @@
+name: Triage
+
+# Labels and assigns pull requests.
+# pull_request_target can write to pull requests from forks, so never check out or run their code here.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: triage-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  files:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+
+  title-and-assignee:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}
+    steps:
+      - name: Label by the type in the title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          case "$TITLE" in
+            "chore(deps)"*) label=dependencies ;;
+            feat[:\(!]*) label=enhancement ;;
+            fix[:\(!]*) label=bug ;;
+            docs[:\(!]*) label=documentation ;;
+            ci[:\(!]*) label=ci ;;
+            *) exit 0 ;;
+          esac
+          gh api "$PR/labels" -f "labels[]=$label" --silent
+
+      - name: Assign the author
+        if: github.event.action == 'opened'
+        env:
+          ASSIGNEE: ${{ github.event.pull_request.user.type == 'Bot' && github.repository_owner || github.event.pull_request.user.login }}
+        run: gh api "$PR/assignees" -f "assignees[]=$ASSIGNEE" --silent

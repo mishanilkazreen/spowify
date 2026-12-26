@@ -84,7 +84,9 @@ pip install -r site/requirements.txt
 python site/build.py --api target/doc
 ```
 
-The build fails on broken links. Screenshots in `site/img` come from the snapshot tests.
+The build fails on broken links.
+
+Screenshots in `site/img` come from the snapshot tests, drawn with `SPOWIFY_SHOWCASE=1` so that songs and artists have real names. Pictures, lyrics and counts stay made up.
 
 ## Installers
 

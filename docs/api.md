@@ -2,7 +2,7 @@
 
 The full reference is generated from the source: [spowify-core](api/spowify_core/index.html) and [spowify-extras](api/spowify_extras/index.html). To build it yourself, run `cargo doc --no-deps --open`.
 
-These crates are parts of the app. They aren't published to crates.io and their APIs can change between versions.
+These crates are parts of the app. They aren't published to crates.io, and their APIs can change between versions.
 
 ## spowify-core
 

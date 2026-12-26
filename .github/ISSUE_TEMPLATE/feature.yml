@@ -1,6 +1,7 @@
 name: Feature request
 description: Suggest an improvement
-labels: [enhancement]
+labels: [enhancement, needs triage]
+assignees: [mishanilkazreen]
 body:
   - type: textarea
     attributes:

@@ -1,0 +1,25 @@
+# Labels a pull request gets for the files it changes.
+ui:
+  - changed-files:
+      - any-glob-to-any-file: "crates/spowify/ui/**"
+player:
+  - changed-files:
+      - any-glob-to-any-file: "crates/spowify-core/src/player/**"
+spotify-api:
+  - changed-files:
+      - any-glob-to-any-file: "crates/spowify-core/src/spotify/**"
+extras:
+  - changed-files:
+      - any-glob-to-any-file: "crates/spowify-extras/**"
+website:
+  - changed-files:
+      - any-glob-to-any-file: "site/**"
+documentation:
+  - changed-files:
+      - any-glob-to-any-file: "docs/**"
+ci:
+  - changed-files:
+      - any-glob-to-any-file: ".github/**"
+dependencies:
+  - changed-files:
+      - any-glob-to-any-file: "Cargo.lock"

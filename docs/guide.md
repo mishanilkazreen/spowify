@@ -1,13 +1,12 @@
 # User guide
 
-Spowify is a desktop music client for Spotify Premium. It is unofficial: Spotify didn't make it and doesn't endorse it.
+Spowify is a desktop music app for Spotify Premium. It is unofficial. Spotify didn't make it and doesn't endorse it.
 
 ## What you need
 
 - Spotify Premium. A free account can't use it.
 - Your own Spotify developer app, for its Client ID.
 - Your own [Soloist](https://developer.spotify.com/documentation/soloist) API key.
-- Windows. Linux builds are provided but are less tested. A Mac version will follow.
 
 ## Install
 
@@ -23,14 +22,14 @@ Each release has a `SHA256SUMS` file to check your download against.
 
 1. **Developer app.** Create an app on the [Spotify developer dashboard](https://developer.spotify.com/dashboard). Add `http://127.0.0.1:8989/login` as a redirect URI, then paste the app's Client ID into Spowify.
 2. **Sign in.** Your browser opens. Sign in with the account that owns the developer app, or add the account to the app under User Management.
-3. **Extra features.** Choose whether to turn them on. They add Spotify's own lyrics, play counts, monthly listeners, profile pictures and more. They are unofficial and could put your account at risk. The box is ticked by default. To choose again, sign out and back in.
+3. **Extra features.** Choose whether to turn them on. They add things like Spotify's own lyrics and play counts. They are unofficial and could put your account at risk. The box is ticked by default. To choose again, sign out and back in.
 4. **Player.** Spowify downloads Soloist, Spotify's headless player, from Spotify. Paste your Soloist API key. The key goes straight to Soloist and Spowify keeps no copy.
 5. **Pairing.** Open Spotify on your phone or computer, on the same network, tap the devices icon and pick Spowify. You do this once.
 
 ## Features
 
-- Play, pause, skip, seek, shuffle, repeat and volume, and see what comes up next.
-- Your playlists, saved songs and albums. Create and edit playlists.
+- The usual playback controls, and a list of what plays next.
+- Your playlists, saved songs and albums. You can create and edit playlists.
 - Search, album pages and artist pages.
 - **The Burrow:** a tray at the bottom of the library. Drag songs into it, then play them or save them as a playlist. It empties when you close Spowify.
 - See what plays on your other devices and move it here.
@@ -82,7 +81,7 @@ Soloist builds stop working 90 days after they are made. Spowify fetches newer o
 
 ## Privacy
 
-Spowify has no server of its own and collects nothing.
+Spowify has no server of its own. It collects nothing.
 
 | What | Where |
 |---|---|
@@ -93,7 +92,7 @@ Spowify has no server of its own and collects nothing.
 
 On Windows these directories are `%APPDATA%` and `%LOCALAPPDATA%`. On Linux they are `~/.config` and `~/.local/share`.
 
-Spowify talks to Spotify, to GitHub for updates and, for lyrics, to LRCLIB.
+Spowify connects to Spotify. It also asks GitHub about updates and LRCLIB for lyrics.
 
 ## Uninstall
 
